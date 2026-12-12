@@ -659,6 +659,36 @@ async function assertPassTarget(
     throw new Error('A pass card names a bot from bots. That bot does not exist.');
 }
 
+export interface AssistantMessageNotice {
+  ownerId: string;
+  threadId: string;
+  messageId: string;
+  botId: string | null;
+  text: string;
+  attachments?: Array<{ name?: string | null }>;
+  answerChoices?: unknown;
+  presentation?: { type?: string } | null;
+  turnId?: string | null;
+  streamId?: string | null;
+}
+
+const assistantMessageListeners = new Set<(event: AssistantMessageNotice) => void>();
+
+export function onAssistantMessage(listener: (event: AssistantMessageNotice) => void) {
+  assistantMessageListeners.add(listener);
+  return () => {
+    assistantMessageListeners.delete(listener);
+  };
+}
+
+export function emitAssistantMessage(event: AssistantMessageNotice) {
+  for (const listener of assistantMessageListeners) {
+    try {
+      listener(event);
+    } catch {}
+  }
+}
+
 export async function insertAssistantMessage(
   client: PoolClient,
   turn: TurnRef,
@@ -726,6 +756,20 @@ export async function insertAssistantMessage(
       botId,
     ],
   );
+  afterCommit(client, () => {
+    emitAssistantMessage({
+      ownerId,
+      threadId: turn.threadId,
+      messageId: id,
+      botId,
+      text,
+      attachments,
+      answerChoices: choices,
+      presentation: visual ?? null,
+      turnId: turn.turnId,
+      streamId: streamId ?? null,
+    });
+  });
   if (analytics) {
     const kinds = new Map<NonNullable<ReturnType<typeof attachmentKind>> | 'file', number>();
     for (const attachment of new Map(attachments.map((item) => [item.id, item])).values()) {

@@ -17,7 +17,7 @@ export class ApiError extends Error {
 }
 
 const routeWords = new Set(
-  'accounts activity archive around audio authorize azure catalog commands complete connect connections context details disconnect discovery done endpoints entries export forget icon import instance introduction keep-out keys limit mcp model model-setup navigate notes oauth opened pairing pass prepare preview profile reaction reconnect refresh renew report reset restore retry routes schedule-draft screen search selection sessions setup-cancel setup-return setup-status skills status steps stop stream suggestions survey-seen telegram updates-email voices welcome whatsapp work'.split(
+  'accounts activity archive around audio authorize azure catalog commands complete config connect connections context details disconnect discovery done endpoints entries export forget icon import instance introduction keep-out keys limit mcp model model-setup navigate notes oauth opened pair pairing pass prepare presence preview profile reaction reconnect refresh renew report reset restore retry routes schedule-draft screen search selection sessions setup-cancel setup-return setup-status skills status steps stop stream subscription suggestions survey-seen telegram test updates-email voices welcome whatsapp work'.split(
     ' ',
   ),
 );
@@ -48,7 +48,9 @@ async function request<T>(
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData))
     headers.set('Content-Type', 'application/json');
-  const expectedAccount = !['/api/session', '/api/access'].includes(path) ? requestAccount : null;
+  const expectedAccount = !['/api/session', '/api/access', '/api/access/pair'].includes(path)
+    ? requestAccount
+    : null;
   const generation = accountGeneration;
   const controller = expectedAccount ? new AbortController() : null;
   if (expectedAccount) {
@@ -96,6 +98,8 @@ async function request<T>(
           vault: 'vault',
           'payment-requests': 'vault',
           preferences: 'settings',
+          devices: 'settings',
+          push: 'settings',
           privacy: 'settings',
           configuration: 'settings',
           trust: 'settings',

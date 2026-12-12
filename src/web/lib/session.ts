@@ -1,6 +1,7 @@
 import type { AccountUpdate, SessionResponse } from '../../shared/account';
 import { api, ApiError, apiResponse, errorMessage, setRequestAccount } from './api';
 import { pageDataCache } from './page-data-cache';
+import { isStandaloneDisplay } from './pwa';
 import { applyAccountTheme } from './theme';
 
 interface SessionSnapshot {
@@ -245,7 +246,7 @@ export async function claimAccess() {
   const response = await apiResponse('/api/access', {
     method: 'POST',
     redirect: 'error',
-    body: JSON.stringify({ key }),
+    body: JSON.stringify({ key, standalone: isStandaloneDisplay() }),
   }).catch(() => undefined);
   if (!response?.ok) return false;
   return true;

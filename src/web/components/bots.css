@@ -21,7 +21,7 @@
   --bot-panel-duration: 250ms;
   display: flex;
   width: 100%;
-  height: 100dvh;
+  height: var(--app-viewport-height, 100dvh);
   overflow: hidden;
 }
 .sidebar {
@@ -41,55 +41,57 @@
     width var(--panel-duration) var(--ease-travel),
     padding var(--panel-duration) var(--ease-travel);
 }
-.sidebar-rail {
-  width: 86px;
-  padding-right: 8px;
-  padding-left: max(8px, env(safe-area-inset-left, 0px));
-  overflow-x: hidden;
-}
-.sidebar-rail :is(.bot-brand, .bot-item) {
-  position: relative;
-  justify-content: center;
-  width: 54px;
-  height: 54px;
-  min-height: 0;
-  margin-inline: auto;
-  padding: 0;
-}
-.sidebar-rail :is(.bot-meta, .bot-foot-item span) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.sidebar-rail :is(.bot-brand, .bot-item) > .bot-dot {
-  position: absolute;
-  right: 8px;
-  bottom: 8px;
-  width: 10px;
-  height: 10px;
-  background: var(--bot-dot, var(--accent));
-  box-shadow: 0 0 0 2px var(--sidebar);
-}
-@media (hover: hover) and (pointer: fine) {
-  .sidebar-rail :is(.bot-brand, .bot-item):hover > .bot-dot {
-    box-shadow: 0 0 0 2px var(--surface-inset);
+@media (min-width: 761px) {
+  .sidebar-rail {
+    width: 86px;
+    padding-right: 8px;
+    padding-left: max(8px, env(safe-area-inset-left, 0px));
+    overflow-x: hidden;
   }
-}
-.sidebar-rail .bot-divider {
-  margin: 6px 8px;
-}
-.sidebar-rail .bot-foot-item {
-  justify-content: center;
-  padding: 0;
-}
-.sidebar-rail .bot-top {
-  position: static;
-  justify-content: center;
-  margin: 0 0 4px;
-  padding: 0;
+  .sidebar-rail :is(.bot-brand, .bot-item) {
+    position: relative;
+    justify-content: center;
+    width: 54px;
+    height: 54px;
+    min-height: 0;
+    margin-inline: auto;
+    padding: 0;
+  }
+  .sidebar-rail :is(.bot-meta, .bot-foot-item span) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .sidebar-rail :is(.bot-brand, .bot-item) > .bot-dot {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    width: 10px;
+    height: 10px;
+    background: var(--bot-dot, var(--accent));
+    box-shadow: 0 0 0 2px var(--sidebar);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .sidebar-rail :is(.bot-brand, .bot-item):hover > .bot-dot {
+      box-shadow: 0 0 0 2px var(--surface-inset);
+    }
+  }
+  .sidebar-rail .bot-divider {
+    margin: 6px 8px;
+  }
+  .sidebar-rail .bot-foot-item {
+    justify-content: center;
+    padding: 0;
+  }
+  .sidebar-rail .bot-top {
+    position: static;
+    justify-content: center;
+    margin: 0 0 4px;
+    padding: 0;
+  }
 }
 .sidebar-resize {
   position: relative;
@@ -1013,6 +1015,11 @@ button.panel-row-head {
       transform: translateX(100%);
     }
   }
+  .bot-panel .panel-head {
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+  }
   .bot-panel-closing {
     margin-right: 0;
     transform: translateX(100%);
@@ -1020,18 +1027,38 @@ button.panel-row-head {
 }
 @media (max-width: 900px) {
   .main-settings {
-    display: block;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .main-settings > :not(.settings-nav, .settings-page) {
+    flex: 0 0 auto;
   }
   .settings-nav {
+    position: sticky;
+    top: 0;
+    z-index: 6;
+    flex: none;
     overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
+    scrollbar-width: none;
     border-right: 0;
     border-bottom: 1px solid var(--border);
+    background: var(--background);
+  }
+  .settings-nav::-webkit-scrollbar {
+    display: none;
   }
   .settings-nav-links {
     position: static;
     flex-direction: row;
     flex-wrap: nowrap;
-    padding: 16px;
+    gap: 4px;
+    width: max-content;
+    min-width: 100%;
+    padding: 10px 12px;
   }
   .settings-nav-ruled {
     margin-top: 0 !important;
@@ -1045,84 +1072,132 @@ button.panel-row-head {
     flex-direction: row;
   }
   .settings-nav-item {
+    flex: none;
     white-space: nowrap;
+    scroll-margin-inline: 16px;
   }
 }
+.sidebar-scrim,
+.drawer-toggle {
+  display: none;
+}
 @media (max-width: 760px) {
-  .app-shell {
-    flex-direction: column;
-  }
   .sidebar-resize {
     display: none;
   }
-  .sidebar,
-  .sidebar-rail {
-    flex-direction: row;
-    width: 100%;
-    padding: 8px max(16px, env(safe-area-inset-right, 0px)) 8px
-      max(16px, env(safe-area-inset-left, 0px));
-    overflow: visible;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
+  .sidebar {
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 32;
+    width: min(300px, 86vw);
+    padding-top: calc(12px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    box-shadow: var(--shadow-menu);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition:
+      transform 240ms var(--ease-travel),
+      visibility 0s 240ms;
   }
-  .bot-nav {
-    flex-direction: row;
-    align-items: center;
-    gap: 8px;
+  .sidebar-open {
+    transform: none;
+    visibility: visible;
+    transition: transform 280ms var(--ease-enter);
   }
-  .bot-brand {
-    width: auto;
-    flex: none;
-    min-height: 44px;
-    padding: 4px;
+  .sidebar-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 31;
+    display: block;
+    background: color-mix(in srgb, var(--black) 32%, transparent);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 240ms ease;
   }
-  .bot-brand .bot-meta,
-  .bot-brand > .bot-dot,
-  .bot-divider,
-  .bot-foot-item span {
-    display: none;
+  .sidebar-open ~ .sidebar-scrim {
+    opacity: 1;
+    pointer-events: auto;
   }
-  .bot-top {
-    order: 1;
-    margin: 0 0 0 auto;
+  .drawer-toggle {
+    position: fixed;
+    top: calc(12px + env(safe-area-inset-top, 0px));
+    left: max(12px, env(safe-area-inset-left, 0px));
+    z-index: 7;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
     padding: 0;
-  }
-  .bot-scroll,
-  .bot-scroller {
-    display: contents;
-  }
-  .bot-thumb {
-    display: none;
-  }
-  .bot-list {
-    flex: 1;
-    flex-direction: row;
-    gap: 4px;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .bot-item {
-    width: auto;
-    min-height: 40px;
-    padding: 4px 10px 4px 4px;
+    border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
     border-radius: var(--radius-full);
+    background: var(--glass);
+    box-shadow:
+      0 4px 12px color-mix(in srgb, var(--black) 6%, transparent),
+      0 1px 2px var(--shadow-color);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    backdrop-filter: saturate(180%) blur(20px);
+    color: var(--foreground);
+    transition: transform 180ms var(--ease-enter);
   }
-  .bot-item .bot-sub {
-    display: none;
+  .drawer-toggle:active {
+    transform: scale(0.94);
   }
-  .bot-foot {
-    order: 2;
-    flex: none;
-    margin: 0;
+  .drawer-toggle-dot {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 0 2px var(--background);
+    animation: bot-pop 220ms var(--ease-enter);
   }
-  .bot-foot-item {
-    width: 40px;
-    justify-content: center;
-    padding: 0;
+  .chat-top {
+    inset: 12px 12px auto 64px;
+    justify-content: flex-start;
   }
   .chat-pill {
-    max-width: calc(100% - 96px);
+    max-width: calc(100% - 104px);
+  }
+  .chat-header {
+    min-height: 68px;
+    padding: 12px var(--page-inline) 12px 68px;
+  }
+  .main-workspace > .page-header + * {
+    padding-top: 16px;
+  }
+  .settings-nav {
+    overflow: hidden;
+    padding-left: 56px;
+  }
+  .settings-nav-links {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    align-items: center;
+    width: auto;
+    min-width: 0;
+    min-height: 68px;
+    mask-image: linear-gradient(90deg, transparent, #000 12px, #000 calc(100% - 12px), transparent);
+  }
+  .settings-nav-links::-webkit-scrollbar {
+    display: none;
+  }
+  :root[data-desktop='true'] .drawer-toggle {
+    top: calc(var(--desktop-titlebar-height) + 12px);
+  }
+  :root[data-desktop='true'] .chat-top {
+    top: calc(var(--desktop-titlebar-height) + 12px);
+  }
+  :root[data-desktop='true'] .chat-surface .chat-page .conversation-scroll {
+    padding-top: calc(var(--desktop-titlebar-height) + 76px);
+  }
+}
+@media (max-width: 640px) {
+  .bot-panel {
+    width: 100%;
+    border-left: 0;
   }
 }
 @keyframes bot-pop {
@@ -1653,6 +1728,9 @@ button.panel-row-head {
 }
 
 @media (max-width: 680px) {
+  .clay-dialog-form {
+    height: min(720px, var(--dialog-sheet-height, calc(100dvh - 48px)));
+  }
   .clay-dialog-body {
     grid-template-columns: 1fr;
     overflow-y: auto;

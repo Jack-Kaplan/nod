@@ -79,6 +79,7 @@ import { MessagePresentation } from './message-presentation';
 import { CardPickContext, type CardPick } from './card-pick-context';
 import { formatFullDateTime, formatTime, useDateFormat } from '../lib/date-format';
 import { copyContent, selectedText } from '../lib/clipboard';
+import { scrollsAcross } from '../hooks/use-swipe';
 
 const BugReportCard = lazy(() =>
   import('./bug-report-card').then((m) => ({ default: m.BugReportCard })),
@@ -415,6 +416,15 @@ type MessagePanel =
       anchor?: PointAnchor;
     };
 type PointAnchor = ReturnType<typeof pointAnchor>;
+
+const interactiveContent =
+  'a,button,audio,video,input,textarea,select,[contenteditable="true"],[role="button"],.message-presentation,.message-attachments';
+
+function scrollsWithin(target: EventTarget, within: Element) {
+  for (let node = target as Element | null; node && node !== within; node = node.parentElement)
+    if (scrollsAcross(node)) return true;
+  return false;
+}
 
 function pointAnchor(element: HTMLElement, point: { x: number; y: number }) {
   const start = element.getBoundingClientRect();
@@ -811,6 +821,15 @@ export const MessageBubble = memo(function MessageBubble({
   const [panel, setPanel] = useState<MessagePanel | null>(null);
   const articleElement = useRef<HTMLElement>(null);
   const messageBody = useRef<HTMLDivElement>(null);
+  const swipeArrow = useRef<HTMLSpanElement>(null);
+  const swipe = useRef<{
+    x: number;
+    y: number;
+    offset: number;
+    speed: number;
+    time: number;
+    dragging: boolean;
+  } | null>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const pickerTrigger = useRef<HTMLButtonElement>(null);
   const switchingPanel = useRef(false);
@@ -968,7 +987,29 @@ export const MessageBubble = memo(function MessageBubble({
       setError('The message could not be copied.');
     }
   }
-  function reply(method: 'button' | 'context_menu') {
+  function pullReply(offset?: number) {
+    const bubble = messageBody.current?.parentElement;
+    const arrow = swipeArrow.current;
+    if (!bubble || !arrow) return;
+    const progress = Math.min((offset ?? 0) / 56, 1);
+    bubble.style.transition = arrow.style.transition = offset === undefined ? '' : 'none';
+    bubble.style.transform = offset === undefined ? '' : `translateX(${offset}px)`;
+    arrow.style.opacity = offset === undefined ? '' : String(progress);
+    arrow.style.transform = offset === undefined ? '' : `scale(${0.6 + progress * 0.4})`;
+    arrow.toggleAttribute('data-armed', progress === 1);
+  }
+  function endSwipe(event: React.TouchEvent) {
+    const current = swipe.current;
+    swipe.current = null;
+    if (!current?.dragging) return;
+    pullReply();
+    if (
+      event.type === 'touchend' &&
+      (current.offset >= 56 || (current.offset > 24 && current.speed > 0.3))
+    )
+      reply('swipe');
+  }
+  function reply(method: 'button' | 'context_menu' | 'swipe') {
     captureAnalytics('message_action', { action: 'reply', role: message.role, method });
     setPanel(null);
     onReply?.(quote || undefined);
@@ -1036,9 +1077,62 @@ export const MessageBubble = memo(function MessageBubble({
           }
         >
           <div className={`message-bubble${!streaming && shownReaction ? ' has-reaction' : ''}`}>
+            {onReply && !streaming && (
+              <span ref={swipeArrow} className="message-swipe-reply" aria-hidden="true">
+                <CornerUpLeft size={16} />
+              </span>
+            )}
             <div
               className="message-body"
               ref={messageBody}
+              onTouchStart={(event) => {
+                swipe.current = null;
+                const touch = event.touches[0];
+                if (
+                  !onReply ||
+                  streaming ||
+                  panel ||
+                  event.touches.length !== 1 ||
+                  touch.clientX <= 24 ||
+                  selectedText(articleElement.current) ||
+                  (event.target as HTMLElement).closest(interactiveContent) ||
+                  scrollsWithin(event.target, event.currentTarget)
+                )
+                  return;
+                swipe.current = {
+                  x: touch.clientX,
+                  y: touch.clientY,
+                  offset: 0,
+                  speed: 0,
+                  time: 0,
+                  dragging: false,
+                };
+              }}
+              onTouchMove={(event) => {
+                const current = swipe.current;
+                if (!current) return;
+                const touch = event.touches[0];
+                const dx = touch.clientX - current.x;
+                if (!current.dragging) {
+                  const dy = touch.clientY - current.y;
+                  if (Math.hypot(dx, dy) < 10) return;
+                  if (dx < Math.abs(dy) * 1.2) {
+                    swipe.current = null;
+                    return;
+                  }
+                  current.dragging = true;
+                  cancelHold();
+                }
+                const offset = Math.min(72, dx < 48 ? Math.max(dx, 0) : 48 + (dx - 48) / 2);
+                current.speed = current.time
+                  ? (offset - current.offset) / Math.max(event.timeStamp - current.time, 1)
+                  : 0;
+                current.offset = offset;
+                current.time = event.timeStamp;
+                pullReply(offset);
+              }}
+              onTouchEnd={endSwipe}
+              onTouchCancel={endSwipe}
               onPointerDown={(event) => {
                 cancelHold();
                 if (
@@ -1048,9 +1142,7 @@ export const MessageBubble = memo(function MessageBubble({
                   event.button !== 0 ||
                   !['touch', 'pen'].includes(event.pointerType) ||
                   selectedText(articleElement.current) ||
-                  (event.target as HTMLElement).closest(
-                    'a,button,audio,video,input,textarea,select,[contenteditable="true"],[role="button"],.message-presentation,.message-attachments',
-                  )
+                  (event.target as HTMLElement).closest(interactiveContent)
                 )
                   return;
                 const point = { x: event.clientX, y: event.clientY };
@@ -1078,9 +1170,7 @@ export const MessageBubble = memo(function MessageBubble({
                 if (
                   !canOpenMenu ||
                   selectedText(articleElement.current) ||
-                  (event.target as HTMLElement).closest(
-                    'a,button,audio,video,input,textarea,select,[contenteditable="true"],[role="button"],.message-presentation,.message-attachments',
-                  )
+                  (event.target as HTMLElement).closest(interactiveContent)
                 )
                   return;
                 event.preventDefault();

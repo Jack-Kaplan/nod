@@ -101,6 +101,7 @@ type AnalyticsEvents = {
     tab:
       | 'general'
       | 'notifications'
+      | 'devices'
       | 'models'
       | 'voice'
       | 'memory'
@@ -138,7 +139,7 @@ type AnalyticsEvents = {
   message_action: {
     action: 'copy' | 'reply';
     role: 'assistant' | 'user';
-    method: 'button' | 'context_menu';
+    method: 'button' | 'context_menu' | 'swipe';
   };
   app_connect_clicked: {
     entry: 'apps' | 'chat' | 'onboarding' | 'manage' | 'suggestions';
@@ -313,7 +314,17 @@ const eventProperties: Record<keyof AnalyticsEvents, Record<string, readonly unk
     ],
   },
   settings_viewed: {
-    tab: ['general', 'notifications', 'models', 'voice', 'memory', 'skills', 'computer', 'privacy'],
+    tab: [
+      'general',
+      'notifications',
+      'devices',
+      'models',
+      'voice',
+      'memory',
+      'skills',
+      'computer',
+      'privacy',
+    ],
   },
   chat_message_sent: {
     has_attachments: [true, false],
@@ -346,7 +357,7 @@ const eventProperties: Record<keyof AnalyticsEvents, Record<string, readonly unk
   message_action: {
     action: ['copy', 'reply'],
     role: roles,
-    method: ['button', 'context_menu'],
+    method: ['button', 'context_menu', 'swipe'],
   },
   app_connect_clicked: {
     entry: ['apps', 'chat', 'onboarding', 'manage', 'suggestions'],

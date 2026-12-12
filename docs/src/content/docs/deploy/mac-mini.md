@@ -25,9 +25,15 @@ The desktop app's local assistant and the self-hosting stack have separate data.
 
 For public access, use a domain and HTTPS as described in the [server guide](/deploy/self-host/). Your router must forward ports 80 and 443 to the Mac. Some home internet connections block incoming traffic or use carrier-grade NAT.
 
-For private access, open an [SSH tunnel](/deploy/self-host/#open-a-remote-server-without-a-domain) to the Mac, directly or over your VPN. Alternatively, run an [HTTPS reverse proxy](/deploy/self-host/#use-an-existing-proxy) reachable over the VPN and set `NOD_PUBLIC_URL` to its exact HTTPS origin. A VPN alone does not expose the stack's loopback port or provide the HTTPS required for a remote origin. Keep token authentication enabled on private networks too.
+For private access without opening your router, choose one of these options:
 
-The desktop app connects with the same server address and token as the web app. Nod keeps working on the Mac mini after you close the app on your other device.
+- **[Tailscale Serve](/deploy/self-host/#private-https-with-tailscale-serve):** get a private HTTPS address on your tailnet for the web client, desktop app, mobile PWA, and built-in Web Push notifications.
+- **[SSH tunnel](/deploy/self-host/#open-a-remote-server-without-a-domain):** forward port `4310` from your computer to the Mac, directly or over a VPN.
+- **[HTTPS reverse proxy](/deploy/self-host/#use-an-existing-proxy):** run a proxy reachable over your VPN and set `NOD_PUBLIC_URL` to its exact HTTPS origin.
+
+A VPN alone does not expose the stack's loopback port or provide the HTTPS required for a remote origin. Keep token authentication enabled on private networks too.
+
+The desktop app connects with the same server address and token as the web app. To use Nod from your phone over HTTPS or Tailscale Serve, [install Nod on your phone](/deploy/self-host/#install-nod-on-your-phone). Nod keeps working on the Mac mini after you close the app on your other device.
 
 Telegram and the WhatsApp QR connection use outbound connections and can work without opening your router. Meta's WhatsApp Cloud API needs a public HTTPS webhook. See [Telegram and WhatsApp](/use/channels/).
 

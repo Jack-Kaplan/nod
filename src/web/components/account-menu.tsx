@@ -3,6 +3,7 @@ import type { AccountTheme, AccountUser } from '../../shared/account';
 export type AccountTab =
   | 'General'
   | 'Notifications'
+  | 'Devices'
   | 'Models'
   | 'Voice & audio'
   | 'Memory'

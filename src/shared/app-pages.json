@@ -8,6 +8,7 @@
   "/artifacts": "Artifacts",
   "/settings": "Settings",
   "/settings/notifications": "Settings > Notifications",
+  "/settings/devices": "Settings > Devices",
   "/settings/models": "Settings > Models",
   "/settings/voice": "Settings > Voice & audio",
   "/settings/memory": "Settings > Memory",

@@ -1712,3 +1712,131 @@ test('print frames run only the print command, without same-origin, network or p
   assert.equal((source.match(/nonce="/g) ?? []).length, 1);
   assert.ok(source.indexOf('Content-Security-Policy') < source.indexOf('synthetic-page-script'));
 });
+
+test('Web Push endpoint validation enforces HTTPS and public IPs', async () => {
+  const { validatePushEndpoint } = await import('../src/providers/web-push/index.ts');
+  const publicResolver = async () => [{ address: '93.184.216.34', family: 4 }];
+  const privateResolver = async () => [{ address: '10.0.0.12', family: 4 }];
+
+  const accepted = await validatePushEndpoint(
+    'https://web.push.apple.com/synthetic-sub',
+    publicResolver,
+  );
+  assert.equal(accepted.url.href, 'https://web.push.apple.com/synthetic-sub');
+  assert.equal(accepted.address, '93.184.216.34');
+
+  for (const blocked of [
+    'http://web.push.apple.com/synthetic-sub',
+    'https://127.0.0.1/sub',
+    'https://169.254.169.254/latest/meta-data/',
+    'https://10.0.0.1/sub',
+    'https://[::1]/sub',
+  ]) {
+    await assert.rejects(() => validatePushEndpoint(blocked, publicResolver));
+  }
+  await assert.rejects(() =>
+    validatePushEndpoint('https://internal.push.example/sub', privateResolver),
+  );
+});
+
+test('Web Push RFC 8291 encryption and RFC 8292 VAPID JWT round-trip cleanly', async () => {
+  const {
+    createECDH,
+    createDecipheriv,
+    createPublicKey,
+    generateKeyPairSync,
+    hkdfSync,
+    randomBytes,
+    verify,
+  } = await import('node:crypto');
+  const { createVapidAuthorization, encryptWebPushPayload, validateSubscriptionKeys } =
+    await import('../src/providers/web-push/index.ts');
+
+  const subscriber = createECDH('prime256v1');
+  const p256dhBuf = subscriber.generateKeys();
+  const authBuf = randomBytes(16);
+  const p256dh = p256dhBuf.toString('base64url');
+  const auth = authBuf.toString('base64url');
+
+  assert.throws(() => validateSubscriptionKeys('short', auth));
+  assert.throws(() => validateSubscriptionKeys(p256dh, 'short'));
+
+  const plaintext = JSON.stringify({
+    title: 'Nod',
+    body: 'Synthetic encrypted notification.',
+    route: '/?message=synthetic-1',
+  });
+  const ciphertext = encryptWebPushPayload(plaintext, p256dh, auth);
+
+  const salt = ciphertext.subarray(0, 16);
+  const rs = ciphertext.readUInt32BE(16);
+  const idlen = ciphertext[20];
+  assert.equal(rs, 4096);
+  assert.equal(idlen, 65);
+  const asPublic = ciphertext.subarray(21, 21 + idlen);
+  const encrypted = ciphertext.subarray(21 + idlen, ciphertext.length - 16);
+  const tag = ciphertext.subarray(ciphertext.length - 16);
+
+  const sharedSecret = subscriber.computeSecret(asPublic);
+  const ikm = Buffer.from(
+    hkdfSync(
+      'sha256',
+      sharedSecret,
+      authBuf,
+      Buffer.concat([Buffer.from('WebPush: info\0'), p256dhBuf, asPublic]),
+      32,
+    ),
+  );
+  const cek = Buffer.from(
+    hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16),
+  );
+  const nonce = Buffer.from(
+    hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12),
+  );
+  const decipher = createDecipheriv('aes-128-gcm', cek, nonce);
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+  assert.equal(decrypted[decrypted.length - 1], 0x02);
+  assert.equal(decrypted.subarray(0, decrypted.length - 1).toString('utf8'), plaintext);
+
+  const vapidPair = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const jwk = vapidPair.publicKey.export({ format: 'jwk' });
+  const rawVapidPublic = Buffer.concat([
+    Buffer.from([0x04]),
+    Buffer.from(jwk.x as string, 'base64url'),
+    Buffer.from(jwk.y as string, 'base64url'),
+  ]).toString('base64url');
+  const vapidPrivateDer = vapidPair.privateKey
+    .export({ format: 'der', type: 'pkcs8' })
+    .toString('base64');
+
+  const now = new Date('2026-12-12T10:00:00Z');
+  const nowSec = Math.floor(now.getTime() / 1000);
+  const header = createVapidAuthorization({
+    endpoint: 'https://fcm.googleapis.com/fcm/send/synthetic',
+    subject: 'https://nod.tailnet.ts.net',
+    publicKey: rawVapidPublic,
+    privateKey: vapidPrivateDer,
+    nowSeconds: nowSec,
+  });
+  const match = /^vapid t=([^,]+), k=([^\s]+)$/.exec(header);
+  assert.ok(match);
+  assert.equal(match[2], rawVapidPublic);
+  const [jwtHeader, jwtPayload, jwtSig] = match[1].split('.');
+  const decodedHeader = JSON.parse(Buffer.from(jwtHeader, 'base64url').toString('utf8'));
+  const decodedPayload = JSON.parse(Buffer.from(jwtPayload, 'base64url').toString('utf8'));
+  assert.deepEqual(decodedHeader, { typ: 'JWT', alg: 'ES256' });
+  assert.equal(decodedPayload.aud, 'https://fcm.googleapis.com');
+  assert.equal(decodedPayload.sub, 'https://nod.tailnet.ts.net');
+  assert.ok(decodedPayload.exp > nowSec && decodedPayload.exp <= nowSec + 12 * 3600);
+  const publicKey = createPublicKey({ key: jwk, format: 'jwk' });
+  assert.equal(
+    verify(
+      'sha256',
+      Buffer.from(`${jwtHeader}.${jwtPayload}`),
+      { key: publicKey, dsaEncoding: 'ieee-p1363' },
+      Buffer.from(jwtSig, 'base64url'),
+    ),
+    true,
+  );
+});

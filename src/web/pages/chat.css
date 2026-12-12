@@ -598,7 +598,7 @@ button.message-work:is(:hover, :focus-visible) {
 .chat-jump-actions {
   position: absolute;
   inset-inline: 0;
-  bottom: 100%;
+  bottom: calc(100% - 8px);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1195,6 +1195,23 @@ button.message-work:is(:hover, :focus-visible) {
   gap: 12px;
   margin-left: auto;
   white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .chat-jump-actions {
+    bottom: calc(100% - 2px);
+  }
+  .chat-search-dialog {
+    height: var(--dialog-sheet-height);
+    padding: 16px;
+  }
+}
+@media (max-width: 640px), (pointer: coarse) {
+  .chat-search-keys {
+    display: none;
+  }
+  .chat-search-help:has(.chat-search-count:empty) {
+    display: none;
+  }
 }
 .artifact-retained {
   display: flex;

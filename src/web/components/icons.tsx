@@ -20,10 +20,12 @@ import {
   Pause as LucidePause,
   Plane as LucidePlane,
   Presentation as LucidePresentation,
+  QrCode as LucideQrCode,
   Repeat as LucideRepeat,
   Route as LucideRoute,
   Scan as LucideScan,
   Shuffle as LucideShuffle,
+  Smartphone as LucideSmartphone,
   Users as LucideUsers,
   Utensils as LucideUtensils,
   Webhook as LucideWebhook,
@@ -198,10 +200,12 @@ export const Moon = lucide(LucideMoon);
 export const Pause = lucide(LucidePause);
 export const Plane = lucide(LucidePlane);
 export const Presentation = lucide(LucidePresentation);
+export const QrCode = lucide(LucideQrCode);
 export const Repeat = lucide(LucideRepeat);
 export const Route = lucide(LucideRoute);
 export const Scan = lucide(LucideScan);
 export const Shuffle = lucide(LucideShuffle);
+export const Smartphone = lucide(LucideSmartphone);
 export const Users = lucide(LucideUsers);
 export const Utensils = lucide(LucideUtensils);
 export const Webhook = lucide(LucideWebhook);

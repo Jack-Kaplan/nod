@@ -4,6 +4,7 @@ import { api, ApiError, errorMessage } from '../lib/api';
 import { analyticsForCurrentSession, appConnectionAnalytics } from '../lib/analytics';
 import { cancelSetup, connectionUrl, readSetup, setupLinkHash } from '../lib/connection-url';
 import { desktopLinksAvailable, openConnection } from '../lib/desktop';
+import { isStandaloneDisplay } from '../lib/pwa';
 
 const outcomes = ['connected', 'continued', 'cancelled', 'failed', 'expired'];
 
@@ -199,13 +200,15 @@ export function useAppSignIn({
       previous?.service === slug && previous.connectionId === connectionId ? previous : undefined;
     if (!restarting) clearAttempt();
     const external = desktopLinksAvailable();
-    const popup = external
-      ? null
-      : window.open(
-          `/connection-loading.html?service=${encodeURIComponent(slug)}`,
-          restarting ? '_blank' : `nod-connect-${slug}`,
-          'popup,width=520,height=720',
-        );
+    const standalone = isStandaloneDisplay();
+    const popup =
+      external || standalone
+        ? null
+        : window.open(
+            `/connection-loading.html?service=${encodeURIComponent(slug)}`,
+            restarting ? '_blank' : `nod-connect-${slug}`,
+            'popup,width=520,height=720',
+          );
     try {
       if (popup) popup.opener = null;
     } catch {}
@@ -308,7 +311,9 @@ export function useAppSignIn({
 
   function openSignIn() {
     if (!signInUrl || !service) return;
-    const popup = window.open(signInUrl, `nod-connect-${service}`, 'popup,width=520,height=720');
+    const popup = isStandaloneDisplay()
+      ? window.open(signInUrl, '_blank', 'noopener')
+      : window.open(signInUrl, `nod-connect-${service}`, 'popup,width=520,height=720');
     if (popup) popup.opener = null;
     signInWindow.current = popup;
     setSignInOpened(Boolean(popup && !popup.closed));

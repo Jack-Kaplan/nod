@@ -6,6 +6,7 @@ import { ownerId } from './config.ts';
 import { refresh } from './events.ts';
 import {
   abortTurns,
+  emitAssistantMessage,
   enqueueTurn,
   lockThread,
   turnChat,
@@ -869,6 +870,16 @@ export async function createApprovals(
         )
       ).rows[0];
       options.signal?.throwIfAborted();
+      afterCommit(client, () => {
+        emitAssistantMessage({
+          ownerId,
+          threadId: turn.threadId,
+          messageId,
+          botId,
+          text: cardQuestion?.trim() || question,
+          turnId: turn.turnId,
+        });
+      });
       return { cached: false as const, approval, question, source: inspected.source };
     };
     const proposal = await transaction(

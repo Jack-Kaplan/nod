@@ -28,6 +28,7 @@ import {
   desktopAccess,
   ownerId,
   port,
+  publicOrigin,
 } from './config.ts';
 import { events, refresh, type ServerEvent } from './events.ts';
 import { afterCommit, transaction } from './transaction.ts';
@@ -56,7 +57,10 @@ import { laterSupersedingTurnSql, reactionReplySql } from './turn-chain.ts';
 import { VaultError } from './vault.ts';
 import { loopbackHost } from '../shared/loopback.ts';
 import { isMessageReaction } from '../shared/emoji.ts';
-import { accessKey, registerLocalAccess } from './access.ts';
+import { accessKey, clearAccessCookie, formatAccessCookie, registerLocalAccess } from './access.ts';
+import { createDeviceSessions, type DeviceSessions } from './device-sessions.ts';
+import { createPresenceTracker, type PresenceTracker } from './presence.ts';
+import type { WebPushService } from './web-push.ts';
 import { logFailure, withFailureLog, type FailureLogSink } from './failure-log.ts';
 import { fileBytes } from '../shared/files.ts';
 import { BrowserActionError, type BrowserViewFrame, type Computer } from '../ports/computer.ts';
@@ -317,6 +321,10 @@ export interface AppDependencies {
   planningTasks?: () => string | undefined;
   phoneOffer?: () => Promise<PhoneOffer | undefined>;
   sleepNotice?: () => Promise<boolean>;
+  deviceSessions?: DeviceSessions;
+  presence?: PresenceTracker;
+  webPush?: WebPushService;
+  publicOrigin?: string;
   rateLimit?: boolean;
 }
 
@@ -450,15 +458,25 @@ export async function createApp(dependencies: AppDependencies = {}) {
     stopEventFanout();
     for (const stream of streams) stream.end();
   });
+  const masterKey = desktopAccess
+    ? desktopAccess.token
+    : (authToken ?? (await accessKey(dataRoot)));
+  const deviceSessions =
+    dependencies.deviceSessions ??
+    (!desktopAccess ? createDeviceSessions({ pool, ownerId, masterKey }) : undefined);
+  const presence = dependencies.presence ?? createPresenceTracker();
+  const originForLinks = dependencies.publicOrigin ?? publicOrigin;
+  const secureCookie = accessOrigin ? new URL(accessOrigin).protocol === 'https:' : false;
   registerLocalAccess(
     app,
     port,
     desktopAccess
       ? { key: desktopAccess.token, desktop: true }
       : {
-          key: authToken ?? (await accessKey(dataRoot)),
+          key: masterKey,
           origin: accessOrigin,
           bearer: authToken !== undefined,
+          deviceSessions,
         },
   );
   app.addHook('preValidation', async (request) => {
@@ -1714,5 +1732,131 @@ export async function createApp(dependencies: AppDependencies = {}) {
     }
     return { ok: true };
   });
+  if (!desktopAccess && deviceSessions) {
+    const pairingRedeemSchema = z
+      .object({
+        qrToken: z.string().min(1).max(200).optional(),
+        shortCode: z.string().min(1).max(40).optional(),
+        label: z.string().max(120).optional(),
+        standalone: z.boolean().optional(),
+      })
+      .strict()
+      .refine((value) => Boolean(value.qrToken) !== Boolean(value.shortCode), {
+        message: 'Provide either a QR token or a pairing code.',
+      });
+    app.post(
+      '/api/access/pair',
+      { bodyLimit: 4096, config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+      async (request, reply) => {
+        const body = pairingRedeemSchema.parse(request.body);
+        const redeemed = await deviceSessions.redeemPairing({
+          ...body,
+          userAgent: request.headers['user-agent'],
+        });
+        if (!redeemed)
+          return reply.code(401).send({ error: 'This pairing code is invalid or has expired.' });
+        return reply
+          .header('Set-Cookie', formatAccessCookie(port, redeemed.token, secureCookie))
+          .send({ deviceId: redeemed.id });
+      },
+    );
+    app.get('/api/devices', async (request) => deviceSessions.list(request.deviceSessionId));
+    app.post('/api/devices/pairing', async (request) =>
+      deviceSessions.createPairing({
+        createdByDeviceId: request.deviceSessionId,
+        publicOrigin: originForLinks,
+      }),
+    );
+    app.delete('/api/devices/:id', async (request, reply) => {
+      const { id } = z.object({ id: z.uuid() }).strict().parse(request.params);
+      const revoked = await deviceSessions.revoke(id);
+      if (!revoked) return reply.code(404).send({ error: 'Device not found.' });
+      if (request.deviceSessionId === id)
+        reply.header('Set-Cookie', clearAccessCookie(port, secureCookie));
+      return reply.code(204).send();
+    });
+    app.post('/api/devices/sign-out', async (request, reply) => {
+      if (request.deviceSessionId) await deviceSessions.revoke(request.deviceSessionId);
+      return reply.header('Set-Cookie', clearAccessCookie(port, secureCookie)).code(204).send();
+    });
+  }
+  const presenceSchema = z
+    .object({
+      clientId: z.uuid(),
+      visible: z.boolean(),
+      focused: z.boolean(),
+      botId: z.uuid().nullable().optional(),
+    })
+    .strict();
+  app.post('/api/presence', { bodyLimit: 4096 }, async (request, reply) => {
+    const body = presenceSchema.parse(request.body);
+    presence.report(ownerId, {
+      clientId: body.clientId,
+      visible: body.visible,
+      focused: body.focused,
+      botId: body.botId ?? null,
+    });
+    return reply.code(204).send();
+  });
+  if (dependencies.webPush) {
+    const webPush = dependencies.webPush;
+    const pushSubscriptionSchema = z
+      .object({
+        endpoint: z.string().min(1).max(2048),
+        keys: z
+          .object({
+            p256dh: z.string().min(1).max(256),
+            auth: z.string().min(1).max(128),
+          })
+          .strict(),
+        showPreview: z.boolean().optional(),
+      })
+      .strict();
+    app.get('/api/push/config', async (request) => webPush.config(request.deviceSessionId));
+    app.put('/api/push/subscription', { bodyLimit: 8192 }, async (request, reply) => {
+      if (!request.deviceSessionId)
+        return reply.code(400).send({
+          error: 'Sign in on this browser or pair this device to enable push notifications.',
+        });
+      const body = pushSubscriptionSchema.parse(request.body);
+      return webPush.saveSubscription(request.deviceSessionId, body);
+    });
+    app.patch('/api/push/subscription', { bodyLimit: 4096 }, async (request, reply) => {
+      if (!request.deviceSessionId)
+        return reply.code(400).send({
+          error: 'Sign in on this browser or pair this device to update push settings.',
+        });
+      const body = z.object({ showPreview: z.boolean() }).strict().parse(request.body);
+      const updated = await webPush.updateSubscription(request.deviceSessionId, body);
+      if (!updated)
+        return reply.code(404).send({
+          error: 'Push notifications are not enabled on this device.',
+        });
+      return { ok: true, showPreview: body.showPreview };
+    });
+    app.delete('/api/push/subscription', async (request, reply) => {
+      if (request.deviceSessionId) await webPush.deleteSubscription(request.deviceSessionId);
+      return reply.code(204).send();
+    });
+    app.post('/api/push/test', async (request, reply) => {
+      if (!request.deviceSessionId)
+        return reply.code(400).send({
+          error: 'Sign in on this browser or pair this device to send a test notification.',
+        });
+      const result = await webPush.sendTest(request.deviceSessionId);
+      if (result.ok) return { ok: true };
+      if (result.gone)
+        return reply.code(410).send({
+          error: result.reason
+            ? `Push subscription expired (HTTP ${result.status}): ${result.reason}`
+            : `Push subscription expired (HTTP ${result.status}). Turn notifications on again.`,
+        });
+      return reply.code(502).send({
+        error: result.reason
+          ? `Push service rejected the notification (HTTP ${result.status}): ${result.reason}`
+          : `Push service rejected the notification (HTTP ${result.status}).`,
+      });
+    });
+  }
   return app;
 }

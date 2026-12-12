@@ -94,6 +94,7 @@ if (!desktopMode && process.env.NODE_ENV !== 'production') {
     root: webRoot,
     index: 'index.html',
     wildcard: false,
+    cacheControl: false,
   });
   app.setNotFoundHandler((request, reply) =>
     request.url.startsWith('/api/')

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1e1b21" media="(prefers-color-scheme: dark)" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Nod is unreachable</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        background: #fafafa;
+        color: #191919;
+        --muted: #676767;
+        --focus: #87003c;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          background: #1e1b21;
+          color: #f5f3f7;
+          --muted: #b5aebc;
+          --focus: #ff91ac;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: grid;
+        place-items: center;
+        padding: calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right))
+          calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
+        font:
+          16px/1.6 -apple-system,
+          BlinkMacSystemFont,
+          'Segoe UI',
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      main {
+        width: min(100%, 420px);
+        padding: 24px 8px;
+        text-align: center;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        margin-bottom: 28px;
+        font-size: 20px;
+        font-weight: 500;
+      }
+      .brand svg {
+        width: 30px;
+        height: 30px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 24px;
+        font-weight: 500;
+        line-height: 1.3;
+        letter-spacing: -0.5px;
+      }
+      p {
+        margin: 10px 0 0;
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .actions {
+        display: flex;
+        justify-content: center;
+        margin-top: 28px;
+      }
+      .retry {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 44px;
+        padding: 10px 22px;
+        border-radius: 999px;
+        background: #ff91ac;
+        color: #191919;
+        font-size: 14px;
+        font-weight: 500;
+        border: 0;
+        font-family: inherit;
+        cursor: pointer;
+      }
+      .retry:hover {
+        background: #ffd0d9;
+      }
+      .retry:focus-visible {
+        outline: 2px solid var(--focus);
+        outline-offset: 4px;
+      }
+      @media (max-width: 420px) {
+        .retry {
+          width: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main aria-labelledby="title">
+      <div class="brand">
+        <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <circle cx="16" cy="16" r="10" stroke="currentColor" stroke-width="4" />
+          <circle cx="25" cy="6" r="4" fill="#ff91ac" />
+        </svg>
+        <span>Nod</span>
+      </div>
+      <h1 id="title">Nod is unreachable</h1>
+      <p>Check your internet or VPN connection (such as Tailscale) and try again.</p>
+      <div class="actions">
+        <button type="button" class="retry" id="retry">Try again</button>
+      </div>
+    </main>
+    <script>
+      document.getElementById('retry')?.addEventListener('click', () => {
+        window.location.reload();
+      });
+    </script>
+  </body>
+</html>

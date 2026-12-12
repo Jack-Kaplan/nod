@@ -1,12 +1,100 @@
 import type { Message, Preferences } from '../../shared/contracts';
+import type { PushConfigResponse } from '../../shared/devices';
+import { isQuietTime } from '../../shared/notification-preview.mjs';
+import { api } from './api';
 import { navigate } from './navigation';
 import { desktopSettingsAvailable } from './desktop';
 import { captureAnalytics } from './analytics';
+import {
+  getExistingPushSubscription,
+  isPushSupported,
+  serializePushSubscription,
+  subscribePushManager,
+  unsubscribePushManager,
+} from './pwa';
 
 const changed = 'nod:browser-notifications';
 const invalidatedChoices = new Set<string>();
+const webPushActiveOwners = new Set<string>();
 const preferenceKey = (ownerId: string) => `nod.browser-notifications.${ownerId}`;
 const foregroundKey = (ownerId: string) => `nod.browser-notifications.foreground.${ownerId}`;
+
+export function isWebPushActive(ownerId: string) {
+  return webPushActiveOwners.has(ownerId);
+}
+
+export function setWebPushActive(ownerId: string, active: boolean) {
+  const had = webPushActiveOwners.has(ownerId);
+  if (active) webPushActiveOwners.add(ownerId);
+  else webPushActiveOwners.delete(ownerId);
+  if (had !== active) window.dispatchEvent(new Event(changed));
+}
+
+export async function syncWebPushActive(ownerId: string): Promise<PushConfigResponse | null> {
+  if (desktopSettingsAvailable()) return null;
+  try {
+    const config = await api<PushConfigResponse>('/api/push/config');
+    if (config.supported && config.subscribed && isPushSupported()) {
+      const existing = await getExistingPushSubscription();
+      setWebPushActive(ownerId, Boolean(existing) && window.Notification.permission === 'granted');
+    } else {
+      setWebPushActive(ownerId, false);
+    }
+    return config;
+  } catch {
+    return null;
+  }
+}
+
+export async function enableWebPush(ownerId: string, publicKey: string, showPreview?: boolean) {
+  if (!isPushSupported()) throw new Error('Push notifications are not supported on this device.');
+  const permission =
+    window.Notification.permission === 'default'
+      ? await window.Notification.requestPermission()
+      : window.Notification.permission;
+  if (permission !== 'granted') {
+    window.dispatchEvent(new Event(changed));
+    throw new Error(
+      permission === 'denied'
+        ? 'Allow notifications for this site in your browser settings to enable them.'
+        : 'Notifications remain off. You can enable them when you are ready.',
+    );
+  }
+  const subscription = await subscribePushManager(publicKey);
+  const serialized = serializePushSubscription(subscription);
+  const result = await api<{ showPreview: boolean }>('/api/push/subscription', {
+    method: 'PUT',
+    body: JSON.stringify({
+      ...serialized,
+      ...(showPreview !== undefined ? { showPreview } : {}),
+    }),
+  });
+  try {
+    saveChoice(ownerId, 'enabled');
+  } catch {}
+  setWebPushActive(ownerId, true);
+  return result;
+}
+
+export async function disableWebPush(ownerId: string) {
+  await api('/api/push/subscription', { method: 'DELETE' });
+  await unsubscribePushManager().catch(() => {});
+  setWebPushActive(ownerId, false);
+  try {
+    saveChoice(ownerId, 'disabled');
+  } catch {}
+}
+
+export async function updateWebPushPreview(showPreview: boolean) {
+  return api<{ ok: boolean; showPreview: boolean }>('/api/push/subscription', {
+    method: 'PATCH',
+    body: JSON.stringify({ showPreview }),
+  });
+}
+
+export async function sendTestWebPush() {
+  return api<{ ok: boolean }>('/api/push/test', { method: 'POST' });
+}
 
 export function browserNotificationStatus(ownerId: string) {
   const available =
@@ -160,20 +248,7 @@ export function dismissBrowserNotifications(ownerId: string) {
 }
 
 export function browserNotificationQuietTime(preferences: Preferences, now = new Date()) {
-  if (!preferences.quietHoursEnabled) return false;
-  const current = new Intl.DateTimeFormat('en-GB', {
-    timeZone: preferences.timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone,
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).format(now);
-  const { quietStart, quietEnd } = preferences;
-  return (
-    quietStart !== quietEnd &&
-    (quietStart < quietEnd
-      ? current >= quietStart && current < quietEnd
-      : current >= quietStart || current < quietEnd)
-  );
+  return isQuietTime(preferences, now);
 }
 
 export async function deliverBrowserNotification(
@@ -184,6 +259,7 @@ export async function deliverBrowserNotification(
   canDeliver: () => boolean = () => true,
   botId?: string,
 ) {
+  if (isWebPushActive(ownerId)) return null;
   const key = `nod.browser-notifications.last.${JSON.stringify(botId ? [ownerId, threadId, botId] : [ownerId, threadId])}`;
   const eligible = () =>
     isCurrent() &&

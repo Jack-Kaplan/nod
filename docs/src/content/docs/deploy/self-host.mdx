@@ -1,6 +1,6 @@
 ---
 title: Host your own server
-description: Run one Nod server with Docker, protect it with a token, and connect through the web, desktop app, Telegram, or WhatsApp.
+description: Run one Nod server with Docker, protect it with a token, and connect through the web, phone, desktop app, Telegram, or WhatsApp.
 sidebar:
   order: 1
 ---
@@ -24,7 +24,7 @@ One server belongs to one person. Its access token grants full access to that pe
 | ------------- | ---------------------------------------------------------------------------------------------------------------- |
 | Computer      | Linux AMD64 or ARM64, or a Mac with Docker Desktop. Start with two CPU cores, 8 GB of memory, and 50 GB of disk. |
 | Tools         | Docker Engine 25 or newer with Compose v2, OpenSSL, and `sha256sum` or `shasum`. Source builds also need Git.    |
-| Remote access | An SSH tunnel, or a domain and inbound ports 80 and 443 for HTTPS.                                               |
+| Remote access | An SSH tunnel, Tailscale Serve for private HTTPS, or a domain and inbound ports 80 and 443 for public HTTPS.     |
 | Model         | Connect one after startup. No model key is needed to install the server.                                         |
 
 Choose a [cloud server](/deploy/providers/) or prepare a [Mac mini](/deploy/mac-mini/). For the cloud steps in order, see [Run Nod on a cloud VM](/deploy/cloud-vm/). The suggested size is a starting point; simultaneous browser tasks and local models need more capacity.
@@ -152,6 +152,47 @@ Keep the backend port private. Never expose PostgreSQL, the browser, the workspa
 
 Nod allows five minutes to receive a request body. This does not limit the duration of assistant responses or event streams. Configure your proxy's request limits to suit your connection and expected uploads.
 
+## Private HTTPS with Tailscale Serve
+
+Use [Tailscale Serve](https://tailscale.com/kb/1312/serve) to reach Nod over HTTPS from your own devices without a domain or public ports.
+
+<Steps>
+
+1. Install Tailscale on the server and on your phone or computer.
+2. Enable **MagicDNS** and **HTTPS Certificates** in the Tailscale admin console.
+3. Forward Tailscale HTTPS traffic on the server host to Nod's loopback port (`4310`, or your custom `PORT`):
+
+   ```sh title="Server"
+   tailscale serve --bg http://127.0.0.1:4310
+   ```
+
+4. Set `NOD_PUBLIC_URL` in the server's `.env` to the `https://<machine>.<tailnet>.ts.net` address that Tailscale prints:
+
+   ```sh title=".env"
+   NOD_PUBLIC_URL=https://<machine>.<tailnet>.ts.net
+   ```
+
+5. Restart Nod with the new environment values by [applying the configuration](/deploy/configuration/#apply-configuration-changes):
+
+   ```sh title="Server"
+   docker compose up -d --wait
+   ```
+
+   Don't use `--profile https` with Tailscale Serve. Tailscale obtains and renews the TLS certificate for you.
+
+6. Open `https://<machine>.<tailnet>.ts.net` from a device on your tailnet and sign in with `NOD_AUTH_TOKEN`.
+
+</Steps>
+
+Over Tailscale Serve, these features work on your private tailnet:
+
+- The web client, desktop app, and mobile PWA.
+- Built-in Web Push notifications, because your server sends pushes outbound to Apple, Google, or Mozilla push services.
+- Composio OAuth app sign-ins, because the callback finishes in your browser on the tailnet.
+- Telegram polling and the WhatsApp QR connection.
+
+Services that send inbound callbacks from the public internet still require a [public HTTPS domain](#add-public-https). That includes Telegram webhooks and Meta's WhatsApp Business Cloud API webhooks.
+
 ## Connect the desktop app
 
 On first launch, the setup screen is already open. If you've already set up Nod, reopen it from your desktop app's menu.
@@ -181,11 +222,50 @@ The app's local assistant is separate. Connecting does not migrate its data. To 
 
 Model and app connections run on the server too. Use addresses the server can reach; `localhost` inside a Docker installation refers to its server container, not the device running the client. For ChatGPT subscription sign-in, follow the [remote callback instructions](/connect/models/#connect-a-service).
 
+## Install Nod on your phone
+
+Install Nod as a Progressive Web App (PWA) on iOS or Android over [public HTTPS](#add-public-https) or [Tailscale Serve](#private-https-with-tailscale-serve). You get all bots, tasks, approvals, private sign-ins, and background push notifications on your phone.
+
+To pair a phone from another signed-in device, open **Settings → Devices** and select **Pair a device**. Nod creates a one-time QR code and an 8-character pairing code. Each code expires in two minutes and works once.
+
+<Tabs syncKey="mobile-platform">
+<TabItem label="iOS (Safari 16.4+)" icon="apple">
+
+iOS requires adding Nod to your Home Screen before you sign in and turn on push notifications.
+
+<Steps>
+
+1. Open your Nod HTTPS URL in Safari.
+2. Tap **Share**, then choose **Add to Home Screen**.
+3. Open **Nod** from your Home Screen.
+4. Select **Pair with a code**, enter the 8-character code from **Settings → Devices**, and tap **Pair device**.
+5. Open **Settings → Notifications** and turn on **Push notifications**.
+
+</Steps>
+
+</TabItem>
+<TabItem label="Android (Chrome)">
+
+<Steps>
+
+1. Scan the QR code from **Settings → Devices** with your phone camera, or open your Nod HTTPS URL, select **Pair with a code**, and enter the 8-character code.
+2. Install Nod when Chrome prompts you, from Chrome's menu, or with **Install Nod app** in **Settings → Notifications**.
+3. Open **Settings → Notifications** and turn on **Push notifications**.
+
+</Steps>
+
+</TabItem>
+</Tabs>
+
+In **Settings → Notifications**, turn off **Show message preview on lock screen** to show only the sender and alert type, such as **Needs your approval**. Select **Send test notification** to check delivery.
+
+Manage paired devices in **Settings → Devices**. Select **Revoke** to sign out a device and remove its push subscription right away. Rotating `NOD_AUTH_TOKEN` in [Rotate access](/deploy/server-operations/#rotate-access) revokes every paired device immediately.
+
 ## Connect apps on the server
 
 Open **Apps** and select **Connect**. For apps connected through Composio, Nod opens a sign-in page at your configured `NOD_PUBLIC_URL`. Select **Continue to** and the app's name, such as **Continue to Gmail**, and finish authorization in the window it opens. Keep the first page open until the connection finishes. Allow popups for Nod if your browser blocks the sign-in window.
 
-The sign-in page and callback use Nod's normal address and port. The [SSH tunnel](#open-a-remote-server-without-a-domain) or [HTTPS proxy](#add-public-https) you use to open Nod also carries app sign-in. You don't need to forward another port. With HTTPS, set `NOD_PUBLIC_URL` to the exact address you open, such as `https://nod.example.com`.
+The sign-in page and callback use Nod's normal address and port. The [SSH tunnel](#open-a-remote-server-without-a-domain), [Tailscale Serve](#private-https-with-tailscale-serve), or [HTTPS proxy](#add-public-https) you use to open Nod also carries app sign-in. You don't need to forward another port. With HTTPS, set `NOD_PUBLIC_URL` to the exact address you open, such as `https://nod.example.com`.
 
 After changing that address or restarting the server, start a fresh connection from **Apps**. Old sign-in pages cannot resume it. These steps also apply when your desktop app connects to the server. A desktop app running its own local assistant keeps its local sign-in flow.
 

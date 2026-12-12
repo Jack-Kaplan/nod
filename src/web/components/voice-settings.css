@@ -243,6 +243,18 @@
     font-size: 12px;
   }
 }
+@container account-settings (max-width: 440px) {
+  .voice-spoken-row {
+    flex-wrap: wrap;
+  }
+  .voice-settings .voice-spoken-row .voice-reply-options {
+    width: 100%;
+  }
+  .voice-settings .voice-spoken-row .voice-reply-options button {
+    flex: 1 0 auto;
+    min-width: 0;
+  }
+}
 @container account-settings (max-width: 380px) {
   .voice-settings .voice-settings-choice,
   .voice-microphone-control {
@@ -250,12 +262,6 @@
   }
   .voice-settings .account-preference-row {
     gap: 10px;
-  }
-  .voice-spoken-row {
-    flex-wrap: wrap;
-  }
-  .voice-spoken-row .voice-reply-options {
-    margin-left: auto;
   }
 }
 @media (pointer: coarse) {

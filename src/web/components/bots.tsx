@@ -11,6 +11,7 @@ import {
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
 import { createPortal } from 'react-dom';
 import type { Activity, Schedule, Task } from '../../shared/contracts';
@@ -41,6 +42,7 @@ import { EmojiCatalog } from './emoji-picker';
 import { Tabs } from './tabs';
 import { PanelWork, sortSchedules, sortWork, type WorkView } from './bot-work';
 import { usePageData } from '../hooks/use-page-data';
+import { useSwipe } from '../hooks/use-swipe';
 import { schedulesPath } from '../lib/schedule-reconciliation';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 
@@ -1298,11 +1300,21 @@ export function PanelProvider({
     if (shown) setLeavingFrom(path);
     setOpen(false);
   };
-  const toggle = () => {
-    if (shown) return close();
+  const show = () => {
     setLeavingFrom(undefined);
     setOpen(true);
   };
+  const toggle = () => (shown ? close() : show());
+  const panelRef = useRef<HTMLElement>(null);
+  useSwipe({
+    panel: panelRef,
+    side: 'right',
+    overlay: '(max-width: 1100px)',
+    open: shown,
+    onPeek: () => setLeavingFrom(path),
+    onOpen: available ? show : undefined,
+    onClose: close,
+  });
   const schedules = usePageData<Schedule[]>(schedulesPath);
   const work = sortWork(tasks, bot?.id);
   const plans = schedules.data && sortSchedules(schedules.data, bot?.id);
@@ -1358,6 +1370,7 @@ export function PanelProvider({
       {children}
       {(shown || leavingFrom === path) && (
         <BotPanel
+          panelRef={panelRef}
           bot={bot}
           closing={!shown}
           tasks={tasks}
@@ -1387,6 +1400,7 @@ export function PanelProvider({
 }
 
 export function BotPanel({
+  panelRef,
   bot,
   closing,
   tasks,
@@ -1396,6 +1410,7 @@ export function BotPanel({
   onClose,
   onClosed,
 }: {
+  panelRef: RefObject<HTMLElement | null>;
   bot?: Bot;
   closing: boolean;
   tasks: Task[];
@@ -1422,6 +1437,7 @@ export function BotPanel({
   );
   return (
     <aside
+      ref={panelRef}
       id="bot-panel"
       className={`bot-panel${closing ? ' bot-panel-closing' : ''}`}
       aria-label={bot ? `${bot.name} settings` : 'Nod settings'}

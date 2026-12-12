@@ -251,12 +251,50 @@
   margin-top: 8px;
 }
 
+.chat-page .message .message-row > .message-bubble {
+  transition: transform 240ms var(--ease-enter);
+}
+.chat-page .message-swipe-reply {
+  position: absolute;
+  top: calc(50% - 16px);
+  right: calc(100% + 10px);
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-full);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-sm);
+  color: var(--muted-foreground);
+  opacity: 0;
+  transform: scale(0.6);
+  pointer-events: none;
+  transition:
+    opacity 160ms,
+    transform 240ms var(--ease-enter),
+    color 110ms,
+    background 110ms;
+}
+.chat-page .message-swipe-reply[data-armed] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+@media (pointer: coarse) {
+  .chat-page .conversation-scroll > .conversation-column {
+    overflow-x: clip;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .chat-page .message-time,
   .chat-page .message-actions,
   .chat-page .message-trigger,
   .chat-page .reaction-pin {
     animation: none;
+    transition: none;
+  }
+  .chat-page .message .message-row > .message-bubble,
+  .chat-page .message-swipe-reply {
     transition: none;
   }
 }

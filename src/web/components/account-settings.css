@@ -451,8 +451,15 @@
   }
 }
 @media (max-width: 900px) {
+  .settings-page {
+    position: relative;
+    inset: auto;
+    z-index: auto;
+    flex: 1 1 0;
+    min-height: 0;
+  }
   .account-settings-body {
-    padding-inline: 28px;
+    padding-inline: 24px;
   }
 }
 @media (max-width: 640px) {
@@ -460,7 +467,7 @@
     flex-direction: column;
   }
   .account-settings-body {
-    padding: 24px 20px 28px;
+    padding: 20px 16px calc(28px + env(safe-area-inset-bottom, 0px));
   }
   .settings-category > h2 {
     font-size: 21px;
@@ -474,9 +481,12 @@
     gap: 12px;
   }
   .settings-save-bar {
-    padding: 10px 14px;
+    padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
     gap: 8px;
     flex-wrap: wrap;
+  }
+  :root[data-keyboard-open='true'] .settings-save-bar {
+    padding-bottom: 10px;
   }
   .settings-subheading {
     flex-wrap: wrap;
@@ -485,7 +495,8 @@
 }
 @container account-settings (max-width: 400px) {
   .account-preference-row:has(.search-picker-trigger),
-  .account-preference-row:has(.settings-segmented) {
+  .account-preference-row:has(.settings-segmented),
+  .account-preference-row:has(> .button) {
     flex-wrap: wrap;
   }
   .account-settings-body .search-picker-trigger {
@@ -519,6 +530,18 @@
   }
   .account-quiet-times[data-cycle='h12'] {
     grid-template-columns: minmax(0, 176px);
+  }
+  .device-pairing-card {
+    justify-content: center;
+    padding: 14px;
+  }
+  .device-pairing-details {
+    min-width: 0;
+    flex-basis: 180px;
+  }
+  .device-list-item {
+    flex-wrap: wrap;
+    gap: 10px 12px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -810,12 +833,7 @@
     min-width: 0;
     padding-inline: 8px;
     font-size: 12px;
-    white-space: normal;
-  }
-  .voice-reply-options {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    border-radius: var(--control-radius);
+    white-space: nowrap;
   }
 }
 @media (pointer: coarse) {
@@ -852,4 +870,111 @@
 .local-files-keep-out {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.device-pairing-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 20px;
+  margin-top: 16px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: var(--surface);
+}
+.device-pairing-qr {
+  flex: none;
+  padding: 10px;
+  border-radius: 12px;
+  background: #ffffff;
+  line-height: 0;
+}
+.device-pairing-details {
+  display: grid;
+  gap: 10px;
+  flex: 1;
+  min-width: 220px;
+}
+.device-pairing-hint {
+  margin: 0;
+  font-size: var(--text-control);
+  line-height: 1.5;
+  color: var(--foreground);
+}
+.device-pairing-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.device-pairing-code {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+}
+.device-list {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+}
+.device-list-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.device-list-item:last-child {
+  border-bottom: 0;
+}
+.device-list-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.device-list-label {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-control);
+}
+.device-list-label strong {
+  font-weight: 500;
+}
+.device-badge {
+  padding: 2px 8px;
+  border-radius: var(--radius-full);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+.pwa-install-card {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  background: var(--surface-subtle);
+}
+.pwa-install-card p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--foreground);
+}
+.pwa-install-card ol {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted-foreground);
 }

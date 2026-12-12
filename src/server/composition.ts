@@ -167,6 +167,7 @@ import { createChannelSettings, managedChannelEnvironment } from './channel-sett
 import { createChannelMedia } from './channel-media.ts';
 import { createChannelSessionStore } from './channel-session.ts';
 import {
+  authToken,
   configuration,
   dataRoot,
   desktopMode,
@@ -174,6 +175,12 @@ import {
   ownerId,
   publicOrigin,
 } from './config.ts';
+import { accessKey } from './access.ts';
+import { createDeviceSessions } from './device-sessions.ts';
+import { createPresenceTracker } from './presence.ts';
+import { createWebPushService } from './web-push.ts';
+import type { WebPushSender } from '../ports/web-push.ts';
+import { createWebPushProvider } from '../providers/web-push/index.ts';
 import { createAccountStore } from './account-store.ts';
 import { createModelTraces, type ModelTraceGate } from './traces.ts';
 import { createTurnTraces } from './turn-traces.ts';
@@ -221,6 +228,7 @@ import {
   enqueueTurn,
   initializeThreads,
   lockThread,
+  onAssistantMessage,
   reactToAssistantMessage,
   resumeAfterConnection,
   resumeAfterPayment,
@@ -279,6 +287,7 @@ export interface ApplicationAdapters {
   trustDecisions?: DecisionModel;
   trustCurator?: MemoryCurator;
   messaging?: MessagingTransport;
+  webPush?: WebPushSender;
   linkPreviews?: LinkPreviewProvider;
   flights?: FlightSearch;
   feedback?: FeedbackDelivery;
@@ -772,6 +781,7 @@ export function createDefaultAdapters(
     }),
     integrations,
     integrationBrowser,
+    webPush: createWebPushProvider(),
     keyStore,
     memoryCurator: modelCurator,
     recallCurator: lazyPiMemoryCurator({
@@ -3235,6 +3245,29 @@ async function initializeApplication(
       await onboardingSuggestions.complete((await ownerNames().catch(() => []))[0]);
     }
   };
+  const presence = createPresenceTracker();
+  const deviceSessions = !desktopMode
+    ? createDeviceSessions({
+        pool,
+        ownerId,
+        masterKey: authToken ?? (await accessKey(dataRoot)),
+      })
+    : undefined;
+  const webPush = createWebPushService({
+    pool,
+    ownerId,
+    publicOrigin,
+    desktopMode,
+    keyStore: adapters.keyStore,
+    sender: adapters.webPush ?? createWebPushProvider(),
+    presence,
+    redactText: createTextRedactor(secrets),
+  });
+  const stopWebPush = onAssistantMessage((event) => {
+    void webPush.notifyAssistantMessage(event).catch((error) => {
+      logFailure('web_push_delivery_failed', error);
+    });
+  });
   const app = await createApp({
     failureLog: diagnostics.failure,
     rateLimit: options.rateLimit,
@@ -3253,6 +3286,9 @@ async function initializeApplication(
     planningTasks: onboardingSuggestions.planning,
     phoneOffer: phoneOffer.pending,
     sleepNotice: sleepNotice?.pending,
+    deviceSessions,
+    presence,
+    webPush,
     computer,
     saveLogin: (login) => vault.saveLogin(login),
     configuration: () => {
@@ -3581,9 +3617,12 @@ async function initializeApplication(
   }
   app.addHook('onReady', async () => {
     void discovered.servers().catch((error) => logFailure('mcp_tool_list_preload', error));
+    void deviceSessions?.pruneStale().catch(() => {});
     return activity.start();
   });
   app.addHook('onClose', async () => {
+    stopWebPush();
+    presence.clear();
     stopConnectionInventory();
     const failures: unknown[] = [];
     for (const close of [

@@ -153,9 +153,6 @@
   gap: 4px;
 }
 @media (max-width: 550px) {
-  .content-page.secondary-page {
-    padding: 24px var(--page-inline) 40px;
-  }
   .secondary-page .secondary-heading {
     align-items: flex-start;
     gap: 12px;
@@ -234,6 +231,12 @@
   font-size: var(--text-control);
 }
 @media (max-width: 640px) {
+  .content-page.secondary-page {
+    padding: 16px var(--page-inline) calc(40px + env(safe-area-inset-bottom, 0px));
+  }
+  .secondary-page .secondary-heading {
+    margin-bottom: 16px;
+  }
   .statement-summary {
     font-size: 20px;
   }

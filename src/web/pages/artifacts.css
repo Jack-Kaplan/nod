@@ -239,3 +239,8 @@
   background: var(--tile, var(--surface-inset));
   color: var(--tile-ink, var(--muted-foreground));
 }
+@media (max-width: 760px) {
+  .artifacts-workspace {
+    height: calc(100% - 48px);
+  }
+}

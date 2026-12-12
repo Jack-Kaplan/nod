@@ -320,3 +320,10 @@
 .trace-tool[open] summary {
   margin-bottom: 6px;
 }
+
+@media (max-width: 640px) {
+  .trace-drawer.is-expanded .trace-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+  }
+}

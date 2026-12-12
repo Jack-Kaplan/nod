@@ -6173,3 +6173,300 @@ test(
     assert.deepEqual(seenSignals, [true, true]);
   },
 );
+
+test(
+  'Web Push dispatches after commit, redacts previews, respects presence and quiet hours, and prunes HTTP 410 subscriptions',
+  { skip: !process.env.TEST_DATABASE_URL },
+  async (t) => {
+    const { createECDH, randomBytes } = await import('node:crypto');
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
+    const schema = `test_web_push_${suffix}`;
+    const admin = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    const databaseUrl = new URL(process.env.TEST_DATABASE_URL!);
+    databaseUrl.searchParams.set('options', `-c search_path=${schema}`);
+    const pool = new pg.Pool({ connectionString: databaseUrl.href });
+    t.after(async () => {
+      await pool.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.end();
+    });
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS device_sessions (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL,
+        token_hash text NOT NULL UNIQUE,
+        master_token_hash text NOT NULL,
+        label text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        last_seen_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        revoked_at timestamptz
+      );
+      CREATE TABLE IF NOT EXISTS web_push_keys (
+        owner_id text PRIMARY KEY,
+        public_key text NOT NULL,
+        private_key_ciphertext text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL,
+        device_session_id uuid NOT NULL REFERENCES device_sessions(id) ON DELETE CASCADE,
+        endpoint text NOT NULL,
+        keys_ciphertext text NOT NULL,
+        show_preview boolean NOT NULL DEFAULT true,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        last_delivered_at timestamptz,
+        last_error text,
+        UNIQUE(owner_id, device_session_id)
+      );
+      CREATE TABLE IF NOT EXISTS preferences (
+        owner_id text PRIMARY KEY,
+        quiet_hours_enabled boolean NOT NULL DEFAULT false,
+        quiet_start text NOT NULL DEFAULT '22:00',
+        quiet_end text NOT NULL DEFAULT '08:00',
+        time_zone text
+      );
+      CREATE TABLE IF NOT EXISTS bots (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL,
+        name text NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS approvals (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL,
+        status text NOT NULL,
+        confirmation_message_id uuid,
+        turn_id uuid
+      );
+      CREATE TABLE IF NOT EXISTS threads (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS messages (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL,
+        thread_id uuid NOT NULL,
+        role text NOT NULL,
+        text text NOT NULL,
+        attachments jsonb NOT NULL DEFAULT '[]'::jsonb,
+        turn_id uuid,
+        stream_id text,
+        reply_to_message_id uuid,
+        presentation jsonb,
+        answer_choices jsonb,
+        bot_id uuid,
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+    `);
+
+    const { ownerId } = await import('../src/server/config.ts');
+    const { createDeviceSessions } = await import('../src/server/device-sessions.ts');
+    const { createPresenceTracker } = await import('../src/server/presence.ts');
+    const { createWebPushService } = await import('../src/server/web-push.ts');
+    const { createTextRedactor } = await import('../src/server/redaction.ts');
+    const { insertAssistantMessage, onAssistantMessage } = await import('../src/server/thread.ts');
+    const { transaction } = await import('../src/server/transaction.ts');
+    const typeWebPush = await import('../src/ports/web-push.ts');
+
+    const encryptionKey = randomBytes(32);
+    const keyStore = { id: 'test', configured: true, getKey: async () => encryptionKey };
+    let now = new Date('2026-12-12T14:00:00Z');
+    const sessions = createDeviceSessions({
+      pool,
+      ownerId,
+      masterKey: randomBytes(32).toString('base64url'),
+      now: () => now,
+    });
+    const device = await sessions.issue({ userAgent: 'iPhone', standalone: true });
+    const presence = createPresenceTracker({ now: () => now.getTime() });
+
+    const sent: Array<import('../src/ports/web-push.ts').WebPushMessage> = [];
+    let nextResult: import('../src/ports/web-push.ts').WebPushResult = {
+      ok: true,
+      status: 201,
+      gone: false,
+    };
+    const sender: typeof typeWebPush extends never
+      ? never
+      : import('../src/ports/web-push.ts').WebPushSender = {
+      async validateEndpoint(endpoint: string) {
+        return new URL(endpoint);
+      },
+      async send(message) {
+        sent.push(message);
+        return nextResult;
+      },
+    };
+
+    const secretToken = 'synthetic-secret-value-99421';
+    const webPush = createWebPushService({
+      pool,
+      ownerId,
+      publicOrigin: 'https://nod.tailnet.ts.net',
+      desktopMode: false,
+      keyStore,
+      sender,
+      presence,
+      redactText: createTextRedactor([secretToken]),
+      now: () => now,
+    });
+
+    const ecdh = createECDH('prime256v1');
+    const p256dh = ecdh.generateKeys().toString('base64url');
+    const auth = randomBytes(16).toString('base64url');
+
+    const configBefore = await webPush.config(device.id);
+    assert.equal(configBefore.supported, true);
+    assert.equal(configBefore.subscribed, false);
+    assert.ok(configBefore.publicKey);
+
+    await webPush.saveSubscription(device.id, {
+      endpoint: 'https://web.push.apple.com/synthetic-endpoint',
+      keys: { p256dh, auth },
+      showPreview: true,
+    });
+    assert.equal((await webPush.config(device.id)).subscribed, true);
+
+    const threadId = randomUUID();
+    const botId = randomUUID();
+    await pool.query('INSERT INTO threads(id, owner_id) VALUES($1, $2)', [threadId, ownerId]);
+    await pool.query('INSERT INTO bots(id, owner_id, name) VALUES($1, $2, $3)', [
+      botId,
+      ownerId,
+      'Research Bot',
+    ]);
+
+    const pendingDispatches: Array<Promise<void>> = [];
+    const unsubscribe = onAssistantMessage((event) => {
+      if (event.ownerId === ownerId) {
+        pendingDispatches.push(webPush.notifyAssistantMessage(event));
+      }
+    });
+    t.after(unsubscribe);
+
+    const flushDispatches = async () => {
+      await Promise.all(pendingDispatches.splice(0));
+    };
+
+    await assert.rejects(
+      () =>
+        transaction(async (client) => {
+          await insertAssistantMessage(
+            client,
+            { threadId, turnId: randomUUID(), chat: null },
+            'Should never be pushed because transaction rolls back.',
+          );
+          throw new Error('synthetic rollback');
+        }, pool),
+      /synthetic rollback/,
+    );
+    await flushDispatches();
+    assert.equal(sent.length, 0);
+
+    const committedId = await transaction(
+      (client) =>
+        insertAssistantMessage(
+          client,
+          { threadId, turnId: randomUUID(), chat: null },
+          `Here is the token ${secretToken} and sk-live1234567890abcdefghijklmnop for testing.`,
+        ),
+      pool,
+    );
+    await flushDispatches();
+    assert.equal(sent.length, 1);
+    const firstPayload = JSON.parse(sent[0].payload);
+    assert.equal(firstPayload.title, 'Nod');
+    assert.equal(firstPayload.route, `/?message=${encodeURIComponent(committedId)}`);
+    assert.doesNotMatch(firstPayload.body, new RegExp(secretToken));
+    assert.doesNotMatch(firstPayload.body, /sk-live1234567890/);
+    assert.match(firstPayload.body, /\[redacted\]/);
+
+    await webPush.updateSubscription(device.id, { showPreview: false });
+    await webPush.notifyAssistantMessage({
+      ownerId,
+      threadId,
+      messageId: randomUUID(),
+      botId: null,
+      text: 'Private personal message content that must not appear.',
+    });
+    assert.equal(sent.length, 2);
+    const hiddenPayload = JSON.parse(sent[1].payload);
+    assert.equal(hiddenPayload.body, 'New reply');
+    assert.doesNotMatch(hiddenPayload.body, /Private personal/);
+
+    const clientId = randomUUID();
+    presence.report(ownerId, { clientId, visible: true, focused: true, botId: null });
+    await webPush.notifyAssistantMessage({
+      ownerId,
+      threadId,
+      messageId: randomUUID(),
+      botId: null,
+      text: 'Suppressed because main chat is focused.',
+    });
+    assert.equal(sent.length, 2);
+
+    const botMsgId = randomUUID();
+    await webPush.notifyAssistantMessage({
+      ownerId,
+      threadId,
+      messageId: botMsgId,
+      botId,
+      text: 'Bot update while main chat is focused.',
+    });
+    assert.equal(sent.length, 3);
+    const botPayload = JSON.parse(sent[2].payload);
+    assert.equal(botPayload.title, 'Research Bot');
+    assert.equal(botPayload.route, `/bot/${botId}?message=${botMsgId}`);
+
+    presence.report(ownerId, { clientId, visible: true, focused: false, botId: null });
+    await pool.query(
+      `INSERT INTO preferences(owner_id, quiet_hours_enabled, quiet_start, quiet_end, time_zone)
+       VALUES($1, true, '22:00', '08:00', 'UTC')`,
+      [ownerId],
+    );
+    now = new Date('2026-12-12T23:30:00Z');
+    await webPush.notifyAssistantMessage({
+      ownerId,
+      threadId,
+      messageId: randomUUID(),
+      botId: null,
+      text: 'Quiet hours message.',
+    });
+    assert.equal(sent.length, 3);
+
+    now = new Date('2026-12-12T15:00:00Z');
+    nextResult = { ok: false, status: 503, gone: false, reason: 'Temporary outage' };
+    await webPush.notifyAssistantMessage({
+      ownerId,
+      threadId,
+      messageId: randomUUID(),
+      botId: null,
+      text: 'Transient push error.',
+    });
+    assert.equal(sent.length, 4);
+    const afterError = await pool.query<{ last_error: string | null }>(
+      'SELECT last_error FROM push_subscriptions WHERE device_session_id = $1',
+      [device.id],
+    );
+    assert.equal(afterError.rows[0]?.last_error, 'HTTP 503');
+
+    nextResult = { ok: false, status: 410, gone: true, reason: 'Unregistered' };
+    await webPush.notifyAssistantMessage({
+      ownerId,
+      threadId,
+      messageId: randomUUID(),
+      botId: null,
+      text: 'Expired subscription.',
+    });
+    assert.equal(sent.length, 5);
+    const afterGone = await pool.query(
+      'SELECT 1 FROM push_subscriptions WHERE device_session_id = $1',
+      [device.id],
+    );
+    assert.equal(afterGone.rowCount, 0);
+  },
+);

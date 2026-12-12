@@ -27,7 +27,15 @@ import { useAppState } from './hooks/use-app-state';
 import type { Artifact } from '../shared/contracts';
 import { useChatUnread } from './hooks/use-chat-unread';
 import { useBrowserNotifications } from './hooks/use-browser-notifications';
+import { usePresence } from './hooks/use-presence';
+import { useVisualViewport } from './hooks/use-visual-viewport';
 import { prefetchPageData } from './hooks/use-page-data';
+import {
+  initPwaInstallPrompt,
+  registerServiceWorker,
+  subscribeServiceWorkerNavigation,
+  syncAppBadge,
+} from './lib/pwa';
 import { Button, Notice } from './components/ui';
 import { ChatSkeleton } from './components/startup';
 import { SetupProgress } from './components/setup-progress';
@@ -62,6 +70,7 @@ const BrowserWindow = lazy(() =>
   import('./pages/browser').then((m) => ({ default: m.BrowserWindow })),
 );
 const Privacy = lazy(() => import('./pages/privacy').then((m) => ({ default: m.Privacy })));
+const Pair = lazy(() => import('./pages/pair').then((m) => ({ default: m.Pair })));
 const Onboarding = lazy(() =>
   import('./pages/onboarding').then((m) => ({ default: m.Onboarding })),
 );
@@ -178,11 +187,77 @@ function Workspace({
   >([]);
   const ownerId = session.user!.id;
   const openBotId = botIdOf(path);
+  const chatFocused = path === '/' || Boolean(openBotId);
+  usePresence(openBotId ?? null, chatFocused);
   const [chatCursors, setChatCursors] = useState<Record<string, string>>(() =>
     readChatCursors(ownerId),
   );
   const bots = state?.bots ?? [];
   const openBot = bots.find((bot) => bot.id === openBotId);
+  const unreadBadgeCount =
+    unread.count +
+    bots.filter((bot) => chatUnread(bot, chatCursors)).length +
+    (state?.tasks?.filter((task) => task.status === 'needs_you').length ?? 0);
+  useEffect(() => {
+    syncAppBadge(unreadBadgeCount);
+  }, [unreadBadgeCount]);
+  useEffect(() => () => syncAppBadge(0), []);
+  const stateReadyRef = useRef(Boolean(state));
+  stateReadyRef.current = Boolean(state);
+  useEffect(() => {
+    if (!chatFocused || !window.location.search) return;
+    const params = new URLSearchParams(window.location.search);
+    const messageId = params.get('message');
+    if (!messageId) return;
+    params.delete('message');
+    const cleanSearch = params.toString();
+    window.history.replaceState(null, '', cleanSearch ? `${path}?${cleanSearch}` : path);
+    if (openBotId) {
+      setBotFocus({ botId: openBotId, messageId });
+      if (stateReadyRef.current)
+        window.setTimeout(() =>
+          window.dispatchEvent(
+            new CustomEvent('nod:focus-message', { detail: { messageId, botId: openBotId } }),
+          ),
+        );
+      return;
+    }
+    if (!stateReadyRef.current) setPendingMessageFocus(messageId);
+    else
+      window.setTimeout(() =>
+        window.dispatchEvent(new CustomEvent('nod:focus-message', { detail: { messageId } })),
+      );
+  }, [path, openBotId, chatFocused]);
+  useEffect(
+    () =>
+      subscribeServiceWorkerNavigation((route) => {
+        const url = new URL(route, window.location.origin);
+        const messageId = url.searchParams.get('message');
+        const targetBotId = botIdOf(url.pathname);
+        if (messageId && (targetBotId || url.pathname === '/')) {
+          if (targetBotId) {
+            setBotFocus({ botId: targetBotId, messageId });
+            navigate(botPath(targetBotId));
+            window.setTimeout(() =>
+              window.dispatchEvent(
+                new CustomEvent('nod:focus-message', {
+                  detail: { messageId, botId: targetBotId },
+                }),
+              ),
+            );
+            return;
+          }
+          if (!stateReadyRef.current) setPendingMessageFocus(messageId);
+          navigate('/');
+          window.setTimeout(() =>
+            window.dispatchEvent(new CustomEvent('nod:focus-message', { detail: { messageId } })),
+          );
+          return;
+        }
+        navigate(`${url.pathname}${url.search}`);
+      }),
+    [],
+  );
   const inSettings = path.startsWith('/settings') || path === '/usage' || path === '/vault';
   const chatTone = openBot ? parseClayAvatar(openBot.avatar)?.color : undefined;
   useEffect(() => {
@@ -287,6 +362,13 @@ function Workspace({
     writeUiPreference('nod.side-panel', panelHidden ? 'hidden' : 'shown');
   }, [panelHidden]);
   const shell = useRef<HTMLDivElement>(null);
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [path]);
+  const attention =
+    (path !== '/' && (unread.count > 0 || unread.pending)) ||
+    bots.some(
+      (bot) => bot.id !== openBotId && (bot.status === 'needs_you' || chatUnread(bot, chatCursors)),
+    );
   function toggleSidebar() {
     setPanelHidden((value) => !value);
   }
@@ -328,11 +410,14 @@ function Workspace({
             />
           }
           panelHidden={panelHidden}
+          drawer={drawer}
+          attention={attention}
+          onDrawer={setDrawer}
           onToggle={toggleSidebar}
           onNavigate={navigate}
         />
         <ChatBots.Provider value={bots}>
-          <div className="workspace-frame">
+          <div className="workspace-frame" inert={drawer || undefined}>
             <div className="workspace-body">
               <main
                 id="workspace"
@@ -950,9 +1035,14 @@ function AccountApp({
 }
 
 export function App({ sessionState }: { sessionState: ReturnType<typeof useSession> }) {
+  useVisualViewport();
   const [path, setPath] = useState(window.location.pathname);
   const [feedbackRequest, setFeedbackRequest] = useState(0);
   const [updating, setUpdating] = useState(false);
+  useEffect(() => {
+    initPwaInstallPrompt();
+    void registerServiceWorker();
+  }, []);
   useEffect(() => {
     let received = false;
     const stop = subscribeDesktopStatus((status) => {
@@ -969,7 +1059,12 @@ export function App({ sessionState }: { sessionState: ReturnType<typeof useSessi
   useLayoutEffect(() => {
     return subscribeNavigation(() => setPath(window.location.pathname));
   }, []);
-  const sessionReady = !sessionState.loading && Boolean(sessionState.session?.user);
+  const sessionReady =
+    !sessionState.loading && !sessionState.locked && Boolean(sessionState.session?.user);
+  const pairingRoute = /^\/pair\/?$/.test(path) && !desktopSettingsAvailable();
+  useEffect(() => {
+    if (sessionReady && pairingRoute) replaceNavigation('/');
+  }, [sessionReady, pairingRoute]);
   useEffect(() => {
     if (!sessionReady) return;
     return onFeedbackRequested(() => {
@@ -986,6 +1081,20 @@ export function App({ sessionState }: { sessionState: ReturnType<typeof useSessi
         <Suspense fallback={null}>
           <Privacy />
         </Suspense>
+      ) : pairingRoute ? (
+        sessionReady ? (
+          <SetupProgress title="Opening Nod…" />
+        ) : (
+          <Suspense fallback={<SetupProgress title="Connecting device…" />}>
+            <Pair
+              onPaired={async () => {
+                const ok = await sessionState.refresh();
+                if (ok) replaceNavigation('/');
+                return ok;
+              }}
+            />
+          </Suspense>
+        )
       ) : (
         <AccountApp
           sessionState={sessionState}

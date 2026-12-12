@@ -20,6 +20,7 @@ import { Memory, type MemoryNavigationState } from '../pages/memory';
 import { GeneralPreferences, QuietHours } from './settings-preferences';
 import { SettingsDraftContext, useSettingsDrafts } from './settings-drafts';
 import { BrowserNotificationSettings } from './browser-notifications';
+import { DeviceSettings } from './device-settings';
 import { useDesktopSettings } from './desktop-settings';
 import {
   desktopRuntimeAvailable,
@@ -374,6 +375,12 @@ export function AccountSettings({
                       <BrowserNotificationSettings ownerId={account.user.id} />
                     )}
                     <QuietHours />
+                  </section>
+                  <section className="settings-category" aria-labelledby={`${id}-devices`}>
+                    <h2 id={`${id}-devices`} tabIndex={-1}>
+                      Devices
+                    </h2>
+                    <DeviceSettings />
                   </section>
                   <section className="settings-category" aria-labelledby={`${id}-models`}>
                     <h2 id={`${id}-models`} tabIndex={-1}>

@@ -99,18 +99,18 @@ function FormattingMenu({
       link: current.isActive('link'),
     }),
   });
-  const options = useMemo(
-    () => ({
-      placement: 'top' as const,
+  const options = useMemo(() => {
+    const touch = window.matchMedia('(pointer: coarse)').matches;
+    return {
+      placement: touch ? ('bottom' as const) : ('top' as const),
       strategy: 'fixed' as const,
-      offset: 9,
+      offset: touch ? 24 : 9,
       flip: { padding: 12 },
       shift: { padding: 12 },
       scrollTarget: editor.view.dom,
       onHide: () => setPanel(null),
-    }),
-    [editor],
-  );
+    };
+  }, [editor]);
   const appendTo = useCallback(
     () =>
       editor.view.dom.closest<HTMLElement>('[role="dialog"],[role="alertdialog"]') ?? document.body,

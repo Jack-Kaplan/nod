@@ -17,6 +17,7 @@ import { connectionUrl, readSetup } from '../lib/connection-url';
 import { searchApps } from '../lib/app-search';
 import { navigate } from '../lib/navigation';
 import { desktopLinksAvailable, openConnection } from '../lib/desktop';
+import { isStandaloneDisplay } from '../lib/pwa';
 import {
   connectionGroups,
   connectionIdentity,
@@ -354,9 +355,11 @@ export function Apps({
     capture('app_connect_clicked', { entry, result: 'opened' });
     const request = new AbortController();
     const external = desktopLinksAvailable();
-    const popup = external
-      ? null
-      : window.open('', 'nod-connect-app', 'popup,width=520,height=720');
+    const standalone = isStandaloneDisplay();
+    const popup =
+      external || standalone
+        ? null
+        : window.open('', 'nod-connect-app', 'popup,width=520,height=720');
     try {
       if (popup) {
         popup.opener = null;

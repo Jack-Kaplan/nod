@@ -6,6 +6,7 @@ import {
   browserNotificationStatus,
   deliverBrowserNotification,
   subscribeBrowserNotifications,
+  syncWebPushActive,
   watchBrowserNotificationFocus,
 } from '../lib/browser-notifications';
 import { desktopSettingsAvailable } from '../lib/desktop';
@@ -33,6 +34,7 @@ export function useBrowserNotifications(ownerId: string, state: AppState | null)
   current.current = { scope, preferences };
   useEffect(() => {
     scope.active = true;
+    void syncWebPushActive(ownerId);
     const stopFocus = watchBrowserNotificationFocus(ownerId);
     const clear = () => {
       for (const notification of scope.displayed) notification.close();

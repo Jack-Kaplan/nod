@@ -2,6 +2,13 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmod, link, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { DeviceSessions } from './device-sessions.ts';
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    deviceSessionId?: string;
+  }
+}
 
 const token = /^[A-Za-z0-9_-]{43}$/;
 
@@ -29,11 +36,25 @@ export const traceKey = (dataRoot: string) => localKey(dataRoot, 'trace-key');
 
 export const accessCookie = (port: number) => `nod-access-${port}`;
 
+export const formatAccessCookie = (port: number, value: string, secure: boolean) =>
+  `${accessCookie(port)}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000${secure ? '; Secure' : ''}`;
+
+export const clearAccessCookie = (port: number, secure: boolean) =>
+  `${accessCookie(port)}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure ? '; Secure' : ''}`;
+
 export function registerLocalAccess(
   app: FastifyInstance,
   port: number,
-  access: { key: string; desktop?: boolean; origin?: string; bearer?: boolean },
+  access: {
+    key: string;
+    desktop?: boolean;
+    origin?: string;
+    bearer?: boolean;
+    deviceSessions?: DeviceSessions;
+  },
 ) {
+  if (!app.hasRequestDecorator('deviceSessionId'))
+    app.decorateRequest('deviceSessionId', undefined);
   const desktop = access.desktop === true;
   const origin = access.origin ? new URL(access.origin) : undefined;
   const loopbackOrigin =
@@ -61,18 +82,30 @@ export function registerLocalAccess(
     const actual = typeof value === 'string' ? Buffer.from(value) : undefined;
     return !!actual && actual.length === expected.length && timingSafeEqual(actual, expected);
   };
-  const presented = (request: FastifyRequest) =>
-    desktop
-      ? request.headers['x-nod-desktop-token']
-      : access.bearer && request.headers.authorization !== undefined
-        ? /^Bearer ([^\s]+)$/i.exec(request.headers.authorization)?.[1]
-        : request.headers.cookie
-            ?.split(';')
-            .map((part) => part.trim())
-            .find((part) => part.startsWith(`${cookie}=`))
-            ?.slice(cookie.length + 1);
+  const cookieToken = (request: FastifyRequest) =>
+    request.headers.cookie
+      ?.split(';')
+      .map((part) => part.trim())
+      .find((part) => part.startsWith(`${cookie}=`))
+      ?.slice(cookie.length + 1);
+  const authenticate = async (request: FastifyRequest) => {
+    if (desktop) return matches(request.headers['x-nod-desktop-token']);
+    if (access.bearer && request.headers.authorization !== undefined)
+      return matches(/^Bearer ([^\s]+)$/i.exec(request.headers.authorization)?.[1]);
+    const presented = cookieToken(request);
+    if (!presented) return false;
+    if (access.deviceSessions) {
+      const verified = await access.deviceSessions.verify(presented);
+      if (verified) {
+        request.deviceSessionId = verified.id;
+        return true;
+      }
+    }
+    return matches(presented);
+  };
   const pages = new Set([
     '/',
+    '/pair',
     '/tasks',
     '/memory',
     '/usage',
@@ -88,6 +121,11 @@ export function registerLocalAccess(
     '/settings/apps',
     '/settings/memory',
     '/settings/skills',
+    '/settings/devices',
+    '/settings/notifications',
+    '/settings/voice',
+    '/settings/computer-use',
+    '/settings/privacy',
     '/browser',
     '/privacy',
     '/privacy/',
@@ -127,7 +165,9 @@ export function registerLocalAccess(
     }
     const pageNavigation =
       request.method === 'GET' &&
-      (pages.has(path) || /^\/payments\/[A-Za-z0-9_-]+\/?$/.test(path)) &&
+      (pages.has(path) ||
+        /^\/payments\/[A-Za-z0-9_-]+\/?$/.test(path) ||
+        /^\/bot\/[A-Za-z0-9_-]+\/?$/.test(path)) &&
       request.headers['sec-fetch-mode'] === 'navigate' &&
       request.headers['sec-fetch-dest'] === 'document';
     const state = new URLSearchParams(request.url.split('?')[1]).getAll('state');
@@ -144,14 +184,14 @@ export function registerLocalAccess(
       appCallback ||
       connectionBridge ||
       (!desktop &&
-        ((request.method === 'POST' && path === '/api/access') ||
+        ((request.method === 'POST' && (path === '/api/access' || path === '/api/access/pair')) ||
           (request.method === 'GET' && path === '/api/privacy')));
     if (
       !open &&
       (path === '/api' ||
         path.startsWith('/api/') ||
         request.routeOptions.url?.startsWith('/api/')) &&
-      !matches(presented(request))
+      !(await authenticate(request))
     )
       return reply.code(401).send({
         error: desktop
@@ -173,15 +213,36 @@ export function registerLocalAccess(
     )
       return reply.code(403).send({ error: 'Cross-site requests are not permitted.' });
   });
+  app.addHook('onSend', async (request, reply, payload) => {
+    if (
+      (request.method === 'GET' || request.method === 'HEAD') &&
+      reply.statusCode >= 200 &&
+      reply.statusCode < 400
+    ) {
+      const path = request.url.split('?')[0];
+      if (path === '/sw.js' || path === '/manifest.webmanifest' || path === '/offline.html') {
+        reply.header('Cache-Control', 'no-cache');
+      } else if (path.startsWith('/assets/')) {
+        reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+    }
+    return payload;
+  });
   if (!desktop)
     app.post('/api/access', { bodyLimit: 4096 }, async (request, reply) => {
-      if (!matches((request.body as { key?: unknown } | undefined)?.key))
+      const body = request.body as { key?: unknown; standalone?: unknown } | undefined;
+      if (!matches(body?.key))
         return reply.code(401).send({ error: 'This link is no longer valid.' });
+      const value = access.deviceSessions
+        ? (
+            await access.deviceSessions.issue({
+              userAgent: request.headers['user-agent'],
+              standalone: body?.standalone === true,
+            })
+          ).token
+        : access.key;
       return reply
-        .header(
-          'Set-Cookie',
-          `${cookie}=${access.key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=34560000${origin?.protocol === 'https:' ? '; Secure' : ''}`,
-        )
+        .header('Set-Cookie', formatAccessCookie(port, value, origin?.protocol === 'https:'))
         .code(204)
         .send();
     });

@@ -7,11 +7,13 @@ import {
   Monitor,
   Settings,
   ShieldCheck,
+  Smartphone,
 } from '../components/icons';
 
 export const settingsSections = [
   { id: 'general', label: 'General', path: '/settings', icon: Settings },
   { id: 'notifications', label: 'Notifications', path: '/settings/notifications', icon: Bell },
+  { id: 'devices', label: 'Devices', path: '/settings/devices', icon: Smartphone },
   { id: 'models', label: 'Models', path: '/settings/models', icon: KeyRound },
   { id: 'voice', label: 'Voice & audio', path: '/settings/voice', icon: Mic },
   { id: 'memory', label: 'Memory', path: '/settings/memory', icon: Brain },

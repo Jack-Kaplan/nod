@@ -6281,3 +6281,293 @@ test('scheduled instructions cannot authorize replacing a schedule instruction',
     'message',
   );
 });
+
+test('PWA static assets use appropriate cache headers while API routes stay protected', async (t) => {
+  const key = randomBytes(32).toString('base64url');
+  const app = Fastify({ trustProxy: false });
+  t.after(() => app.close());
+  registerLocalAccess(app, 4310, { key, origin: 'https://nod.example', bearer: true });
+  app.get('/sw.js', async () => 'self.addEventListener("install", () => {});');
+  app.get('/manifest.webmanifest', async () => '{"name":"Nod"}');
+  app.get('/offline.html', async () => '<html>Offline</html>');
+  app.get('/assets/app-123.js', async () => 'console.log("ok")');
+  app.get('/pair', async () => '<html>Pair</html>');
+  app.get('/settings/devices', async () => '<html>Devices</html>');
+  app.get('/api/fixture', async () => ({ private: true }));
+
+  const hostHeaders = { host: 'nod.example' };
+  for (const path of ['/sw.js', '/manifest.webmanifest', '/offline.html']) {
+    const res = await app.inject({ method: 'GET', url: path, headers: hostHeaders });
+    assert.equal(res.statusCode, 200, path);
+    assert.equal(res.headers['cache-control'], 'no-cache', path);
+  }
+  const assetRes = await app.inject({
+    method: 'GET',
+    url: '/assets/app-123.js',
+    headers: hostHeaders,
+  });
+  assert.equal(assetRes.statusCode, 200);
+  assert.equal(assetRes.headers['cache-control'], 'public, max-age=31536000, immutable');
+
+  for (const path of ['/pair', '/settings/devices']) {
+    const nav = await app.inject({
+      method: 'GET',
+      url: path,
+      headers: {
+        ...hostHeaders,
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+      },
+    });
+    assert.equal(nav.statusCode, 200, path);
+  }
+  const unauthApi = await app.inject({ method: 'GET', url: '/api/fixture', headers: hostHeaders });
+  assert.equal(unauthApi.statusCode, 401);
+});
+
+test(
+  'revocable device sessions and QR/code pairing enforce single-use, lockout, cascade delete, and master key rotation',
+  { skip: !process.env.TEST_DATABASE_URL },
+  async (t) => {
+    const suffix = randomUUID().replaceAll('-', '').slice(0, 16);
+    const schema = `test_devices_${suffix}`;
+    const admin = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    const databaseUrl = new URL(process.env.TEST_DATABASE_URL!);
+    databaseUrl.searchParams.set('options', `-c search_path=${schema}`);
+    const pool = new pg.Pool({ connectionString: databaseUrl.href });
+    t.after(async () => {
+      await pool.end();
+      await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+      await admin.end();
+    });
+
+    const { createDeviceSessions } = await import('../src/server/device-sessions.ts');
+    const { formatAccessCookie, clearAccessCookie } = await import('../src/server/access.ts');
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS device_sessions (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL,
+        token_hash text NOT NULL UNIQUE,
+        master_token_hash text NOT NULL,
+        label text NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        last_seen_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        revoked_at timestamptz
+      );
+      CREATE TABLE IF NOT EXISTS pairing_codes (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL,
+        qr_token_hash text NOT NULL UNIQUE,
+        short_code_hash text NOT NULL UNIQUE,
+        created_by_device_id uuid REFERENCES device_sessions(id) ON DELETE SET NULL,
+        failed_attempts integer NOT NULL DEFAULT 0,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        expires_at timestamptz NOT NULL,
+        consumed_at timestamptz
+      );
+      CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL,
+        device_session_id uuid NOT NULL REFERENCES device_sessions(id) ON DELETE CASCADE,
+        endpoint text NOT NULL,
+        keys_ciphertext text NOT NULL,
+        show_preview boolean NOT NULL DEFAULT true,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now(),
+        last_delivered_at timestamptz,
+        last_error text,
+        UNIQUE(owner_id, device_session_id)
+      );
+    `);
+
+    const ownerId = 'owner-device-test';
+    const masterKey = randomBytes(32).toString('base64url');
+    let now = new Date('2026-12-12T10:00:00Z');
+    const sessions = createDeviceSessions({ pool, ownerId, masterKey, now: () => now });
+    const app = Fastify({ trustProxy: false });
+    t.after(() => app.close());
+    const port = 4310;
+    const cookieName = accessCookie(port);
+    registerLocalAccess(app, port, {
+      key: masterKey,
+      origin: 'https://nod.example',
+      bearer: true,
+      deviceSessions: sessions,
+    });
+    app.get('/api/whoami', async (request) => ({ deviceId: request.deviceSessionId ?? null }));
+    app.post('/api/devices/pairing', async (request) =>
+      sessions.createPairing({
+        createdByDeviceId: request.deviceSessionId,
+        publicOrigin: 'https://nod.example',
+      }),
+    );
+    app.post('/api/access/pair', async (request, reply) => {
+      const body = request.body as { qrToken?: string; shortCode?: string; standalone?: boolean };
+      const redeemed = await sessions.redeemPairing({
+        ...body,
+        userAgent: request.headers['user-agent'],
+      });
+      if (!redeemed) return reply.code(401).send({ error: 'Invalid or expired.' });
+      return reply
+        .header('Set-Cookie', formatAccessCookie(port, redeemed.token, true))
+        .send({ deviceId: redeemed.id });
+    });
+    app.delete('/api/devices/:id', async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const ok = await sessions.revoke(id);
+      if (!ok) return reply.code(404).send({ error: 'Not found' });
+      if (request.deviceSessionId === id) reply.header('Set-Cookie', clearAccessCookie(port, true));
+      return reply.code(204).send();
+    });
+
+    const baseHeaders = { host: 'nod.example', origin: 'https://nod.example' };
+    const extractCookie = (setCookie: string | string[] | undefined) => {
+      const header = Array.isArray(setCookie) ? setCookie[0] : setCookie;
+      assert.ok(header);
+      const match = new RegExp(`${cookieName}=([^;]+)`).exec(header);
+      assert.ok(match);
+      return match[1];
+    };
+
+    const signIn = await app.inject({
+      method: 'POST',
+      url: '/api/access',
+      headers: { ...baseHeaders, 'content-type': 'application/json' },
+      payload: JSON.stringify({ key: masterKey }),
+    });
+    assert.equal(signIn.statusCode, 204);
+    const desktopToken = extractCookie(signIn.headers['set-cookie']);
+    assert.notEqual(desktopToken, masterKey);
+    const desktopHeaders = { ...baseHeaders, cookie: `${cookieName}=${desktopToken}` };
+
+    const who = await app.inject({ method: 'GET', url: '/api/whoami', headers: desktopHeaders });
+    assert.equal(who.statusCode, 200);
+    assert.ok(who.json().deviceId);
+
+    const qrPairing = await app.inject({
+      method: 'POST',
+      url: '/api/devices/pairing',
+      headers: desktopHeaders,
+    });
+    assert.equal(qrPairing.statusCode, 200);
+    const pairingPayload = qrPairing.json() as { url: string; shortCode: string };
+    const qrToken = new URL(pairingPayload.url).hash.slice(1);
+    assert.ok(qrToken.length >= 32);
+    assert.match(pairingPayload.shortCode, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+
+    const redeemedQr = await app.inject({
+      method: 'POST',
+      url: '/api/access/pair',
+      headers: {
+        ...baseHeaders,
+        'content-type': 'application/json',
+        'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+      },
+      payload: JSON.stringify({ qrToken, standalone: true }),
+    });
+    assert.equal(redeemedQr.statusCode, 200);
+    const phoneId = redeemedQr.json().deviceId as string;
+    const phoneToken = extractCookie(redeemedQr.headers['set-cookie']);
+    const phoneHeaders = { ...baseHeaders, cookie: `${cookieName}=${phoneToken}` };
+
+    const phoneWho = await app.inject({ method: 'GET', url: '/api/whoami', headers: phoneHeaders });
+    assert.equal(phoneWho.statusCode, 200);
+    assert.equal(phoneWho.json().deviceId, phoneId);
+
+    const replayQr = await app.inject({
+      method: 'POST',
+      url: '/api/access/pair',
+      headers: { ...baseHeaders, 'content-type': 'application/json' },
+      payload: JSON.stringify({ qrToken }),
+    });
+    assert.equal(replayQr.statusCode, 401);
+
+    await pool.query(
+      `INSERT INTO push_subscriptions(id, owner_id, device_session_id, endpoint, keys_ciphertext)
+       VALUES($1, $2, $3, 'https://push.example/sub', 'synthetic-cipher')`,
+      [randomUUID(), ownerId, phoneId],
+    );
+
+    const codePairing = await app.inject({
+      method: 'POST',
+      url: '/api/devices/pairing',
+      headers: desktopHeaders,
+    });
+    const codeValue = codePairing.json().shortCode as string;
+    const redeemedCode = await app.inject({
+      method: 'POST',
+      url: '/api/access/pair',
+      headers: { ...baseHeaders, 'content-type': 'application/json' },
+      payload: JSON.stringify({ shortCode: codeValue.toLowerCase().replace('-', ' ') }),
+    });
+    assert.equal(redeemedCode.statusCode, 200);
+
+    const expiringPairing = await app.inject({
+      method: 'POST',
+      url: '/api/devices/pairing',
+      headers: desktopHeaders,
+    });
+    const expiringCode = expiringPairing.json().shortCode as string;
+    now = new Date(now.getTime() + 121_000);
+    const expiredRedeem = await app.inject({
+      method: 'POST',
+      url: '/api/access/pair',
+      headers: { ...baseHeaders, 'content-type': 'application/json' },
+      payload: JSON.stringify({ shortCode: expiringCode }),
+    });
+    assert.equal(expiredRedeem.statusCode, 401);
+
+    const lockoutPairing = await app.inject({
+      method: 'POST',
+      url: '/api/devices/pairing',
+      headers: desktopHeaders,
+    });
+    const lockoutCode = lockoutPairing.json().shortCode as string;
+    for (let i = 0; i < 5; i++) {
+      const wrong = await app.inject({
+        method: 'POST',
+        url: '/api/access/pair',
+        headers: { ...baseHeaders, 'content-type': 'application/json' },
+        payload: JSON.stringify({ shortCode: 'AAAA-AAAA' }),
+      });
+      assert.equal(wrong.statusCode, 401);
+    }
+    const lockedOut = await app.inject({
+      method: 'POST',
+      url: '/api/access/pair',
+      headers: { ...baseHeaders, 'content-type': 'application/json' },
+      payload: JSON.stringify({ shortCode: lockoutCode }),
+    });
+    assert.equal(lockedOut.statusCode, 401);
+
+    const revoke = await app.inject({
+      method: 'DELETE',
+      url: `/api/devices/${phoneId}`,
+      headers: desktopHeaders,
+    });
+    assert.equal(revoke.statusCode, 204);
+    const afterRevoke = await app.inject({
+      method: 'GET',
+      url: '/api/whoami',
+      headers: phoneHeaders,
+    });
+    assert.equal(afterRevoke.statusCode, 401);
+    const subsLeft = await pool.query(
+      'SELECT 1 FROM push_subscriptions WHERE device_session_id = $1',
+      [phoneId],
+    );
+    assert.equal(subsLeft.rowCount, 0);
+
+    const rotatedKey = randomBytes(32).toString('base64url');
+    const rotatedSessions = createDeviceSessions({
+      pool,
+      ownerId,
+      masterKey: rotatedKey,
+      now: () => now,
+    });
+    assert.equal(await rotatedSessions.verify(desktopToken), null);
+  },
+);

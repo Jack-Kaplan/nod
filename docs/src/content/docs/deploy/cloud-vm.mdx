@@ -27,7 +27,8 @@ This page puts the steps in order and links to the full instructions for each on
 3. Install Nod with a [prebuilt bundle](/deploy/self-host/#install-a-prebuilt-bundle) or [from source](/deploy/self-host/#build-from-source). Both create a private `.env` file with your access token, a Vault key, and a database password.
 
 4. Choose how you reach the server:
-   - **Private:** [open an SSH tunnel](/deploy/self-host/#open-a-remote-server-without-a-domain) from your computer and use `http://localhost:4310`. You don't open any port other than SSH.
+   - **Private with an SSH tunnel:** [open an SSH tunnel](/deploy/self-host/#open-a-remote-server-without-a-domain) from your computer and use `http://localhost:4310`. You don't open any port other than SSH.
+   - **Private HTTPS with Tailscale Serve:** [set up Tailscale Serve](/deploy/self-host/#private-https-with-tailscale-serve) for a private `https://<machine>.<tailnet>.ts.net` address without a domain or public ports.
    - **Public with bundled HTTPS:** point a domain at the VM, allow inbound TCP 80 and 443, and [add HTTPS](/deploy/self-host/#add-public-https). Your address looks like `https://nod.example.com`.
    - **Public with your own proxy:** point a domain at the VM, allow inbound traffic on the proxy's HTTPS port, and [use your own proxy](/deploy/self-host/#use-an-existing-proxy). The address can use a custom port, such as `https://nod.example.com:8443`.
 
@@ -43,6 +44,7 @@ Use the same address and token in each browser and desktop app:
 
 - **Browser:** open the address and enter the token.
 - **Desktop app:** choose **Connect to a server** on the setup screen. See [Connect the desktop app](/deploy/self-host/#connect-the-desktop-app).
+- **Phone:** pair from **Settings → Devices** and install Nod as a PWA over HTTPS or Tailscale Serve. See [Install Nod on your phone](/deploy/self-host/#install-nod-on-your-phone).
 
 To use Telegram or WhatsApp, connect them on the server's **Channels** page. See [Connect Telegram or WhatsApp](/deploy/self-host/#connect-telegram-or-whatsapp).
 

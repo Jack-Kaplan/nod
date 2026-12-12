@@ -1,6 +1,14 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import { isEditingTarget, navigationShortcut } from '../lib/navigation';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
+import { useSwipe } from '../hooks/use-swipe';
+import { PanelLeftOpen } from './icons';
 
 const defaultWidth = 260;
 const minimumWidth = 240;
@@ -19,11 +27,17 @@ function savedWidth() {
 export function Sidebar({
   nav,
   panelHidden = false,
+  drawer,
+  attention,
+  onDrawer,
   onToggle,
   onNavigate,
 }: {
   nav: React.ReactNode;
   panelHidden?: boolean;
+  drawer: boolean;
+  attention: boolean;
+  onDrawer(open: boolean): void;
   onToggle(): void;
   onNavigate(path: string): void;
 }) {
@@ -33,6 +47,22 @@ export function Sidebar({
   const toggle = useRef(onToggle);
   toggle.current = onToggle;
   const aside = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const scrim = useRef<HTMLDivElement>(null);
+  const closeDrawer = () => {
+    if (aside.current?.contains(document.activeElement)) opener.current?.focus();
+    onDrawer(false);
+  };
+  const close = useEffectEvent(closeDrawer);
+  useSwipe({
+    panel: aside,
+    scrim,
+    side: 'left',
+    overlay: '(max-width: 760px)',
+    open: drawer,
+    onOpen: () => onDrawer(true),
+    onClose: closeDrawer,
+  });
   const [width, setWidth] = useState(savedWidth);
   const [preview, setPreview] = useState<boolean>();
   const rail = preview ?? panelHidden;
@@ -119,11 +149,27 @@ export function Sidebar({
       window.removeEventListener('keydown', down);
     };
   }, [mac]);
+  useEffect(() => {
+    if (!drawer) return;
+    aside.current?.querySelector<HTMLElement>('[aria-current="page"], a')?.focus();
+    const wide = window.matchMedia('(min-width: 761px)');
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) close();
+    };
+    const resize = () => close();
+    window.addEventListener('keydown', key);
+    wide.addEventListener('change', resize);
+    return () => {
+      window.removeEventListener('keydown', key);
+      wide.removeEventListener('change', resize);
+    };
+  }, [drawer]);
   return (
     <>
       <aside
         ref={aside}
-        className={`sidebar${rail ? ' sidebar-rail' : ''}`}
+        id="sidebar"
+        className={`sidebar${rail ? ' sidebar-rail' : ''}${drawer ? ' sidebar-open' : ''}`}
         aria-label="Sidebar"
         style={{ ['--sidebar-width' as string]: `${width}px` }}
       >
@@ -158,6 +204,19 @@ export function Sidebar({
           saveWidth(clampWidth(width + (grow ? 24 : -24)));
         }}
       />
+      <div ref={scrim} className="sidebar-scrim" aria-hidden="true" onClick={closeDrawer} />
+      <button
+        ref={opener}
+        type="button"
+        className="drawer-toggle"
+        aria-label={attention ? 'Open chats, new activity' : 'Open chats'}
+        aria-expanded={drawer}
+        aria-controls="sidebar"
+        onClick={() => onDrawer(true)}
+      >
+        <PanelLeftOpen size={18} aria-hidden="true" />
+        {attention && <span className="drawer-toggle-dot" aria-hidden="true" />}
+      </button>
     </>
   );
 }

@@ -1,4 +1,4 @@
-import type { MouseEvent } from 'react';
+import { useEffect, useRef, type MouseEvent } from 'react';
 import { settingsSections } from './account-settings';
 import type { AccountControls } from './account-menu';
 import { Gauge, Vault } from './icons';
@@ -22,10 +22,16 @@ export function SettingsNav({
   account?: AccountControls;
   onNavigate(path: string): void;
 }) {
+  const nav = useRef<HTMLElement>(null);
   const models = usePageData<ModelsResponse>('/api/models').data;
   const modelsAttention = !!models && modelsNeedAttention(models.connections);
+  useEffect(() => {
+    nav.current
+      ?.querySelector<HTMLElement>("[aria-current='page']")
+      ?.scrollIntoView({ inline: 'center', block: 'nearest' });
+  }, [path, modelsAttention]);
   return (
-    <nav className="settings-nav" aria-label="Settings sections">
+    <nav ref={nav} className="settings-nav" aria-label="Settings sections">
       <div className="settings-nav-links">
         {account && (
           <ul>
