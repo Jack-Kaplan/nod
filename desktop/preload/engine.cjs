@@ -72,6 +72,8 @@ const localRuntime = remote
       setup: () => invoke('nod:setup:get'),
       completePreferences: () => invoke('nod:setup:preferences'),
       reconcileSetup: () => invoke('nod:setup:reconcile'),
+      getRemoteAccess: () => invoke('nod:remote-access:get'),
+      saveRemoteAccess: (input) => invoke('nod:remote-access:save', input),
     };
 
 contextBridge.exposeInMainWorld('nodDesktop', {

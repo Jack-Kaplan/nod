@@ -8,18 +8,21 @@ import { Button, Field, Input, Notice } from './ui';
 export function ServerAccess({
   onConnected,
   initialMode = 'token',
+  pairingOnly = false,
   initialError = '',
 }: {
   onConnected(): Promise<boolean>;
   initialMode?: 'token' | 'code';
+  pairingOnly?: boolean;
   initialError?: string;
 }) {
-  const [mode, setMode] = useState<'token' | 'code'>(initialMode);
+  const [mode, setMode] = useState<'token' | 'code'>(pairingOnly ? 'code' : initialMode);
   const [key, setKey] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
-  const value = mode === 'token' ? key : code;
+  const activeMode = pairingOnly ? 'code' : mode;
+  const value = activeMode === 'token' ? key : code;
 
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -28,7 +31,7 @@ export function ServerAccess({
     setError('');
     try {
       const response =
-        mode === 'token'
+        activeMode === 'token'
           ? await apiResponse('/api/access', {
               method: 'POST',
               redirect: 'error',
@@ -42,7 +45,7 @@ export function ServerAccess({
       if (!response.ok) {
         const { message } = await responseError(response);
         setError(
-          mode === 'token'
+          activeMode === 'token'
             ? response.status === 401
               ? 'Check your token and try again.'
               : `Could not connect (HTTP ${response.status}): ${shorten(message, 200)}`
@@ -79,7 +82,7 @@ export function ServerAccess({
             chats, files and connected apps.
           </p>
         </header>
-        {mode === 'token' ? (
+        {activeMode === 'token' ? (
           <Field
             label="Authentication token"
             hint="On a self-hosted server, find NOD_AUTH_TOKEN in its .env file. For a local source install, use the access link printed when Nod starts."
@@ -97,7 +100,11 @@ export function ServerAccess({
         ) : (
           <Field
             label="Pairing code"
-            hint="In Nod on another device, open Settings → Devices and choose Pair a device to get an 8-character code."
+            hint={
+              pairingOnly
+                ? 'In the Nod desktop app, open Settings → Devices and choose Pair a device to get an 8-character code.'
+                : 'In Nod on another device, open Settings → Devices and choose Pair a device to get an 8-character code.'
+            }
           >
             <Input
               type="text"
@@ -118,38 +125,44 @@ export function ServerAccess({
         {error && <Notice>{error}</Notice>}
         <Button type="submit" disabled={busy || !value.trim()}>
           {busy
-            ? mode === 'code'
+            ? activeMode === 'code'
               ? 'Pairing…'
               : 'Connecting…'
-            : mode === 'code'
+            : activeMode === 'code'
               ? 'Pair device'
               : 'Connect'}
         </Button>
-        <div className="server-access-switch">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onClick={() => {
-              setMode((current) => (current === 'token' ? 'code' : 'token'));
-              setError('');
-            }}
-          >
-            {mode === 'token' ? 'Pair with a code' : 'Use authentication token'}
-          </Button>
-        </div>
+        {!pairingOnly && (
+          <div className="server-access-switch">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setMode((current) => (current === 'token' ? 'code' : 'token'));
+                setError('');
+              }}
+            >
+              {activeMode === 'token' ? 'Pair with a code' : 'Use authentication token'}
+            </Button>
+          </div>
+        )}
         <p className="server-access-note">
-          {mode === 'token'
+          {activeMode === 'token'
             ? 'Keep this token private. It gives full access to your assistant.'
             : 'Pairing creates a device session you can revoke at any time in Settings → Devices.'}{' '}
           <a
             className="ob-link"
-            href="https://nod.n8n.io/docs/deploy/self-host/"
+            href={
+              pairingOnly
+                ? 'https://nod.n8n.io/docs/deploy/desktop-app/'
+                : 'https://nod.n8n.io/docs/deploy/self-host/'
+            }
             target="_blank"
             rel="noreferrer"
           >
-            Read the self-host guide
+            {pairingOnly ? 'Read the desktop guide' : 'Read the self-host guide'}
           </a>
         </p>
       </form>

@@ -1106,6 +1106,220 @@ test('server configuration refuses remote exposure without a valid token and an 
     assert.equal(defaultPort.accessOrigin, undefined);
   }
   assert.equal(serverNetwork({ NOD_DESKTOP: 'true', NOD_AUTH_TOKEN: '' }).authToken, undefined);
+  assert.equal(
+    serverNetwork({
+      NOD_DESKTOP: 'true',
+      PORT: '4310',
+      NOD_HOST: '127.0.0.1',
+      NOD_PUBLIC_URL: 'http://127.0.0.1:4310',
+      NOD_DESKTOP_REMOTE_ORIGIN: 'https://mac.tailnet.ts.net:4310/',
+    }).desktopRemoteOrigin,
+    'https://mac.tailnet.ts.net:4310',
+  );
+  assert.equal(
+    serverNetwork({
+      NOD_DESKTOP: 'true',
+      PORT: '4310',
+      NOD_HOST: '127.0.0.1',
+      NOD_PUBLIC_URL: 'http://127.0.0.1:4310',
+      NOD_DESKTOP_REMOTE_ORIGIN: 'https://mac.tailnet.ts.net:443/',
+    }).desktopRemoteOrigin,
+    'https://mac.tailnet.ts.net',
+  );
+  assert.equal(
+    serverNetwork({ NOD_DESKTOP_REMOTE_ORIGIN: 'https://mac.tailnet.ts.net:4310' })
+      .desktopRemoteOrigin,
+    undefined,
+  );
+  for (const NOD_DESKTOP_REMOTE_ORIGIN of [
+    'http://mac.tailnet.ts.net:4310',
+    'https://localhost:4310',
+    'https://127.0.0.1:4310',
+    'https://[::1]:4310',
+    'https://mac.tailnet.ts.net/path',
+    'https://mac.tailnet.ts.net?query=1',
+    'https://user:pass@mac.tailnet.ts.net',
+    'not-a-url',
+  ])
+    assert.throws(() =>
+      serverNetwork({
+        NOD_DESKTOP: 'true',
+        PORT: '4310',
+        NOD_HOST: '127.0.0.1',
+        NOD_PUBLIC_URL: 'http://127.0.0.1:4310',
+        NOD_DESKTOP_REMOTE_ORIGIN,
+      }),
+    );
+});
+
+test('desktop remote access separates loopback desktop token from remote paired-device cookies', async (t) => {
+  const desktopToken = randomBytes(32).toString('base64url');
+  const pairedToken = randomBytes(32).toString('base64url');
+  const pairedDeviceId = randomUUID();
+  let revoked = false;
+  const app = Fastify({ trustProxy: false });
+  t.after(() => app.close());
+  registerLocalAccess(app, 4310, {
+    key: desktopToken,
+    desktop: true,
+    remoteOrigin: 'https://mac.tailnet.ts.net:4310',
+    deviceSessions: {
+      masterTokenHash: 'synthetic-hash',
+      verify: async (token) =>
+        !revoked && token === pairedToken ? { id: pairedDeviceId, label: 'iPhone' } : null,
+      issue: async () => {
+        throw new Error('Unexpected issue');
+      },
+      createPairing: async () => {
+        throw new Error('Unexpected createPairing');
+      },
+      redeemPairing: async () => null,
+      list: async () => ({ currentDeviceId: null, devices: [] }),
+      revoke: async () => false,
+      pruneStale: async () => {},
+    },
+  });
+  app.get('/api/fixture', async (request) => ({ deviceId: request.deviceSessionId ?? null }));
+  app.get('/api/desktop/status', async () => ({ ok: true }));
+  app.get('/api/apps/callback', async () => ({ ok: true }));
+  app.post('/api/access/pair', async () => ({ deviceId: pairedDeviceId }));
+  app.get('/pair', async () => 'pair');
+
+  assert.equal(
+    (
+      await app.inject({
+        url: '/api/fixture',
+        headers: { host: '127.0.0.1:4310', 'x-nod-desktop-token': desktopToken },
+      })
+    ).statusCode,
+    200,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        url: '/api/desktop/status',
+        headers: { host: '127.0.0.1:4310', 'x-nod-desktop-token': desktopToken },
+      })
+    ).statusCode,
+    200,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/access/pair',
+        headers: { host: '127.0.0.1:4310', origin: 'http://127.0.0.1:4310' },
+        payload: { shortCode: 'ABCD-2345' },
+      })
+    ).statusCode,
+    403,
+  );
+
+  const remoteUnauth = await app.inject({
+    url: '/api/fixture',
+    headers: { host: 'mac.tailnet.ts.net:4310', 'x-nod-desktop-token': desktopToken },
+  });
+  assert.equal(remoteUnauth.statusCode, 401);
+  assert.equal(remoteUnauth.json().code, 'pairing_required');
+
+  for (const headers of [
+    { host: 'mac.tailnet.ts.net:4310', authorization: `Bearer ${desktopToken}` },
+    { host: 'mac.tailnet.ts.net:4310', cookie: `${accessCookie(4310)}=${desktopToken}` },
+    { host: '127.0.0.1:4310', cookie: `${accessCookie(4310)}=${pairedToken}` },
+  ])
+    assert.equal((await app.inject({ url: '/api/fixture', headers })).statusCode, 401);
+
+  assert.equal(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/access',
+        headers: {
+          host: 'mac.tailnet.ts.net:4310',
+          origin: 'https://mac.tailnet.ts.net:4310',
+        },
+        payload: { key: desktopToken },
+      })
+    ).statusCode,
+    401,
+  );
+
+  const pairedHeaders = {
+    host: 'mac.tailnet.ts.net:4310',
+    origin: 'https://mac.tailnet.ts.net:4310',
+    cookie: `${accessCookie(4310)}=${pairedToken}`,
+  };
+  const remoteAuthed = await app.inject({ url: '/api/fixture', headers: pairedHeaders });
+  assert.equal(remoteAuthed.statusCode, 200);
+  assert.deepEqual(remoteAuthed.json(), { deviceId: pairedDeviceId });
+
+  assert.equal(
+    (await app.inject({ url: '/api/desktop/status', headers: pairedHeaders })).statusCode,
+    403,
+  );
+
+  const state = randomBytes(32).toString('base64url');
+  assert.equal(
+    (
+      await app.inject({
+        url: `/api/apps/callback?state=${state}`,
+        headers: { host: 'mac.tailnet.ts.net:4310' },
+      })
+    ).statusCode,
+    401,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        url: `/api/apps/callback?state=${state}`,
+        headers: { host: '127.0.0.1:4310' },
+      })
+    ).statusCode,
+    200,
+  );
+
+  for (const headers of [
+    { host: 'attacker.example:4310', cookie: `${accessCookie(4310)}=${pairedToken}` },
+    { ...pairedHeaders, origin: 'http://127.0.0.1:4310' },
+    {
+      host: '127.0.0.1:4310',
+      origin: 'https://mac.tailnet.ts.net:4310',
+      'x-nod-desktop-token': desktopToken,
+    },
+  ])
+    assert.equal((await app.inject({ url: '/api/fixture', headers })).statusCode, 403);
+
+  assert.equal(
+    (
+      await app.inject({
+        url: '/pair',
+        headers: {
+          host: 'mac.tailnet.ts.net:4310',
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-mode': 'navigate',
+          'sec-fetch-dest': 'document',
+        },
+      })
+    ).statusCode,
+    200,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/api/access/pair',
+        headers: {
+          host: 'mac.tailnet.ts.net:4310',
+          origin: 'https://mac.tailnet.ts.net:4310',
+        },
+        payload: { shortCode: 'ABCD-2345' },
+      })
+    ).statusCode,
+    200,
+  );
+
+  revoked = true;
+  assert.equal((await app.inject({ url: '/api/fixture', headers: pairedHeaders })).statusCode, 401);
 });
 
 test('remote access authenticates cookies and bearer clients only on the configured origin and host', async (t) => {

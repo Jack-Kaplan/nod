@@ -49,6 +49,7 @@ export function registerLocalAccess(
     key: string;
     desktop?: boolean;
     origin?: string;
+    remoteOrigin?: string;
     bearer?: boolean;
     deviceSessions?: DeviceSessions;
   },
@@ -56,14 +57,25 @@ export function registerLocalAccess(
   if (!app.hasRequestDecorator('deviceSessionId'))
     app.decorateRequest('deviceSessionId', undefined);
   const desktop = access.desktop === true;
+  const localHost = `127.0.0.1:${port}`;
+  const localOrigin = `http://127.0.0.1:${port}`;
   const origin = access.origin ? new URL(access.origin) : undefined;
+  const remoteOrigin = desktop && access.remoteOrigin ? new URL(access.remoteOrigin) : undefined;
+  if (
+    remoteOrigin &&
+    (remoteOrigin.protocol !== 'https:' ||
+      ['localhost', '127.0.0.1', '[::1]', '::1'].includes(remoteOrigin.hostname))
+  )
+    throw new Error('Desktop remote access requires a non-loopback HTTPS origin.');
   const loopbackOrigin =
     !desktop &&
     origin?.protocol === 'http:' &&
     ['localhost', '127.0.0.1', '[::1]'].includes(origin.hostname);
   const hosts = new Set(
     desktop
-      ? [`127.0.0.1:${port}`]
+      ? remoteOrigin
+        ? [localHost, remoteOrigin.host]
+        : [localHost]
       : loopbackOrigin
         ? ['localhost', '127.0.0.1', '[::1]'].map((name) => {
             const url = new URL(origin.origin);
@@ -76,6 +88,8 @@ export function registerLocalAccess(
               (name) => new URL(`http://${name}:${port}`).host,
             ),
   );
+  const isRemoteDesktop = (request: FastifyRequest) =>
+    Boolean(remoteOrigin && request.headers.host === remoteOrigin.host);
   const expected = Buffer.from(access.key);
   const cookie = accessCookie(port);
   const matches = (value: unknown) => {
@@ -89,7 +103,18 @@ export function registerLocalAccess(
       .find((part) => part.startsWith(`${cookie}=`))
       ?.slice(cookie.length + 1);
   const authenticate = async (request: FastifyRequest) => {
-    if (desktop) return matches(request.headers['x-nod-desktop-token']);
+    if (desktop) {
+      if (isRemoteDesktop(request)) {
+        if (!access.deviceSessions) return false;
+        const presented = cookieToken(request);
+        if (!presented) return false;
+        const verified = await access.deviceSessions.verify(presented);
+        if (!verified) return false;
+        request.deviceSessionId = verified.id;
+        return true;
+      }
+      return matches(request.headers['x-nod-desktop-token']);
+    }
     if (access.bearer && request.headers.authorization !== undefined)
       return matches(/^Bearer ([^\s]+)$/i.exec(request.headers.authorization)?.[1]);
     const presented = cookieToken(request);
@@ -139,6 +164,7 @@ export function registerLocalAccess(
     const path = request.url.split('?')[0];
     if (!hosts.has(request.headers.host || ''))
       return reply.code(403).send({ error: 'This host is not permitted.' });
+    const remoteDesktop = isRemoteDesktop(request);
     if (
       !desktop &&
       request.method === 'POST' &&
@@ -153,16 +179,22 @@ export function registerLocalAccess(
       } catch {
         return reply.code(403).send({ error: 'Invalid origin.' });
       }
-      if (
-        (origin && !loopbackOrigin
+      if (desktop) {
+        if (request.headers.origin !== (remoteDesktop ? remoteOrigin!.origin : localOrigin))
+          return reply.code(403).send({ error: 'This origin is not permitted.' });
+      } else if (
+        origin && !loopbackOrigin
           ? request.headers.origin !== origin.origin
           : requested.protocol !== 'http:' ||
             request.headers.origin !== requested.origin ||
-            !hosts.has(requested.host)) ||
-        (desktop && request.headers.origin !== `http://127.0.0.1:${port}`)
+            !hosts.has(requested.host)
       )
         return reply.code(403).send({ error: 'This origin is not permitted.' });
     }
+    if (remoteDesktop && (path === '/api/desktop' || path.startsWith('/api/desktop/')))
+      return reply.code(403).send({ error: 'This endpoint is only available in the desktop app.' });
+    if (desktop && !remoteDesktop && path === '/api/access/pair')
+      return reply.code(403).send({ error: 'Pair devices from the remote HTTPS address.' });
     const pageNavigation =
       request.method === 'GET' &&
       (pages.has(path) ||
@@ -172,6 +204,7 @@ export function registerLocalAccess(
       request.headers['sec-fetch-dest'] === 'document';
     const state = new URLSearchParams(request.url.split('?')[1]).getAll('state');
     const appCallback =
+      !remoteDesktop &&
       request.method === 'GET' &&
       ['/api/apps/callback', '/api/models/oauth/callback'].includes(path) &&
       state.length === 1 &&
@@ -180,14 +213,15 @@ export function registerLocalAccess(
       !desktop &&
       ['GET', 'POST'].includes(request.method) &&
       /^\/api\/apps\/connect\/[A-Za-z0-9_-]{43}$/.test(request.url);
-    const signIn =
-      !desktop && request.method === 'POST' && ['/api/access', '/api/access/pair'].includes(path);
+    const signIn = desktop
+      ? remoteDesktop && request.method === 'POST' && path === '/api/access/pair'
+      : request.method === 'POST' && ['/api/access', '/api/access/pair'].includes(path);
     if (signIn) await authenticate(request);
     const open =
       appCallback ||
       connectionBridge ||
       signIn ||
-      (!desktop && request.method === 'GET' && path === '/api/privacy');
+      ((!desktop || remoteDesktop) && request.method === 'GET' && path === '/api/privacy');
     if (
       !open &&
       (path === '/api' ||
@@ -196,11 +230,14 @@ export function registerLocalAccess(
       !(await authenticate(request))
     )
       return reply.code(401).send({
-        error: desktop
-          ? 'Open Nod in the desktop app.'
-          : access.bearer
-            ? 'Enter your server authentication token.'
-            : 'Open Nod from the link in your terminal.',
+        ...(remoteDesktop ? { code: 'pairing_required' } : {}),
+        error: remoteDesktop
+          ? 'Pair this device from Settings → Devices in the Nod desktop app.'
+          : desktop
+            ? 'Open Nod in the desktop app.'
+            : access.bearer
+              ? 'Enter your server authentication token.'
+              : 'Open Nod from the link in your terminal.',
       });
     if (
       request.headers['sec-fetch-site'] === 'cross-site' &&

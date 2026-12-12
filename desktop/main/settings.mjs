@@ -57,6 +57,37 @@ export function serverToken(value) {
   return token;
 }
 
+const loopbackHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+
+export function remoteAccessOrigin(value) {
+  try {
+    if (typeof value !== 'string' || value.length > 2048) throw new Error();
+    const url = new URL(value.trim());
+    if (
+      url.protocol !== 'https:' ||
+      !url.hostname ||
+      loopbackHosts.has(url.hostname) ||
+      url.username ||
+      url.password ||
+      url.pathname !== '/' ||
+      url.search ||
+      url.hash
+    )
+      throw new Error();
+    return url.origin;
+  } catch {
+    throw new Error(
+      'Enter an HTTPS address for remote access, such as https://my-mac.tailnet.ts.net:4310.',
+    );
+  }
+}
+
+export function remoteAccessPort(value) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1024 || value > 65535)
+    throw new Error('Enter a local port between 1024 and 65535.');
+  return value;
+}
+
 export function createSettingsStore(path, encryption, platform = process.platform) {
   let current;
   let unsynced = false;
@@ -148,6 +179,10 @@ export function createSettingsStore(path, encryption, platform = process.platfor
             !versionPattern.test(value.announcedPackageVersion))) ||
         (value.serverUrl !== undefined &&
           (serverOrigin(value.serverUrl) !== value.serverUrl || !value.secrets.serverToken)) ||
+        (value.remoteAccessUrl !== undefined) !== (value.remoteAccessPort !== undefined) ||
+        (value.remoteAccessUrl !== undefined &&
+          (remoteAccessOrigin(value.remoteAccessUrl) !== value.remoteAccessUrl ||
+            remoteAccessPort(value.remoteAccessPort) !== value.remoteAccessPort)) ||
         (value.welcome !== undefined &&
           (!record(value.welcome) ||
             Object.keys(value.welcome).some(
@@ -268,6 +303,14 @@ export function createSettingsStore(path, encryption, platform = process.platfor
       theme: value.theme,
       zoomFactor: value.zoomFactor ?? 1,
       ...(value.serverUrl ? { serverUrl: value.serverUrl } : {}),
+      ...(value.remoteAccessUrl
+        ? {
+            remoteAccess: {
+              url: value.remoteAccessUrl,
+              port: value.remoteAccessPort,
+            },
+          }
+        : {}),
       ...(value.welcome ? { welcome: { ...value.welcome } } : {}),
       onboardingPreferenceStep:
         value.onboardingPreferenceStep === 'complete' ? 'complete' : 'launchAtLogin',
@@ -332,6 +375,37 @@ export function createSettingsStore(path, encryption, platform = process.platfor
         }
         await write(value);
         return redacted(value);
+      });
+    },
+    remoteAccess() {
+      return exclusive(async () => {
+        const value = await read();
+        if (!value.remoteAccessUrl) return null;
+        return { url: value.remoteAccessUrl, port: value.remoteAccessPort };
+      });
+    },
+    saveRemoteAccess(input) {
+      return exclusive(async () => {
+        const previous = await read();
+        const value = { ...previous, secrets: { ...previous.secrets } };
+        if (input === null) {
+          delete value.remoteAccessUrl;
+          delete value.remoteAccessPort;
+        } else {
+          if (
+            !input ||
+            typeof input !== 'object' ||
+            Array.isArray(input) ||
+            Object.keys(input).some((field) => !['url', 'port'].includes(field))
+          )
+            throw new Error('Enter an HTTPS address and a local port for remote access.');
+          value.remoteAccessUrl = remoteAccessOrigin(input.url);
+          value.remoteAccessPort = remoteAccessPort(input.port);
+        }
+        await write(value);
+        return value.remoteAccessUrl
+          ? { url: value.remoteAccessUrl, port: value.remoteAccessPort }
+          : null;
       });
     },
     save(input) {

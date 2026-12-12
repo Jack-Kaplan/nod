@@ -45,6 +45,26 @@ Opening or leaving setup does not reset either assistant. **Back to Nod** return
 
 See [Host your own server](/deploy/self-host/) for setup. The runtime sections below describe local mode.
 
+## Remote phone access
+
+Local mode can optionally accept paired phones and mobile browsers over a private HTTPS tunnel such as [Tailscale Serve](/deploy/self-host/#private-https-with-tailscale-serve) without switching to a separate self-hosted server.
+
+<Steps>
+
+1. Expose a fixed local port on your computer over private HTTPS, for example:
+
+   ```sh title="Terminal"
+   tailscale serve --https=4310 http://127.0.0.1:4310
+   ```
+
+2. Open **Settings → Devices** in the Nod desktop app, enter your HTTPS address (such as `https://my-mac.tailnet.ts.net:4310`) and local port (`4310`), and select **Enable and restart**.
+3. After Nod restarts, select **Pair a device** to generate a one-time QR code or 8-character pairing code, then pair your phone and install Nod to your Home Screen as described in [Install Nod on your phone](/deploy/self-host/#install-nod-on-your-phone).
+4. On your paired phone, open **Settings → Notifications** to turn on Web Push notifications. Keep the desktop app running while you want remote access.
+
+</Steps>
+
+Nod continues listening only on `127.0.0.1`. The desktop window keeps using its per-launch token on `127.0.0.1`, while the remote HTTPS address accepts only revocable paired-device sessions and blocks desktop-only endpoints (`/api/desktop/*`) and token sign-in (`/api/access`). Focusing chat in the desktop app suppresses duplicate Web Push alerts on your phone. To stop remote access, select **Turn off and restart** in **Settings → Devices**.
+
 ## Setup state and desktop commands
 
 The server owns account onboarding. Electron owns device preferences and local setup progress. The desktop settings store does not keep a second account-completion flag.

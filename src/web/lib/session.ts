@@ -9,6 +9,7 @@ interface SessionSnapshot {
   loading: boolean;
   mutating: boolean;
   locked: boolean;
+  pairingOnly: boolean;
   error: string;
   epoch: number;
 }
@@ -50,6 +51,7 @@ function createSessionStore(
     loading: true,
     mutating: false,
     locked: false,
+    pairingOnly: false,
     error: '',
     epoch: 0,
   };
@@ -84,12 +86,13 @@ function createSessionStore(
       session,
       loading: false,
       locked: false,
+      pairingOnly: false,
       error: '',
       mutating: Boolean(mutation),
       epoch: snapshot.epoch + Number(changed),
     });
   }
-  function invalidate(error = '', locked = false) {
+  function invalidate(error = '', locked = false, pairingOnly = false) {
     version++;
     read?.abort();
     mutation?.abort();
@@ -110,6 +113,7 @@ function createSessionStore(
       loading: false,
       mutating: false,
       locked,
+      pairingOnly: locked ? pairingOnly : false,
       error,
       epoch: snapshot.epoch + 1,
     });
@@ -158,7 +162,8 @@ function createSessionStore(
       return true;
     } catch (cause) {
       if (controller.signal.aborted || current !== version) return false;
-      if (cause instanceof ApiError && cause.status === 401) invalidate('', true);
+      if (cause instanceof ApiError && cause.status === 401)
+        invalidate('', true, cause.code === 'pairing_required');
       else publish({ loading: false, error: errorMessage(cause) });
       return false;
     } finally {

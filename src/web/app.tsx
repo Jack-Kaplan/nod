@@ -1011,7 +1011,10 @@ function AccountApp({
     }
   }, [sessionState.loading, session?.user?.id, session?.settings?.onboardingCompleted, path]);
   if (sessionState.locked)
-    if (!desktopSettingsAvailable()) return <ServerAccess onConnected={sessionState.refresh} />;
+    if (!desktopSettingsAvailable())
+      return (
+        <ServerAccess onConnected={sessionState.refresh} pairingOnly={sessionState.pairingOnly} />
+      );
     else
       return (
         <main className="initial-loading">
@@ -1116,6 +1119,7 @@ export function App({ sessionState }: { sessionState: ReturnType<typeof useSessi
         ) : (
           <Suspense fallback={<SetupProgress title="Connecting device…" />}>
             <Pair
+              pairingOnly={sessionState.pairingOnly}
               onPaired={async () => {
                 const ok = await sessionState.refresh();
                 if (ok) replaceNavigation('/');

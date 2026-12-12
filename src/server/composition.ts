@@ -171,6 +171,7 @@ import {
   configuration,
   dataRoot,
   desktopMode,
+  desktopRemoteOrigin,
   developmentMode,
   ownerId,
   publicOrigin,
@@ -3253,17 +3254,21 @@ async function initializeApplication(
     }
   };
   const presence = createPresenceTracker();
-  const deviceSessions = !desktopMode
-    ? createDeviceSessions({
-        pool,
-        ownerId,
-        masterKey: authToken ?? (await accessKey(dataRoot)),
-      })
-    : undefined;
+  const deviceSessions =
+    !desktopMode || desktopRemoteOrigin
+      ? createDeviceSessions({
+          pool,
+          ownerId,
+          masterKey: desktopMode
+            ? await accessKey(dataRoot)
+            : (authToken ?? (await accessKey(dataRoot))),
+        })
+      : undefined;
   const webPush = createWebPushService({
     pool,
     ownerId,
     publicOrigin,
+    remoteOrigin: desktopRemoteOrigin,
     desktopMode,
     keyStore: adapters.keyStore,
     sender: adapters.webPush ?? createWebPushProvider(),
@@ -3296,6 +3301,7 @@ async function initializeApplication(
     deviceSessions,
     presence,
     webPush,
+    remoteOrigin: desktopRemoteOrigin,
     computer,
     saveLogin: (login) => vault.saveLogin(login),
     configuration: () => {

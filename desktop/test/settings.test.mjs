@@ -37,6 +37,8 @@ import { build } from 'esbuild';
 import {
   createSettingsStore,
   desktopContentPolicy,
+  remoteAccessOrigin,
+  remoteAccessPort,
   serverOrigin,
   serverToken,
   setupResource,
@@ -888,6 +890,8 @@ async function runningDesktop(
     },
     createSettingsStore: () => storage.store,
     createMacEncryption,
+    remoteAccessOrigin,
+    remoteAccessPort,
     serverOrigin,
     serverToken,
     setupResource,
@@ -5956,6 +5960,107 @@ test('server connections encrypt their token, preserve local keys, and never rev
   await f.store.saveConnection(null);
   assert.equal(await f.reopen().connection(), null);
   assert.deepEqual(await f.reopen().environment(), environment);
+});
+
+test('desktop remote phone access validates HTTPS address and port, persists across reopen, and configures the local engine', async (t) => {
+  const f = await fixture(t);
+  assert.equal(await f.store.remoteAccess(), null);
+  for (const url of [
+    'http://mac.tailnet.ts.net:4310',
+    'https://localhost:4310',
+    'https://127.0.0.1:4310',
+    'https://[::1]:4310',
+    'https://mac.tailnet.ts.net/path',
+    'https://mac.tailnet.ts.net?token=1',
+    'https://user:pass@mac.tailnet.ts.net',
+  ])
+    await assert.rejects(f.store.saveRemoteAccess({ url, port: 4310 }));
+  for (const port of [0, 80, 1023, 65536, 4310.5, '4310'])
+    await assert.rejects(
+      f.store.saveRemoteAccess({ url: 'https://mac.tailnet.ts.net:4310', port }),
+    );
+  const saved = await f.store.saveRemoteAccess({
+    url: 'https://mac.tailnet.ts.net:4310/',
+    port: 4310,
+  });
+  assert.deepEqual(saved, { url: 'https://mac.tailnet.ts.net:4310', port: 4310 });
+  assert.deepEqual(await f.reopen().remoteAccess(), saved);
+  assert.deepEqual((await f.reopen().get()).remoteAccess, saved);
+  assert.equal(await f.store.saveRemoteAccess(null), null);
+  assert.equal(await f.reopen().remoteAccess(), null);
+
+  const running = await runningDesktop(
+    t,
+    async () =>
+      Response.json({
+        ok: true,
+        user: { id: 'local-owner' },
+        settings: { onboardingCompleted: true },
+      }),
+    { initialState: 'fresh', allowStart: true },
+  );
+  try {
+    const server = createServer();
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const freePort = server.address().port;
+    await new Promise((resolve) => server.close(resolve));
+    await running.storage.store.saveRemoteAccess({
+      url: `https://mac.tailnet.ts.net:${freePort}`,
+      port: freePort,
+    });
+    assert.equal((await running.prepare()).phase, 'ready');
+    assert.equal(running.children.length, 1);
+    assert.equal(running.children[0].environment.PORT, String(freePort));
+    assert.equal(running.children[0].environment.NOD_PUBLIC_URL, `http://127.0.0.1:${freePort}`);
+    assert.equal(
+      running.children[0].environment.NOD_DESKTOP_REMOTE_ORIGIN,
+      `https://mac.tailnet.ts.net:${freePort}`,
+    );
+    running.showEngine();
+    const engineWindow = running.windows.at(-1);
+    const engineEvent = {
+      sender: engineWindow.webContents,
+      senderFrame: engineWindow.webContents.mainFrame,
+    };
+    assert.deepEqual(
+      { ...(await running.handlers.get('nod:remote-access:get')(engineEvent)) },
+      {
+        configured: true,
+        active: true,
+        url: `https://mac.tailnet.ts.net:${freePort}`,
+        port: freePort,
+        currentPort: freePort,
+      },
+    );
+    assert.throws(() =>
+      running.handlers.get('nod:remote-access:get')({
+        sender: engineWindow.webContents,
+        senderFrame: { url: 'https://example.test/' },
+      }),
+    );
+    const busy = createServer();
+    await new Promise((resolve, reject) => {
+      busy.once('error', reject);
+      busy.listen(0, '127.0.0.1', resolve);
+    });
+    const busyPort = busy.address().port;
+    try {
+      await assert.rejects(
+        running.handlers.get('nod:remote-access:save')(engineEvent, {
+          url: `https://mac.tailnet.ts.net:${busyPort}`,
+          port: busyPort,
+        }),
+        /already in use/,
+      );
+    } finally {
+      await new Promise((resolve) => busy.close(resolve));
+    }
+  } finally {
+    await running.close();
+  }
 });
 
 test('a fresh desktop connects to a server without creating a local Vault, owner, or runtime', async (t) => {

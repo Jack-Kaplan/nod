@@ -42,6 +42,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   createSettingsStore,
   desktopContentPolicy,
+  remoteAccessOrigin,
+  remoteAccessPort,
   serverOrigin,
   serverToken,
   setupResource,
@@ -294,6 +296,7 @@ let engineOrigin = '';
 let engineBound = false;
 let authToken = '';
 let remoteConnection;
+let activeRemoteAccess = { active: false, url: null, port: null, error: null };
 let awakeBlocker;
 let engineWorking = false;
 let waiting;
@@ -2334,6 +2337,54 @@ async function saveConnection(input) {
   });
 }
 
+async function readRemoteAccess() {
+  const saved = await settings.remoteAccess();
+  return {
+    configured: Boolean(saved),
+    active: activeRemoteAccess.active,
+    url: saved?.url ?? '',
+    port: saved?.port ?? 4310,
+    currentPort: Number(URL.parse(engineOrigin)?.port) || null,
+    ...(activeRemoteAccess.error ? { error: activeRemoteAccess.error } : {}),
+  };
+}
+
+async function saveRemoteAccess(input) {
+  if (quitting) throw new Error('Nod is closing.');
+  let validated = null;
+  if (input !== null) {
+    if (
+      !input ||
+      typeof input !== 'object' ||
+      Array.isArray(input) ||
+      Object.keys(input).some((field) => !['url', 'port'].includes(field))
+    )
+      throw new Error('Enter an HTTPS address and a local port for remote access.');
+    validated = {
+      url: remoteAccessOrigin(input.url),
+      port: remoteAccessPort(input.port),
+    };
+    const currentPort = Number(URL.parse(engineOrigin)?.port) || 0;
+    if (validated.port !== currentPort) {
+      try {
+        await availablePort(validated.port);
+      } catch {
+        throw new Error(
+          `Local port ${validated.port} is already in use. Stop the other service or choose another port.`,
+        );
+      }
+    }
+  }
+  if (!(await confirmRestart())) return { restarted: false, ...(await readRemoteAccess()) };
+  await settings.saveRemoteAccess(validated);
+  await rememberState(engineWindow);
+  await quit(() => {
+    app.relaunch();
+    app.exit();
+  });
+  return { restarted: true };
+}
+
 function stayAwake(working) {
   engineWorking = working;
   holdAwake();
@@ -2526,6 +2577,7 @@ async function stopEngine() {
   stayAwake(false);
   enginePreferencesReady = false;
   engineReady = false;
+  activeRemoteAccess = { active: false, url: null, port: null, error: null };
   stopNotifications?.();
   stopNotifications = undefined;
   unreadBadge?.stop();
@@ -3468,7 +3520,33 @@ async function startEngine({ database, signal }) {
   if (quitting || signal.aborted) throw new Error('Nod is closing.');
   if (startup?.isDestroyed() || status.windowError)
     throw new Error('Nod could not open setup. Reopen the window, then try again.');
-  const port = await availablePort(resumePort).catch(() => availablePort());
+  const configuredRemoteAccess = await settings.remoteAccess();
+  if (quitting || signal.aborted) throw new Error('Nod is closing.');
+  let port;
+  let desktopRemoteOrigin;
+  if (configuredRemoteAccess) {
+    try {
+      port = await availablePort(configuredRemoteAccess.port);
+      desktopRemoteOrigin = configuredRemoteAccess.url;
+      activeRemoteAccess = {
+        active: true,
+        url: configuredRemoteAccess.url,
+        port,
+        error: null,
+      };
+    } catch {
+      port = await availablePort(resumePort).catch(() => availablePort());
+      activeRemoteAccess = {
+        active: false,
+        url: configuredRemoteAccess.url,
+        port: configuredRemoteAccess.port,
+        error: `Local port ${configuredRemoteAccess.port} was already in use when Nod started. Free that port or choose another port, then restart Nod.`,
+      };
+    }
+  } else {
+    port = await availablePort(resumePort).catch(() => availablePort());
+    activeRemoteAccess = { active: false, url: null, port: null, error: null };
+  }
   if (quitting || signal.aborted) throw new Error('Nod is closing.');
   engineBound = false;
   authToken = randomBytes(32).toString('base64url');
@@ -3517,6 +3595,7 @@ async function startEngine({ database, signal }) {
     NOD_ANALYTICS_ENABLED: String(!testInstall && analytics.enabled),
     NOD_ANALYTICS_ENVIRONMENT: analyticsEnvironment(nodBuild),
     NOD_PUBLIC_URL: engineOrigin,
+    ...(desktopRemoteOrigin ? { NOD_DESKTOP_REMOTE_ORIGIN: desktopRemoteOrigin } : {}),
     NOD_DATA_ROOT: profileRoot,
     NOD_WEB_ROOT: join(engineRoot, 'dist', 'web'),
     ...(process.env.NOD_FEEDBACK_URL === '' ? { NOD_FEEDBACK_ENABLED: 'false' } : {}),
@@ -4524,6 +4603,14 @@ else {
         if (!['general', 'models', 'preferences'].includes(section))
           throw new Error('Choose a settings section.');
         showSettings(section);
+      });
+      ipcMain.handle('nod:remote-access:get', (event) => {
+        if (!isEngine(event) || remoteConnection) throw new Error('This action is unavailable.');
+        return readRemoteAccess();
+      });
+      ipcMain.handle('nod:remote-access:save', (event, value) => {
+        if (!isEngine(event) || remoteConnection) throw new Error('This action is unavailable.');
+        return saveRemoteAccess(value);
       });
       try {
         const saved = await settings.get();

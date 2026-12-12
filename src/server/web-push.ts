@@ -98,6 +98,7 @@ export function createWebPushService(options: {
   pool: Pool;
   ownerId: string;
   publicOrigin: string;
+  remoteOrigin?: string;
   desktopMode: boolean;
   keyStore: CredentialKeyStore;
   sender: WebPushSender;
@@ -106,17 +107,16 @@ export function createWebPushService(options: {
   now?: () => Date;
 }): WebPushService {
   const currentTime = () => options.now?.() ?? new Date();
-  const subject = options.publicOrigin.replace(/\/+$/, '');
+  const pushOrigin = options.desktopMode ? options.remoteOrigin : options.publicOrigin;
+  const subject = (pushOrigin ?? '').replace(/\/+$/, '');
 
   const supported = () =>
-    !options.desktopMode &&
-    options.publicOrigin.startsWith('https://') &&
-    options.keyStore.configured;
+    Boolean(pushOrigin?.startsWith('https://')) && options.keyStore.configured;
 
   const unsupportedReason = () =>
-    options.desktopMode
-      ? 'Push notifications are handled by the desktop app.'
-      : !options.publicOrigin.startsWith('https://')
+    options.desktopMode && !options.remoteOrigin
+      ? 'Turn on remote access in Settings → Devices to send push notifications to paired devices.'
+      : !pushOrigin?.startsWith('https://')
         ? 'Web Push requires an HTTPS public address (NOD_PUBLIC_URL).'
         : 'Credential encryption key is not configured.';
 

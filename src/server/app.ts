@@ -26,6 +26,7 @@ import {
   configuration,
   dataRoot,
   desktopAccess,
+  desktopRemoteOrigin,
   ownerId,
   port,
   publicOrigin,
@@ -325,6 +326,7 @@ export interface AppDependencies {
   presence?: PresenceTracker;
   webPush?: WebPushService;
   publicOrigin?: string;
+  remoteOrigin?: string;
   rateLimit?: boolean;
 }
 
@@ -466,20 +468,39 @@ export async function createApp(dependencies: AppDependencies = {}) {
     stopEventFanout();
     for (const stream of streams) stream.end();
   });
+  const remoteOrigin = desktopAccess
+    ? (dependencies.remoteOrigin ?? desktopRemoteOrigin)
+    : undefined;
   const masterKey = desktopAccess
     ? desktopAccess.token
     : (authToken ?? (await accessKey(dataRoot)));
   const deviceSessions =
     dependencies.deviceSessions ??
-    (!desktopAccess ? createDeviceSessions({ pool, ownerId, masterKey }) : undefined);
+    (!desktopAccess || remoteOrigin
+      ? createDeviceSessions({
+          pool,
+          ownerId,
+          masterKey: desktopAccess ? await accessKey(dataRoot) : masterKey,
+        })
+      : undefined);
   const presence = dependencies.presence ?? createPresenceTracker();
-  const originForLinks = dependencies.publicOrigin ?? publicOrigin;
-  const secureCookie = accessOrigin ? new URL(accessOrigin).protocol === 'https:' : false;
+  const originForLinks = desktopAccess
+    ? (remoteOrigin ?? dependencies.publicOrigin ?? publicOrigin)
+    : (dependencies.publicOrigin ?? publicOrigin);
+  const secureCookie = desktopAccess
+    ? Boolean(remoteOrigin && new URL(remoteOrigin).protocol === 'https:')
+    : accessOrigin
+      ? new URL(accessOrigin).protocol === 'https:'
+      : false;
   registerLocalAccess(
     app,
     port,
     desktopAccess
-      ? { key: desktopAccess.token, desktop: true }
+      ? {
+          key: desktopAccess.token,
+          desktop: true,
+          ...(remoteOrigin ? { remoteOrigin, deviceSessions } : {}),
+        }
       : {
           key: masterKey,
           origin: accessOrigin,
@@ -1734,7 +1755,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
     }
     return { ok: true };
   });
-  if (!desktopAccess && deviceSessions) {
+  if (deviceSessions && (!desktopAccess || remoteOrigin)) {
     const pairingRedeemSchema = z
       .object({
         qrToken: z.string().min(1).max(200).optional(),
@@ -1772,7 +1793,10 @@ export async function createApp(dependencies: AppDependencies = {}) {
           .send({ deviceId: redeemed.id });
       },
     );
-    app.get('/api/devices', async (request) => deviceSessions.list(request.deviceSessionId));
+    app.get('/api/devices', async (request) => ({
+      ...(await deviceSessions.list(request.deviceSessionId)),
+      ...(desktopAccess && remoteOrigin ? { desktopRemote: true } : {}),
+    }));
     app.post('/api/devices/pairing', async (request) =>
       deviceSessions.createPairing({
         createdByDeviceId: request.deviceSessionId,

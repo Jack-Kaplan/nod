@@ -10,6 +10,7 @@ export interface PairedDevice {
 export interface DeviceListResponse {
   currentDeviceId: string | null;
   devices: PairedDevice[];
+  desktopRemote?: boolean;
 }
 
 export interface PairingCodeResponse {

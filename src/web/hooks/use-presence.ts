@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
 import type { PresenceReport } from '../../shared/devices';
-import { desktopRuntimeAvailable } from '../lib/desktop';
 
 const HEARTBEAT_INTERVAL_MS = 20_000;
 
@@ -12,7 +11,6 @@ function createClientId(): string {
 }
 
 function postPresence(payload: PresenceReport, keepalive = false) {
-  if (desktopRuntimeAvailable()) return;
   try {
     void fetch('/api/presence', {
       method: 'POST',
@@ -31,12 +29,7 @@ export function usePresence(botId: string | null, active = true) {
   stateRef.current = { botId, active };
 
   useEffect(() => {
-    if (
-      typeof window === 'undefined' ||
-      typeof document === 'undefined' ||
-      desktopRuntimeAvailable()
-    )
-      return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
     const clientId = clientIdRef.current!;
     let intervalId: number | null = null;
 
@@ -119,7 +112,7 @@ export function usePresence(botId: string | null, active = true) {
   }, []);
 
   useEffect(() => {
-    if (typeof document === 'undefined' || desktopRuntimeAvailable()) return;
+    if (typeof document === 'undefined') return;
     const visible = active && document.visibilityState === 'visible';
     const focused = visible && document.hasFocus();
     postPresence({

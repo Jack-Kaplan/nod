@@ -14,6 +14,18 @@ export type DesktopSettings = DesktopPreferences;
 
 type LocalSetup = { preferenceStep: 'launchAtLogin' | 'complete'; launchAtLogin?: boolean };
 
+export type DesktopRemoteAccess = {
+  configured: boolean;
+  active: boolean;
+  url: string;
+  port: number;
+  currentPort: number | null;
+  error?: string;
+};
+
+export type DesktopRemoteAccessSaveResult =
+  { restarted: true } | ({ restarted: false } & DesktopRemoteAccess);
+
 type LocalRuntime = {
   status(): Promise<DesktopStatus>;
   subscribeStatus(listener: (status: DesktopStatus) => void): () => void;
@@ -25,6 +37,10 @@ type LocalRuntime = {
   setup(): Promise<LocalSetup>;
   completePreferences(): Promise<LocalSetup>;
   reconcileSetup(): Promise<void>;
+  getRemoteAccess?(): Promise<DesktopRemoteAccess>;
+  saveRemoteAccess?(
+    input: { url: string; port: number } | null,
+  ): Promise<DesktopRemoteAccessSaveResult>;
 };
 
 type ClientPlatform =
@@ -403,6 +419,29 @@ export const installDesktopWsl = () => runtimeAction('installWsl');
 export const importDesktopRuntime = () => runtimeAction('importRuntime');
 export const chooseDesktopComputerFolder = () => runtimeAction('chooseComputerDirectory');
 export const resetDesktopComputer = () => runtimeAction('resetComputer');
+
+export function desktopRemoteAccessAvailable() {
+  const platform = clientPlatform();
+  return (
+    platform.kind === 'desktop-local' &&
+    typeof platform.runtime.getRemoteAccess === 'function' &&
+    typeof platform.runtime.saveRemoteAccess === 'function'
+  );
+}
+
+export function getDesktopRemoteAccess() {
+  const action = localRuntime().getRemoteAccess;
+  if (!action)
+    return Promise.reject(new Error('Update Nod to configure remote phone access from here.'));
+  return action();
+}
+
+export function saveDesktopRemoteAccess(input: { url: string; port: number } | null) {
+  const action = localRuntime().saveRemoteAccess;
+  if (!action)
+    return Promise.reject(new Error('Update Nod to configure remote phone access from here.'));
+  return action(input);
+}
 
 export function desktopFilesAvailable() {
   return (

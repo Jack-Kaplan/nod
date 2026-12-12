@@ -32,11 +32,34 @@ export function serverNetwork(environment: Record<string, string | undefined>) {
     );
   if (!desktop && (!local.has(host) || !local.has(url.hostname)) && !authToken)
     throw new Error('Set NOD_AUTH_TOKEN before making Nod available beyond localhost.');
+  let desktopRemoteOrigin: string | undefined;
+  if (desktop && environment.NOD_DESKTOP_REMOTE_ORIGIN) {
+    const remoteAddress = environment.NOD_DESKTOP_REMOTE_ORIGIN;
+    let remoteUrl: URL;
+    try {
+      remoteUrl = new URL(remoteAddress);
+    } catch {
+      throw new Error('NOD_DESKTOP_REMOTE_ORIGIN must be an HTTPS origin beyond localhost.');
+    }
+    const remoteWithDefaultPort = `${remoteUrl.protocol}//${remoteUrl.hostname}:443`;
+    const remoteSpellings = [remoteUrl.origin, remoteWithDefaultPort].flatMap((origin) => [
+      origin,
+      `${origin}/`,
+    ]);
+    if (
+      remoteUrl.protocol !== 'https:' ||
+      local.has(remoteUrl.hostname) ||
+      !remoteSpellings.includes(remoteAddress)
+    )
+      throw new Error('NOD_DESKTOP_REMOTE_ORIGIN must be an HTTPS origin beyond localhost.');
+    desktopRemoteOrigin = remoteUrl.origin;
+  }
   return {
     port,
     host,
     publicOrigin: url.origin,
     authToken,
     accessOrigin: environment.NOD_PUBLIC_URL !== undefined ? url.origin : undefined,
+    desktopRemoteOrigin,
   };
 }

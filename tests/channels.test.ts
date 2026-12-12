@@ -6468,5 +6468,47 @@ test(
       [device.id],
     );
     assert.equal(afterGone.rowCount, 0);
+
+    const desktopWithoutRemote = createWebPushService({
+      pool,
+      ownerId,
+      publicOrigin: 'http://127.0.0.1:4310',
+      desktopMode: true,
+      keyStore,
+      sender,
+      presence,
+      redactText: createTextRedactor([secretToken]),
+      now: () => now,
+    });
+    assert.equal((await desktopWithoutRemote.config(device.id)).supported, false);
+
+    const desktopWithRemote = createWebPushService({
+      pool,
+      ownerId,
+      publicOrigin: 'http://127.0.0.1:4310',
+      remoteOrigin: 'https://mac.tailnet.ts.net:4310',
+      desktopMode: true,
+      keyStore,
+      sender,
+      presence,
+      redactText: createTextRedactor([secretToken]),
+      now: () => now,
+    });
+    assert.equal((await desktopWithRemote.config(device.id)).supported, true);
+    nextResult = { ok: true, status: 201, gone: false };
+    await desktopWithRemote.saveSubscription(device.id, {
+      endpoint: 'https://web.push.apple.com/synthetic-desktop-endpoint',
+      keys: { p256dh, auth },
+      showPreview: true,
+    });
+    await desktopWithRemote.notifyAssistantMessage({
+      ownerId,
+      threadId,
+      messageId: randomUUID(),
+      botId: null,
+      text: 'Desktop remote push message.',
+    });
+    assert.equal(sent.length, 6);
+    assert.equal(sent[5].subject, 'https://mac.tailnet.ts.net:4310');
   },
 );

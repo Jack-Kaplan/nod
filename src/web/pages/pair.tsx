@@ -60,7 +60,13 @@ function redeemQrToken(qrToken: string) {
   return pending;
 }
 
-export function Pair({ onPaired }: { onPaired(): Promise<boolean> }) {
+export function Pair({
+  onPaired,
+  pairingOnly = false,
+}: {
+  onPaired(): Promise<boolean>;
+  pairingOnly?: boolean;
+}) {
   const [qrToken] = useState(() => takeQrToken());
   const [status, setStatus] = useState<'pairing' | 'manual'>(qrToken ? 'pairing' : 'manual');
   const [error, setError] = useState('');
@@ -90,5 +96,12 @@ export function Pair({ onPaired }: { onPaired(): Promise<boolean> }) {
     );
   }
 
-  return <ServerAccess initialMode="code" initialError={error} onConnected={onPaired} />;
+  return (
+    <ServerAccess
+      initialMode="code"
+      pairingOnly={pairingOnly}
+      initialError={error}
+      onConnected={onPaired}
+    />
+  );
 }

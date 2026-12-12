@@ -1,14 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import type { DeviceListResponse, PairingCodeResponse } from '../../shared/devices';
 import { api, errorMessage } from '../lib/api';
 import { formatDateTime } from '../lib/date-format';
-import { desktopSettingsAvailable } from '../lib/desktop';
+import {
+  clientPlatform,
+  desktopRemoteAccessAvailable,
+  getDesktopRemoteAccess,
+  saveDesktopRemoteAccess,
+  type DesktopRemoteAccess,
+} from '../lib/desktop';
 import { unsubscribePushManager } from '../lib/pwa';
 import { sessionStore } from '../lib/session';
 import { usePageData } from '../hooks/use-page-data';
 import { Check, Copy, QrCode, Smartphone, Trash2 } from './icons';
-import { Button, Notice } from './ui';
+import { Button, Field, Input, Notice } from './ui';
 
 function formatCountdown(ms: number) {
   const seconds = Math.max(0, Math.ceil(ms / 1000));
@@ -18,18 +24,183 @@ function formatCountdown(ms: number) {
 }
 
 export function DeviceSettings() {
-  if (desktopSettingsAvailable())
+  const platform = clientPlatform();
+  if (platform.kind === 'desktop-local') {
+    if (desktopRemoteAccessAvailable()) return <DesktopDeviceSettings />;
     return (
       <section className="account-region">
         <p className="field-hint">
-          Pair phones and browsers when you self-host Nod over the network.
+          Pair phones and browsers when remote access is enabled in the desktop app or on a
+          self-hosted server.
         </p>
       </section>
     );
-  return <RemoteDeviceSettings />;
+  }
+  return <RemoteDeviceSettings allowBrowserSignOut={platform.kind === 'browser'} />;
 }
 
-function RemoteDeviceSettings() {
+function DesktopDeviceSettings() {
+  const [status, setStatus] = useState<DesktopRemoteAccess | null>(null);
+  const [url, setUrl] = useState('');
+  const [portText, setPortText] = useState('4310');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    void getDesktopRemoteAccess()
+      .then((value) => {
+        if (!active) return;
+        setStatus(value);
+        setUrl(value.url);
+        setPortText(String(value.port));
+        setError('');
+      })
+      .catch((cause) => {
+        if (!active) return;
+        setError(errorMessage(cause));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const parsedPort = /^\d+$/.test(portText.trim()) ? Number(portText.trim()) : NaN;
+  const examplePort =
+    Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535
+      ? parsedPort
+      : (status?.port ?? 4310);
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    const trimmedUrl = url.trim();
+    if (!trimmedUrl) {
+      setError('Enter the HTTPS address your phone will open.');
+      return;
+    }
+    if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
+      setError('Choose a local port between 1024 and 65535.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      const result = await saveDesktopRemoteAccess({ url: trimmedUrl, port: parsedPort });
+      if (!result.restarted) {
+        setStatus(result);
+        setUrl(result.url);
+        setPortText(String(result.port));
+      }
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function turnOff() {
+    if (saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await saveDesktopRemoteAccess(null);
+      if (!result.restarted) {
+        setStatus(result);
+        setUrl(result.url);
+        setPortText(String(result.port));
+      }
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <>
+      <section className="account-region" aria-label="Remote phone access">
+        <div className="account-preference-row">
+          <span className="device-remote-title">
+            <Smartphone size={16} aria-hidden="true" />
+            Remote phone access
+            {status?.active && <span className="device-badge">Active</span>}
+          </span>
+        </div>
+        <p className="field-hint">
+          Let your phone open this desktop Nod over a private HTTPS tunnel such as Tailscale Serve
+          and receive push notifications. Nod keeps listening only on{' '}
+          <code>127.0.0.1:{examplePort}</code>, and remote connections require one-time device
+          pairing.
+        </p>
+        {loading ? (
+          <p className="field-hint">Loading remote access settings…</p>
+        ) : (
+          <form className="device-remote-form" onSubmit={(event) => void save(event)}>
+            <div className="device-remote-fields">
+              <Field
+                label="HTTPS address"
+                hint={`Point your tunnel at http://127.0.0.1:${examplePort} (for example: tailscale serve --https=${examplePort} http://127.0.0.1:${examplePort}).`}
+              >
+                <Input
+                  type="url"
+                  name="remoteAccessUrl"
+                  placeholder={`https://mac.tailnet.ts.net:${examplePort}`}
+                  value={url}
+                  onChange={(event) => setUrl(event.target.value)}
+                  disabled={saving}
+                  required
+                />
+              </Field>
+              <Field label="Local port" hint="Fixed loopback port on 127.0.0.1.">
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  className="device-remote-port"
+                  name="remoteAccessPort"
+                  value={portText}
+                  onChange={(event) => setPortText(event.target.value)}
+                  disabled={saving}
+                  required
+                />
+              </Field>
+            </div>
+            {status?.error && <Notice>{status.error}</Notice>}
+            {error && <Notice onDismiss={() => setError('')}>{error}</Notice>}
+            <div className="account-settings-actions">
+              <Button type="submit" size="sm" disabled={saving || !url.trim()}>
+                {saving
+                  ? 'Restarting…'
+                  : status?.configured
+                    ? 'Save and restart'
+                    : 'Enable and restart'}
+              </Button>
+              {status?.configured && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={saving}
+                  onClick={() => void turnOff()}
+                >
+                  Turn off and restart
+                </Button>
+              )}
+            </div>
+          </form>
+        )}
+      </section>
+      {status?.active && <RemoteDeviceSettings allowBrowserSignOut={false} />}
+    </>
+  );
+}
+
+function RemoteDeviceSettings({ allowBrowserSignOut = true }: { allowBrowserSignOut?: boolean }) {
   const { data, error: loadError, refresh } = usePageData<DeviceListResponse>('/api/devices');
   const [pairing, setPairing] = useState<PairingCodeResponse | null>(null);
   const [remainingMs, setRemainingMs] = useState(0);
@@ -238,7 +409,7 @@ function RemoteDeviceSettings() {
             })}
           </ul>
         )}
-        {data && !data.currentDeviceId && (
+        {allowBrowserSignOut && data && !data.currentDeviceId && !data.desktopRemote && (
           <div className="account-settings-actions">
             <Button
               variant="outline"
@@ -251,7 +422,9 @@ function RemoteDeviceSettings() {
           </div>
         )}
         <p className="field-hint">
-          Rotating NOD_AUTH_TOKEN on the server revokes all paired devices immediately.
+          {data?.desktopRemote
+            ? 'Revoking a device signs it out immediately. Turning off remote access stops remote connections after Nod restarts.'
+            : 'Rotating NOD_AUTH_TOKEN on the server revokes all paired devices immediately.'}
         </p>
       </section>
     </>

@@ -531,6 +531,9 @@
   .account-quiet-times[data-cycle='h12'] {
     grid-template-columns: minmax(0, 176px);
   }
+  .device-remote-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .device-pairing-card {
     justify-content: center;
     padding: 14px;
@@ -870,6 +873,25 @@
 .local-files-keep-out {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.device-remote-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.device-remote-form {
+  display: grid;
+  gap: 14px;
+  margin-top: 14px;
+}
+.device-remote-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 140px;
+  gap: 12px;
+  align-items: start;
+}
+.device-remote-port {
+  font-family: var(--font-mono);
 }
 .device-pairing-card {
   display: flex;
