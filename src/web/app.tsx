@@ -166,9 +166,8 @@ function Workspace({
   settings: ReactNode;
   onReturnToMemory?(): void;
 }) {
-  const { state, streams, error, connected, refresh, resetConversation } = useAppState(
-    session.user!.id,
-  );
+  const { state, streams, error, connected, refresh, resetConversation, persistBotStreams } =
+    useAppState(session.user!.id);
   const unread = useChatUnread(session.user!.id, state);
   useBrowserNotifications(session.user!.id, state);
   useSleepNotice(Boolean(state?.sleepNotice));
@@ -502,6 +501,9 @@ function Workspace({
                     ownerId={ownerId}
                     state={state}
                     streams={streams}
+                    onMessagesLoaded={(messages, settledTurnIds) =>
+                      persistBotStreams(openBot.id, messages, settledTurnIds)
+                    }
                     connected={connected}
                     refresh={refresh}
                     visible
