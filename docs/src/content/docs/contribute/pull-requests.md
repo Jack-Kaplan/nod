@@ -71,12 +71,12 @@ Merged changes reach desktop users in the next desktop release. A maintainer run
 
 [Dependabot](https://github.com/n8n-io/nod/blob/main/.github/dependabot.yml) checks for updates every Monday at 06:00 Europe/Lisbon. It covers npm packages in the app, the desktop app and the docs site, GitHub Actions, Dockerfiles and Compose images.
 
-| Rule       | What it does                                                                                                                                                                 |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cooldown   | A version update waits until the release is at least three days old. Security updates don't wait.                                                                            |
-| Grouping   | Related npm packages update together, such as Pi, Tiptap, the chat SDK, React and Tailwind. Patch and minor updates to one Docker image share a pull request across folders. |
-| Limits     | Up to 10 open version-update pull requests per ecosystem. Security updates have a separate limit set by GitHub.                                                              |
-| Auto-merge | Verified patch and minor updates merge on their own once required checks pass. Every dependency in a group must qualify.                                                     |
+| Rule       | What it does                                                                                                                                                               |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cooldown   | A version update waits until the release is at least three days old. Security updates don't wait.                                                                          |
+| Grouping   | Related npm packages update together, such as Pi, Tiptap, the chat SDK, Vue and Tailwind. Patch and minor updates to one Docker image share a pull request across folders. |
+| Limits     | Up to 10 open version-update pull requests per ecosystem. Security updates have a separate limit set by GitHub.                                                            |
+| Auto-merge | Verified patch and minor updates merge on their own once required checks pass. Every dependency in a group must qualify.                                                   |
 
 ```mermaid
 flowchart TD

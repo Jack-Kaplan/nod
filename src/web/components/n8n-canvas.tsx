@@ -1,15 +1,7 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-} from 'react';
+import { commonText } from '../strings/common';
+import { presentationText } from '../strings/presentation';
+import { setter, onMount, onChanges, defineView } from '../lib/view';
+import { computed, shallowRef, useId, type VNodeChild } from 'vue';
 import {
   Bot,
   Brain,
@@ -33,12 +25,11 @@ import {
   Wrench,
   X,
   type IconComponent,
-} from './icons';
+} from '../design/icons';
 import { formatNumber } from '../lib/date-format';
 import { safeMessageLink } from '../lib/message-links';
 import { CodeView } from './attachment-code';
-import { Button } from './ui';
-
+import { Button } from '../design/ui';
 type Category = 'trigger' | 'ai' | 'flow' | 'code' | 'http' | 'other';
 type WorkflowNode = {
   name: string;
@@ -49,7 +40,13 @@ type WorkflowNode = {
   disabled: boolean;
   notes?: string;
 };
-type Connection = { from: string; output: number; to: string; input: number; type: string };
+type Connection = {
+  from: string;
+  output: number;
+  to: string;
+  input: number;
+  type: string;
+};
 type Workflow = {
   name: string;
   nodes: WorkflowNode[];
@@ -69,8 +66,11 @@ type Box = WorkflowNode & {
   slots: string[];
   labels: string[] | null;
 };
-type View = { x: number; y: number; k: number };
-
+type View = {
+  x: number;
+  y: number;
+  k: number;
+};
 const stickyType = 'n8n-nodes-base.stickyNote';
 const flowNodes = new Set(['if', 'switch', 'merge', 'filter', 'splitInBatches']);
 const outputLabels: Record<string, string[]> = {
@@ -104,21 +104,25 @@ const families: Array<[RegExp, IconComponent]> = [
   [/^tool/, Wrench],
 ];
 const readable = 0.75;
-
 const record = (value: unknown) =>
   value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
 const size = (value: unknown, fallback: number) =>
   typeof value === 'number' && value > 0 ? value : fallback;
-const range = (count: number) => Array.from({ length: count }, (_, index) => index);
+const range = (count: number) =>
+  Array.from(
+    {
+      length: count,
+    },
+    (_, index) => index,
+  );
 const clip = (value: string, length: number) =>
   value.length > length ? `${value.slice(0, Math.max(1, length - 1))}…` : value;
 const segment = (type: string) => type.slice(type.lastIndexOf('.') + 1);
 const port = (box: Box, index: number, count: number) =>
   box.y + (box.h * (index + 1)) / (count + 1);
 const slotX = (box: Box, index: number) => box.x + (box.w * (index + 1)) / (box.slots.length + 1);
-
 function parseWorkflow(text: string): Workflow | null {
   let root: Record<string, unknown> | null;
   try {
@@ -168,7 +172,15 @@ function parseWorkflow(text: string): Workflow | null {
                 (input as number) >= 0 &&
                 (input as number) < 64 &&
                 output < 64
-                ? [{ from, output, to: target.node, input: input as number, type }]
+                ? [
+                    {
+                      from,
+                      output,
+                      to: target.node,
+                      input: input as number,
+                      type,
+                    },
+                  ]
                 : [];
             }),
           ),
@@ -178,13 +190,15 @@ function parseWorkflow(text: string): Workflow | null {
   const url = [root?.url, workflow.url].find((value) => typeof value === 'string');
   const link = typeof url === 'string' ? safeMessageLink(url, window.location.origin) : null;
   return {
-    name: typeof workflow.name === 'string' && workflow.name.trim() ? workflow.name : 'Workflow',
+    name:
+      typeof workflow.name === 'string' && workflow.name.trim()
+        ? workflow.name
+        : presentationText.workflow,
     nodes,
     connections,
     url: link?.kind === 'external' ? link.href : null,
   };
 }
-
 function category(type: string): Category {
   const name = segment(type);
   if (/Trigger$/.test(name) || name === 'webhook') return 'trigger';
@@ -194,7 +208,6 @@ function category(type: string): Category {
   if (/^http/i.test(name)) return 'http';
   return 'other';
 }
-
 function icon(type: string) {
   if (!/^(?:n8n-nodes-base|@n8n\/n8n-nodes-langchain)\./.test(type)) return undefined;
   const name = segment(type);
@@ -205,7 +218,6 @@ function icon(type: string) {
     families.find(([pattern]) => pattern.test(name))?.[1]
   );
 }
-
 function initials(type: string) {
   const words =
     segment(type)
@@ -221,12 +233,10 @@ function initials(type: string) {
       .toUpperCase() || '?'
   );
 }
-
 function slotLabel(type: string) {
   const word = /([A-Z]?[a-z]+)$/.exec(type)?.[1] ?? type;
   return word.charAt(0).toUpperCase() + word.slice(1);
 }
-
 function wrap(text: string, length: number) {
   const lines = [''];
   for (const word of text.split(/\s+/).filter(Boolean)) {
@@ -236,7 +246,6 @@ function wrap(text: string, length: number) {
   }
   return [lines[0], lines.slice(1).join(' ')].filter(Boolean).map((line) => clip(line, length));
 }
-
 function stickyText(value: unknown) {
   return (
     String(value ?? '')
@@ -250,7 +259,6 @@ function stickyText(value: unknown) {
       .find(Boolean) ?? ''
   );
 }
-
 function layout({ nodes, connections }: Workflow): Box[] {
   const positions = new Map(nodes.map((node) => [node.name, node.position[0]]));
   return nodes.map((node) => {
@@ -305,7 +313,6 @@ function layout({ nodes, connections }: Workflow): Box[] {
     };
   });
 }
-
 function shape(box: Box, grow: number) {
   const right = (box.sub ? box.w / 2 : 8) + grow;
   const left = box.category === 'trigger' && !box.sub ? 36 + grow : right;
@@ -315,11 +322,9 @@ function shape(box: Box, grow: number) {
   const h = box.h + grow * 2;
   return `M${x + left},${y}H${x + w - right}A${right},${right} 0 0 1 ${x + w},${y + right}V${y + h - right}A${right},${right} 0 0 1 ${x + w - right},${y + h}H${x + left}A${left},${left} 0 0 1 ${x},${y + h - left}V${y + left}A${left},${left} 0 0 1 ${x + left},${y}Z`;
 }
-
 function diamond(x: number, y: number) {
   return `M${x},${y - 6}L${x + 6},${y}L${x},${y + 6}L${x - 6},${y}Z`;
 }
-
 function edgePath(connection: Connection, boxes: Map<string, Box>) {
   const from = boxes.get(connection.from)!;
   const to = boxes.get(connection.to)!;
@@ -341,454 +346,523 @@ function edgePath(connection: Connection, boxes: Map<string, Box>) {
   const bottom = Math.max(from.y + from.h, to.y + to.h) + 60;
   return `M${sx},${sy}C${sx + 60},${sy} ${sx + 60},${bottom} ${sx},${bottom}L${tx},${bottom}C${tx - 60},${bottom} ${tx - 60},${ty} ${tx},${ty}`;
 }
+const Canvas = defineView(function Canvas(props: { workflow: Workflow }) {
+  const id = computed(() => `n8n-${useId().replace(/[^\w-]/g, '')}`);
+  const frame = shallowRef<HTMLDivElement | null>(null);
+  const svg = shallowRef<SVGSVGElement | null>(null);
+  const fitted = shallowRef<'start' | 'whole' | null>('start');
+  const moved = shallowRef(false);
+  const pointers = shallowRef(
+    new Map<
+      number,
+      {
+        x: number;
+        y: number;
+      }
+    >(),
+  );
+  const area = shallowRef({
+    width: 0,
+    height: 0,
+  });
+  const setArea = setter(area);
+  const view = shallowRef<View | null>(null);
+  const setView = setter(view);
+  const selected = shallowRef<number | null>(null);
 
-function Canvas({ workflow }: { workflow: Workflow }) {
-  const id = `n8n-${useId().replace(/[^\w-]/g, '')}`;
-  const frame = useRef<HTMLDivElement>(null);
-  const svg = useRef<SVGSVGElement>(null);
-  const fitted = useRef<'start' | 'whole' | null>('start');
-  const moved = useRef(false);
-  const pointers = useRef(new Map<number, { x: number; y: number }>());
-  const [area, setArea] = useState({ width: 0, height: 0 });
-  const [view, setView] = useState<View | null>(null);
-  const [selected, setSelected] = useState<number | null>(null);
-  const boxes = useMemo(() => layout(workflow), [workflow]);
-  const named = useMemo(() => new Map(boxes.map((box) => [box.name, box])), [boxes]);
-  const bounds = useMemo(() => {
-    const xs = boxes.flatMap((box) => {
+  const boxes = computed(() => layout(props.workflow));
+  const named = computed(() => new Map(boxes.value.map((box) => [box.name, box])));
+  const bounds = computed(() => {
+    const xs = boxes.value.flatMap((box) => {
       const margin = box.sticky ? 0 : 40;
       return [box.x - margin, box.x + box.w + margin];
     });
-    const ys = boxes.flatMap((box) => [box.y, box.y + box.h + (box.sticky ? 0 : 56)]);
+    const ys = boxes.value.flatMap((box) => [box.y, box.y + box.h + (box.sticky ? 0 : 56)]);
     const x = Math.min(...xs);
     const y = Math.min(...ys);
-    return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
-  }, [boxes]);
-  const start = useMemo(() => {
-    const nodes = boxes.filter((box) => !box.sticky && !box.sub);
+    return {
+      x,
+      y,
+      width: Math.max(...xs) - x,
+      height: Math.max(...ys) - y,
+    };
+  });
+  const start = computed(() => {
+    const nodes = boxes.value.filter((box) => !box.sticky && !box.sub);
     const triggers = nodes.filter((box) => box.category === 'trigger');
-    return (triggers.length ? triggers : nodes.length ? nodes : boxes).reduce((left, box) =>
+    return (triggers.length ? triggers : nodes.length ? nodes : boxes.value).reduce((left, box) =>
       box.x < left.x ? box : left,
     );
-  }, [boxes]);
-  const fit = useCallback(
-    (whole = false) => {
-      if (!area.width || !area.height) return;
-      fitted.current = whole ? 'whole' : 'start';
-      const k = Math.min(
-        1,
-        Math.max(
-          whole ? 0.1 : readable,
-          Math.min((area.width - 96) / bounds.width, (area.height - 96) / bounds.height),
+  });
+  const fit = (whole = false) => {
+    if (!area.value.width || !area.value.height) return;
+    fitted.value = whole ? 'whole' : 'start';
+    const k = Math.min(
+      1,
+      Math.max(
+        whole ? 0.1 : readable,
+        Math.min(
+          (area.value.width - 96) / bounds.value.width,
+          (area.value.height - 96) / bounds.value.height,
         ),
-      );
-      const place = (size: number, from: number, length: number, wanted: number) =>
-        length * k <= size - 96
-          ? (size - length * k) / 2 - from * k
-          : Math.min(48 - from * k, Math.max(size - 48 - (from + length) * k, wanted));
-      setView({
-        k,
-        x: place(area.width, bounds.x, bounds.width, 48 - Math.max(bounds.x, start.x - 120) * k),
-        y: place(
-          area.height,
-          bounds.y,
-          bounds.height,
-          area.height / 2 - (start.y + start.h / 2) * k,
-        ),
-      });
-    },
-    [area, bounds, start],
-  );
-  const zoom = useCallback((factor: number, x: number, y: number) => {
-    fitted.current = null;
+      ),
+    );
+    const place = (size: number, from: number, length: number, wanted: number) =>
+      length * k <= size - 96
+        ? (size - length * k) / 2 - from * k
+        : Math.min(48 - from * k, Math.max(size - 48 - (from + length) * k, wanted));
+    setView({
+      k,
+      x: place(
+        area.value.width,
+        bounds.value.x,
+        bounds.value.width,
+        48 - Math.max(bounds.value.x, start.value.x - 120) * k,
+      ),
+      y: place(
+        area.value.height,
+        bounds.value.y,
+        bounds.value.height,
+        area.value.height / 2 - (start.value.y + start.value.h / 2) * k,
+      ),
+    });
+  };
+  const zoom = (factor: number, x: number, y: number) => {
+    fitted.value = null;
     setView((value) => {
       if (!value) return value;
       const k = Math.min(2, Math.max(0.1, value.k * factor));
-      return { k, x: x - ((x - value.x) * k) / value.k, y: y - ((y - value.y) * k) / value.k };
+      return {
+        k,
+        x: x - ((x - value.x) * k) / value.k,
+        y: y - ((y - value.y) * k) / value.k,
+      };
     });
-  }, []);
-  useLayoutEffect(() => {
-    const element = frame.current;
+  };
+  onMount(() => {
+    const element = frame.value;
     if (!element) return;
     const measure = () =>
       setArea((value) =>
         value.width === element.clientWidth && value.height === element.clientHeight
           ? value
-          : { width: element.clientWidth, height: element.clientHeight },
+          : {
+              width: element.clientWidth,
+              height: element.clientHeight,
+            },
       );
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
-  useLayoutEffect(() => {
-    if (fitted.current) fit(fitted.current === 'whole');
-  }, [fit]);
-  useEffect(() => {
-    const element = svg.current;
-    if (!element) return;
-    const wheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const box = element.getBoundingClientRect();
-      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1);
-      zoom(
-        Math.exp(-delta * (event.ctrlKey ? 0.01 : 0.002)),
-        event.clientX - box.left,
-        event.clientY - box.top,
-      );
-    };
-    element.addEventListener('wheel', wheel, { passive: false });
-    return () => element.removeEventListener('wheel', wheel);
-  }, [zoom]);
-  const close = () => {
-    const index = selected;
-    setSelected(null);
-    svg.current?.querySelector<SVGGElement>(`[data-node="${index}"]`)?.focus();
-  };
-  function pointerDown(event: ReactPointerEvent<SVGSVGElement>) {
-    if (event.pointerType === 'mouse' && event.button !== 0) return;
-    if (!pointers.current.size) moved.current = false;
-    pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
-  }
-  function pointerMove(event: ReactPointerEvent<SVGSVGElement>) {
-    const last = pointers.current.get(event.pointerId);
-    if (!last) return;
-    const next = { x: event.clientX, y: event.clientY };
-    const other = [...pointers.current].find(([key]) => key !== event.pointerId)?.[1];
-    if (!moved.current && !other && Math.hypot(next.x - last.x, next.y - last.y) < 4) return;
-    if (!moved.current) event.currentTarget.setPointerCapture(event.pointerId);
-    moved.current = true;
-    fitted.current = null;
-    pointers.current.set(event.pointerId, next);
-    if (!other) {
-      setView(
-        (value) =>
-          value && { ...value, x: value.x + next.x - last.x, y: value.y + next.y - last.y },
-      );
-      return;
-    }
-    const before = Math.hypot(last.x - other.x, last.y - other.y);
-    const box = event.currentTarget.getBoundingClientRect();
-    if (before > 0)
-      zoom(
-        Math.hypot(next.x - other.x, next.y - other.y) / before,
-        (next.x + other.x) / 2 - box.left,
-        (next.y + other.y) / 2 - box.top,
-      );
-  }
-  function pointerUp(event: ReactPointerEvent<SVGSVGElement>) {
-    pointers.current.delete(event.pointerId);
-  }
-  function keyDown(event: ReactKeyboardEvent<SVGSVGElement>) {
-    if (
-      event.defaultPrevented ||
-      event.nativeEvent.isComposing ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      (event.shiftKey && event.key !== '+')
-    )
-      return;
-    const pan = (
-      {
-        ArrowLeft: [48, 0],
-        ArrowRight: [-48, 0],
-        ArrowUp: [0, 48],
-        ArrowDown: [0, -48],
-      } as Record<string, [number, number] | undefined>
-    )[event.key];
-    if (pan) {
-      fitted.current = null;
-      setView((value) => value && { ...value, x: value.x + pan[0], y: value.y + pan[1] });
-    } else if (event.key === '+' || event.key === '=') zoom(1.25, area.width / 2, area.height / 2);
-    else if (event.key === '-') zoom(0.8, area.width / 2, area.height / 2);
-    else if (event.key === '0') fit(true);
-    else return;
-    event.preventDefault();
-  }
-  const active = selected === null ? null : boxes[selected];
-  return (
-    <div
-      ref={frame}
-      className="n8n-canvas"
-      data-artifact-scroll=""
-      onKeyDown={(event) => {
-        if (
-          event.key !== 'Escape' ||
-          selected === null ||
-          event.defaultPrevented ||
-          event.nativeEvent.isComposing ||
-          event.altKey ||
-          event.ctrlKey ||
-          event.metaKey ||
-          event.shiftKey
-        )
-          return;
+  });
+  onChanges(
+    () => [fit],
+    () => {
+      if (fitted.value) fit(fitted.value === 'whole');
+    },
+  );
+  onChanges(
+    () => [zoom],
+    () => {
+      const element = svg.value;
+      if (!element) return;
+      const wheel = (event: WheelEvent) => {
         event.preventDefault();
-        close();
-      }}
-    >
-      <svg
-        ref={svg}
-        role="group"
-        aria-label={workflow.name}
-        tabIndex={0}
-        onPointerDown={pointerDown}
-        onPointerMove={pointerMove}
-        onPointerUp={pointerUp}
-        onPointerCancel={pointerUp}
-        onKeyDown={keyDown}
-        onClick={(event) => {
-          if (!moved.current && !(event.target as Element).closest('.n8n-node')) setSelected(null);
+        const box = element.getBoundingClientRect();
+        const delta = event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+        zoom(
+          Math.exp(-delta * (event.ctrlKey ? 0.01 : 0.002)),
+          event.clientX - box.left,
+          event.clientY - box.top,
+        );
+      };
+      element.addEventListener('wheel', wheel, {
+        passive: false,
+      });
+      return () => element.removeEventListener('wheel', wheel);
+    },
+  );
+  return () => {
+    const close = () => {
+      const index = selected.value;
+      selected.value = null;
+      svg.value?.querySelector<SVGGElement>(`[data-node="${index}"]`)?.focus();
+    };
+    function pointerDown(event: PointerEvent) {
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (!pointers.value.size) moved.value = false;
+      pointers.value.set(event.pointerId, {
+        x: event.clientX,
+        y: event.clientY,
+      });
+    }
+    function pointerMove(event: PointerEvent) {
+      const last = pointers.value.get(event.pointerId);
+      if (!last) return;
+      const next = {
+        x: event.clientX,
+        y: event.clientY,
+      };
+      const other = [...pointers.value].find(([key]) => key !== event.pointerId)?.[1];
+      if (!moved.value && !other && Math.hypot(next.x - last.x, next.y - last.y) < 4) return;
+      if (!moved.value) (event.currentTarget as SVGSVGElement).setPointerCapture(event.pointerId);
+      moved.value = true;
+      fitted.value = null;
+      pointers.value.set(event.pointerId, next);
+      if (!other) {
+        setView(
+          (value) =>
+            value && {
+              ...value,
+              x: value.x + next.x - last.x,
+              y: value.y + next.y - last.y,
+            },
+        );
+        return;
+      }
+      const before = Math.hypot(last.x - other.x, last.y - other.y);
+      const box = (event.currentTarget as SVGSVGElement).getBoundingClientRect();
+      if (before > 0)
+        zoom(
+          Math.hypot(next.x - other.x, next.y - other.y) / before,
+          (next.x + other.x) / 2 - box.left,
+          (next.y + other.y) / 2 - box.top,
+        );
+    }
+    function pointerUp(event: PointerEvent) {
+      pointers.value.delete(event.pointerId);
+    }
+    function keyDown(event: KeyboardEvent) {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        (event.shiftKey && event.key !== '+')
+      )
+        return;
+      const pan = (
+        {
+          ArrowLeft: [48, 0],
+          ArrowRight: [-48, 0],
+          ArrowUp: [0, 48],
+          ArrowDown: [0, -48],
+        } as Record<string, [number, number] | undefined>
+      )[event.key];
+      if (pan) {
+        fitted.value = null;
+        setView(
+          (value) =>
+            value && {
+              ...value,
+              x: value.x + pan[0],
+              y: value.y + pan[1],
+            },
+        );
+      } else if (event.key === '+' || event.key === '=')
+        zoom(1.25, area.value.width / 2, area.value.height / 2);
+      else if (event.key === '-') zoom(0.8, area.value.width / 2, area.value.height / 2);
+      else if (event.key === '0') fit(true);
+      else return;
+      event.preventDefault();
+    }
+    const active = selected.value === null ? null : boxes.value[selected.value];
+    return (
+      <div
+        ref={frame}
+        class="n8n-canvas"
+        data-artifact-scroll=""
+        onKeydown={(event) => {
+          if (
+            event.key !== 'Escape' ||
+            selected.value === null ||
+            event.defaultPrevented ||
+            event.isComposing ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey
+          )
+            return;
+          event.preventDefault();
+          close();
         }}
       >
-        <defs>
-          <pattern
-            id={`${id}-dots`}
-            width={20}
-            height={20}
-            patternUnits="userSpaceOnUse"
-            patternTransform={view ? `translate(${view.x} ${view.y}) scale(${view.k})` : undefined}
-          >
-            <circle className="n8n-canvas-dot" cx={1} cy={1} r={1} />
-          </pattern>
-          <marker
-            id={`${id}-arrow`}
-            viewBox="0 0 10 10"
-            refX={10}
-            refY={5}
-            markerWidth={10}
-            markerHeight={10}
-            markerUnits="userSpaceOnUse"
-            orient="auto"
-          >
-            <path className="n8n-canvas-arrow" d="M0,0L10,5L0,10Z" />
-          </marker>
-        </defs>
-        <rect width="100%" height="100%" fill={`url(#${id}-dots)`} />
-        {view && (
-          <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-            {boxes.map(
-              (box, index) =>
-                box.sticky && (
-                  <g key={index} className="n8n-sticky">
-                    <rect x={box.x} y={box.y} width={box.w} height={box.h} rx={8} />
-                    <text x={box.x + 16} y={box.y + 30}>
-                      {clip(stickyText(box.parameters.content), Math.floor((box.w - 32) / 9))}
-                    </text>
-                  </g>
-                ),
-            )}
-            {workflow.connections.map((connection, index) => (
-              <path
-                key={index}
-                className={`n8n-edge${connection.type === 'main' ? '' : ' is-ai'}`}
-                d={edgePath(connection, named)}
-                markerEnd={connection.type === 'main' ? `url(#${id}-arrow)` : undefined}
-              />
-            ))}
-            {boxes.map((box, index) => {
-              if (box.sticky) return null;
-              const wide = box.w > 100 && !box.sub;
-              const middle = box.y + box.h / 2;
-              const center = wide ? box.x + 50 : box.x + box.w / 2;
-              const Icon = icon(box.type);
-              const glyph = box.sub ? 32 : 40;
-              return (
-                <g
-                  key={index}
-                  data-node={index}
-                  className={`n8n-node is-${box.category}${box.sub ? ' is-sub' : ''}${box.disabled ? ' is-disabled' : ''}`}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={box.name}
-                  aria-pressed={selected === index}
-                  onClick={() => {
-                    if (!moved.current) setSelected(index);
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      (event.key !== 'Enter' && event.key !== ' ') ||
-                      event.defaultPrevented ||
-                      event.nativeEvent.isComposing ||
-                      event.altKey ||
-                      event.ctrlKey ||
-                      event.metaKey ||
-                      event.shiftKey
-                    )
-                      return;
-                    event.preventDefault();
-                    setSelected(index);
-                  }}
-                >
-                  <title>{box.name}</title>
-                  <path className="n8n-node-ring" d={shape(box, 5)} />
-                  <path className="n8n-node-box" d={shape(box, 0)} />
-                  {!box.sub &&
-                    box.category !== 'trigger' &&
-                    range(box.inputs).map((input) => (
-                      <rect
-                        key={`in${input}`}
-                        className="n8n-port"
-                        x={box.x - 5}
-                        y={port(box, input, box.inputs) - 8}
-                        width={5}
-                        height={16}
-                        rx={1.5}
-                      />
-                    ))}
-                  {!box.sub &&
-                    range(box.outputs).map((output) => (
-                      <circle
-                        key={`out${output}`}
-                        className="n8n-port"
-                        cx={box.x + box.w}
-                        cy={port(box, output, box.outputs)}
-                        r={6}
-                      />
-                    ))}
-                  {box.labels?.map((label, output) => (
-                    <text
-                      key={`label${output}`}
-                      className="n8n-port-label"
-                      x={box.x + box.w + 12}
-                      y={port(box, output, box.outputs) - 10}
-                    >
-                      {label}
-                    </text>
-                  ))}
-                  {box.sub && <path className="n8n-port" d={diamond(box.x + box.w / 2, box.y)} />}
-                  {box.slots.map((type, slot) => (
-                    <g key={type}>
-                      <path className="n8n-port" d={diamond(slotX(box, slot), box.y + box.h)} />
-                      <text
-                        className="n8n-port-label"
-                        x={slotX(box, slot)}
-                        y={box.y + box.h + 26}
-                        textAnchor="middle"
-                      >
-                        {slotLabel(type)}
+        <svg
+          ref={svg}
+          role="group"
+          aria-label={props.workflow.name}
+          tabindex={0}
+          onPointerdown={pointerDown}
+          onPointermove={pointerMove}
+          onPointerup={pointerUp}
+          onPointercancel={pointerUp}
+          onKeydown={keyDown}
+          onClick={(event) => {
+            if (!moved.value && !(event.target as Element).closest('.n8n-node'))
+              selected.value = null;
+          }}
+        >
+          <defs>
+            <pattern
+              id={`${id.value}-dots`}
+              width={20}
+              height={20}
+              patternUnits="userSpaceOnUse"
+              patternTransform={
+                view.value
+                  ? `translate(${view.value.x} ${view.value.y}) scale(${view.value.k})`
+                  : undefined
+              }
+            >
+              <circle class="n8n-canvas-dot" cx={1} cy={1} r={1} />
+            </pattern>
+            <marker
+              id={`${id.value}-arrow`}
+              viewBox="0 0 10 10"
+              refX={10}
+              refY={5}
+              markerWidth={10}
+              markerHeight={10}
+              markerUnits="userSpaceOnUse"
+              orient="auto"
+            >
+              <path class="n8n-canvas-arrow" d="M0,0L10,5L0,10Z" />
+            </marker>
+          </defs>
+          <rect width="100%" height="100%" fill={`url(#${id.value}-dots)`} />
+          {view.value && (
+            <g transform={`translate(${view.value.x} ${view.value.y}) scale(${view.value.k})`}>
+              {boxes.value.map(
+                (box, index) =>
+                  box.sticky && (
+                    <g key={index} class="n8n-sticky">
+                      <rect x={box.x} y={box.y} width={box.w} height={box.h} rx={8} />
+                      <text x={box.x + 16} y={box.y + 30}>
+                        {clip(stickyText(box.parameters.content), Math.floor((box.w - 32) / 9))}
                       </text>
                     </g>
-                  ))}
-                  {Icon ? (
-                    <Icon
-                      className="n8n-node-icon"
-                      x={center - glyph / 2}
-                      y={middle - glyph / 2}
-                      size={glyph}
-                    />
-                  ) : (
-                    <text
-                      className="n8n-node-glyph"
-                      x={center}
-                      y={middle}
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                    >
-                      {initials(box.type)}
-                    </text>
-                  )}
-                  {wide ? (
-                    <text
-                      className="n8n-node-title"
-                      x={box.x + 92}
-                      y={middle}
-                      dominantBaseline="central"
-                    >
-                      {clip(box.name, Math.floor((box.w - 108) / 9))}
-                    </text>
-                  ) : (
-                    <text
-                      className="n8n-node-label"
-                      x={box.x + box.w / 2}
-                      y={box.y + box.h + 26}
-                      textAnchor="middle"
-                    >
-                      {wrap(box.name, box.sub ? 13 : 18).map((line, index) => (
-                        <tspan key={index} x={box.x + box.w / 2} dy={index ? 20 : 0}>
-                          {line}
-                        </tspan>
+                  ),
+              )}
+              {props.workflow.connections.map((connection, index) => (
+                <path
+                  key={index}
+                  class={`n8n-edge${connection.type === 'main' ? '' : ' is-ai'}`}
+                  d={edgePath(connection, named.value)}
+                  marker-end={connection.type === 'main' ? `url(#${id.value}-arrow)` : undefined}
+                />
+              ))}
+              {boxes.value.map((box, index) => {
+                if (box.sticky) return null;
+                const wide = box.w > 100 && !box.sub;
+                const middle = box.y + box.h / 2;
+                const center = wide ? box.x + 50 : box.x + box.w / 2;
+                const Icon = icon(box.type);
+                const glyph = box.sub ? 32 : 40;
+                return (
+                  <g
+                    key={index}
+                    data-node={index}
+                    class={`n8n-node is-${box.category}${box.sub ? ' is-sub' : ''}${box.disabled ? ' is-disabled' : ''}`}
+                    role="button"
+                    tabindex={0}
+                    aria-label={box.name}
+                    aria-pressed={selected.value === index}
+                    onClick={() => {
+                      if (!moved.value) selected.value = index;
+                    }}
+                    onKeydown={(event) => {
+                      if (
+                        (event.key !== 'Enter' && event.key !== ' ') ||
+                        event.defaultPrevented ||
+                        event.isComposing ||
+                        event.altKey ||
+                        event.ctrlKey ||
+                        event.metaKey ||
+                        event.shiftKey
+                      )
+                        return;
+                      event.preventDefault();
+                      selected.value = index;
+                    }}
+                  >
+                    <title>{box.name}</title>
+                    <path class="n8n-node-ring" d={shape(box, 5)} />
+                    <path class="n8n-node-box" d={shape(box, 0)} />
+                    {!box.sub &&
+                      box.category !== 'trigger' &&
+                      range(box.inputs).map((input) => (
+                        <rect
+                          key={`in${input}`}
+                          class="n8n-port"
+                          x={box.x - 5}
+                          y={port(box, input, box.inputs) - 8}
+                          width={5}
+                          height={16}
+                          rx={1.5}
+                        />
                       ))}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-          </g>
-        )}
-      </svg>
-      <div className="n8n-canvas-controls">
-        <Button
-          variant="outline"
-          size="icon"
-          aria-label="Fit to view"
-          title="Fit to view"
-          shortcut="0"
-          onClick={() => fit(true)}
-        >
-          <Scan size={16} />
-        </Button>
-        {workflow.url && (
+                    {!box.sub &&
+                      range(box.outputs).map((output) => (
+                        <circle
+                          key={`out${output}`}
+                          class="n8n-port"
+                          cx={box.x + box.w}
+                          cy={port(box, output, box.outputs)}
+                          r={6}
+                        />
+                      ))}
+                    {box.labels?.map((label, output) => (
+                      <text
+                        key={`label${output}`}
+                        class="n8n-port-label"
+                        x={box.x + box.w + 12}
+                        y={port(box, output, box.outputs) - 10}
+                      >
+                        {label}
+                      </text>
+                    ))}
+                    {box.sub && <path class="n8n-port" d={diamond(box.x + box.w / 2, box.y)} />}
+                    {box.slots.map((type, slot) => (
+                      <g key={type}>
+                        <path class="n8n-port" d={diamond(slotX(box, slot), box.y + box.h)} />
+                        <text
+                          class="n8n-port-label"
+                          x={slotX(box, slot)}
+                          y={box.y + box.h + 26}
+                          text-anchor="middle"
+                        >
+                          {slotLabel(type)}
+                        </text>
+                      </g>
+                    ))}
+                    {Icon ? (
+                      <Icon
+                        className="n8n-node-icon"
+                        x={center - glyph / 2}
+                        y={middle - glyph / 2}
+                        size={glyph}
+                      />
+                    ) : (
+                      <text
+                        class="n8n-node-glyph"
+                        x={center}
+                        y={middle}
+                        text-anchor="middle"
+                        dominant-baseline="central"
+                      >
+                        {initials(box.type)}
+                      </text>
+                    )}
+                    {wide ? (
+                      <text
+                        class="n8n-node-title"
+                        x={box.x + 92}
+                        y={middle}
+                        dominant-baseline="central"
+                      >
+                        {clip(box.name, Math.floor((box.w - 108) / 9))}
+                      </text>
+                    ) : (
+                      <text
+                        class="n8n-node-label"
+                        x={box.x + box.w / 2}
+                        y={box.y + box.h + 26}
+                        text-anchor="middle"
+                      >
+                        {wrap(box.name, box.sub ? 13 : 18).map((line, index) => (
+                          <tspan key={index} x={box.x + box.w / 2} dy={index ? 20 : 0}>
+                            {line}
+                          </tspan>
+                        ))}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+            </g>
+          )}
+        </svg>
+        <div class="n8n-canvas-controls">
           <Button
             variant="outline"
-            size="sm"
-            render={<a href={workflow.url} target="_blank" rel="noopener noreferrer" />}
+            size="icon"
+            aria-label={presentationText.fitToView}
+            title={presentationText.fitToView}
+            shortcut="0"
+            onClick={() => fit(true)}
           >
-            <ExternalLink size={16} aria-hidden="true" />
-            Open in n8n
+            <Scan size={16} />
           </Button>
+          {props.workflow.url && (
+            <Button
+              variant="outline"
+              size="sm"
+              render={<a href={props.workflow.url} target="_blank" rel="noopener noreferrer" />}
+            >
+              <ExternalLink size={16} aria-hidden="true" />
+              {presentationText.openInN8n}
+            </Button>
+          )}
+        </div>
+        {active && (
+          <section class="n8n-canvas-details" aria-label={active.name}>
+            <header>
+              <div>
+                <h3>{active.name}</h3>
+                <span>
+                  {active.type}
+                  {active.typeVersion === undefined
+                    ? ''
+                    : commonText.versionSuffix(active.typeVersion)}
+                </span>
+              </div>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={presentationText.closeDetails}
+                title={commonText.close}
+                shortcut="Esc"
+                onClick={close}
+              >
+                <X size={16} />
+              </Button>
+            </header>
+            {active.notes && <p>{active.notes}</p>}
+            {Object.keys(active.parameters).length > 0 && (
+              <CodeView
+                text={JSON.stringify(active.parameters, null, 2)}
+                language="json"
+                wrap
+                numbers={false}
+              />
+            )}
+          </section>
         )}
       </div>
-      {active && (
-        <section className="n8n-canvas-details" aria-label={active.name}>
-          <header>
-            <div>
-              <h3>{active.name}</h3>
-              <span>
-                {active.type}
-                {active.typeVersion === undefined ? '' : ` · v${active.typeVersion}`}
-              </span>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Close details"
-              title="Close"
-              shortcut="Esc"
-              onClick={close}
-            >
-              <X size={16} />
-            </Button>
-          </header>
-          {active.notes && <p>{active.notes}</p>}
-          {Object.keys(active.parameters).length > 0 && (
-            <CodeView
-              text={JSON.stringify(active.parameters, null, 2)}
-              language="json"
-              wrap
-              numbers={false}
-            />
-          )}
-        </section>
-      )}
-    </div>
-  );
-}
-
-export default function WorkflowCanvas({
-  text,
-  onDetail,
-  fallback,
-}: {
+    );
+  };
+});
+const WorkflowCanvas = defineView(function WorkflowCanvas(props: {
   text: string;
   onDetail(detail: string): void;
-  fallback: ReactNode;
+  fallback: VNodeChild;
 }) {
-  const workflow = useMemo(() => parseWorkflow(text), [text]);
-  const count = workflow?.nodes.filter((node) => node.type !== stickyType).length ?? 0;
-  useEffect(() => {
-    if (workflow) onDetail(`${formatNumber(count)} ${count === 1 ? 'node' : 'nodes'}`);
-  }, [workflow, count, onDetail]);
-  return workflow ? <Canvas workflow={workflow} /> : fallback;
-}
+  const workflow = computed(() => parseWorkflow(props.text));
+  const count = computed(
+    () => workflow.value?.nodes.filter((node) => node.type !== stickyType).length ?? 0,
+  );
+  onChanges(
+    () => [workflow.value, count.value, props.onDetail],
+    () => {
+      if (workflow.value)
+        props.onDetail(`${formatNumber(count.value)} ${count.value === 1 ? 'node' : 'nodes'}`);
+    },
+  );
+  return () => {
+    return workflow.value ? <Canvas workflow={workflow.value} /> : props.fallback;
+  };
+});
+export default WorkflowCanvas;

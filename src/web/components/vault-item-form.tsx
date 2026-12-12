@@ -1,15 +1,16 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { CreditCard, Globe } from './icons';
+import { commonText } from '../strings/common';
+import { vaultText } from '../strings/vault';
+import { setter, defineView, onChanges, onMount } from '../lib/view';
+import { shallowRef, useId } from 'vue';
+import { CreditCard, Globe } from '../design/icons';
 import type { VaultEntry, VaultEntryDetails, VaultListEntry } from '../../shared/contracts';
 import { api, ApiError } from '../lib/api';
-import { Button, Checkbox, Field, Input, Notice } from './ui';
+import { Button, Checkbox, Field, Input, Notice } from '../design/ui';
 import { suggestLoginName } from '../lib/vault-name';
 import { VaultTitle } from './vault-surface';
-
 export function formatCardExpiry(month: number, year: number) {
   return `${String(month).padStart(2, '0')} / ${year}`;
 }
-
 export function parseCardExpiry(value: FormDataEntryValue | null) {
   const match = String(value ?? '').match(/^\s*(0?[1-9]|1[0-2])\s*\/\s*(\d{2}|\d{4})\s*$/);
   if (!match) return null;
@@ -18,17 +19,16 @@ export function parseCardExpiry(value: FormDataEntryValue | null) {
     expiryYear: match[2].length === 2 ? 2000 + Number(match[2]) : Number(match[2]),
   };
 }
-
 export function clearVaultSecret(form: HTMLFormElement | null) {
   form
     ?.querySelectorAll<HTMLInputElement>(
       'input[name="password"], input[name="cardNumber"], input[name="authenticatorKey"]',
     )
-    .forEach((input) => (input.value = ''));
+    .forEach((input) => {
+      input.value = '';
+    });
 }
-
 export type VaultSecretName = 'password' | 'cardNumber';
-
 function VaultSecretField({
   name,
   label,
@@ -43,58 +43,64 @@ function VaultSecretField({
   disabled: boolean;
 }) {
   return (
-    <Field label={name === 'password' ? `${label} (optional)` : label}>
+    <Field label={name === 'password' ? vaultText.labelOptional(String(label)) : label}>
       <Input
         name={name}
         type="password"
-        placeholder={editing ? (saved ? 'Leave blank to keep current' : 'Not saved') : undefined}
-        inputMode={name === 'password' ? undefined : 'numeric'}
-        autoComplete={name === 'cardNumber' ? 'cc-number' : 'new-password'}
-        maxLength={name === 'cardNumber' ? 32 : 8192}
+        placeholder={
+          editing ? (saved ? vaultText.leaveBlankToKeepCurrent : vaultText.notSaved) : undefined
+        }
+        inputmode={name === 'password' ? undefined : 'numeric'}
+        autocomplete={name === 'cardNumber' ? 'cc-number' : 'new-password'}
+        maxlength={name === 'cardNumber' ? 32 : 8192}
         required={!editing && name === 'cardNumber'}
         disabled={disabled}
       />
     </Field>
   );
 }
-
-function AuthenticatorKeyField({ saved, disabled }: { saved: boolean; disabled: boolean }) {
-  const [removing, setRemoving] = useState(false);
-  return (
-    <>
-      <Field label="Authenticator key (optional)">
-        <Input
-          name="authenticatorKey"
-          type="password"
-          placeholder={
-            removing
-              ? 'Will be removed'
-              : saved
-                ? 'Leave blank to keep current'
-                : 'Setup key or otpauth:// link'
-          }
-          autoComplete="off"
-          autoCapitalize="none"
-          spellCheck={false}
-          maxLength={2048}
-          disabled={disabled || removing}
-        />
-      </Field>
-      {saved && (
-        <label className="vault-check">
-          <Checkbox
-            name="removeAuthenticator"
-            checked={removing}
-            disabled={disabled}
-            onCheckedChange={setRemoving}
+const AuthenticatorKeyField = defineView(function AuthenticatorKeyField(props: {
+  saved: boolean;
+  disabled: boolean;
+}) {
+  const removing = shallowRef(false);
+  const setRemoving = setter(removing);
+  return () => {
+    return (
+      <>
+        <Field label={vaultText.authenticatorKeyOptional}>
+          <Input
+            name="authenticatorKey"
+            type="password"
+            placeholder={
+              removing.value
+                ? vaultText.willBeRemoved
+                : props.saved
+                  ? vaultText.leaveBlankToKeepCurrent
+                  : vaultText.setupKeyOrOtpauthLink
+            }
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck={false}
+            maxlength={2048}
+            disabled={props.disabled || removing.value}
           />
-          <span>Remove saved key</span>
-        </label>
-      )}
-    </>
-  );
-}
-
+        </Field>
+        {props.saved && (
+          <label class="vault-check">
+            <Checkbox
+              name="removeAuthenticator"
+              checked={removing.value}
+              disabled={props.disabled}
+              onCheckedChange={setRemoving}
+            />
+            <span>{vaultText.removeSavedKey}</span>
+          </label>
+        )}
+      </>
+    );
+  };
+});
 export function VaultFields({
   kind,
   details,
@@ -106,33 +112,35 @@ export function VaultFields({
 }) {
   const identityLabel =
     details?.kind === 'login'
-      ? (details.identifierLabel ?? 'Username or email')
+      ? (details.identifierLabel ?? vaultText.usernameOrEmail)
       : kind === 'card'
-        ? 'Cardholder name'
-        : 'Username or email';
+        ? vaultText.cardholderName
+        : vaultText.usernameOrEmail;
   return (
     <>
-      <Field label="Name">
+      <Field label={commonText.name}>
         <Input
           name="label"
           defaultValue={details?.label}
-          placeholder={kind === 'card' ? 'For example, everyday card' : 'For example, work account'}
+          placeholder={
+            kind === 'card' ? vaultText.forExampleEverydayCard : vaultText.forExampleWorkAccount
+          }
           required={kind === 'card'}
-          maxLength={100}
+          maxlength={100}
           disabled={disabled}
         />
       </Field>
       {kind === 'login' && (
-        <Field label="Website domain">
+        <Field label={vaultText.websiteDomain}>
           <Input
             name="origin"
             defaultValue={details?.kind === 'login' ? details.origin : undefined}
-            readOnly={Boolean(details)}
-            placeholder="example.com"
-            autoCapitalize="none"
-            spellCheck={false}
+            readonly={Boolean(details)}
+            placeholder={vaultText.exampleCom}
+            autocapitalize="none"
+            spellcheck={false}
             required
-            maxLength={2048}
+            maxlength={2048}
             disabled={disabled}
           />
         </Field>
@@ -141,17 +149,17 @@ export function VaultFields({
         <Input
           name={kind === 'card' ? 'cardholder' : 'username'}
           defaultValue={details?.kind === 'card' ? details.cardholder : (details?.username ?? '')}
-          autoComplete={kind === 'card' ? 'cc-name' : 'username'}
-          autoCapitalize="none"
-          spellCheck={false}
-          maxLength={kind === 'card' ? 200 : 320}
+          autocomplete={kind === 'card' ? 'cc-name' : 'username'}
+          autocapitalize="none"
+          spellcheck={false}
+          maxlength={kind === 'card' ? 200 : 320}
           required={kind === 'card'}
           disabled={disabled}
         />
       </Field>
       <VaultSecretField
         name={kind === 'card' ? 'cardNumber' : 'password'}
-        label={kind === 'card' ? 'Card number' : 'Password'}
+        label={kind === 'card' ? vaultText.cardNumber : vaultText.password}
         editing={Boolean(details)}
         saved={details?.kind !== 'login' || details.hasPassword !== false}
         disabled={disabled}
@@ -163,7 +171,7 @@ export function VaultFields({
         />
       )}
       {kind === 'card' && (
-        <Field label="Expiry date">
+        <Field label={vaultText.expiryDate}>
           <Input
             name="expiry"
             defaultValue={
@@ -171,10 +179,10 @@ export function VaultFields({
                 ? formatCardExpiry(details.expiryMonth, details.expiryYear)
                 : ''
             }
-            placeholder="MM / YYYY"
-            inputMode="numeric"
-            autoComplete="cc-exp"
-            maxLength={9}
+            placeholder={vaultText.mmYyyy}
+            inputmode="numeric"
+            autocomplete="cc-exp"
+            maxlength={9}
             required
             disabled={disabled}
           />
@@ -183,149 +191,159 @@ export function VaultFields({
     </>
   );
 }
-
-export function VaultItemForm({
-  kind,
-  onSaved,
-  onCancel,
-  onSavingChange,
-}: {
+export const VaultItemForm = defineView(function VaultItemForm(props: {
   kind: 'login' | 'card';
   onSaved(entry: VaultListEntry): void;
   onCancel(): void;
   onSavingChange?(saving: boolean): void;
 }) {
   const formId = useId();
-  const [saving, setSaving] = useState(false);
-  useEffect(() => onSavingChange?.(saving), [saving, onSavingChange]);
-  const [error, setError] = useState('');
-  const form = useRef<HTMLFormElement>(null);
-  const active = useRef(false);
-  const request = useRef<AbortController | null>(null);
-  useEffect(() => {
-    active.current = true;
-    form.current?.querySelector<HTMLInputElement>('input[name="label"]')?.focus();
-    const clear = () => clearVaultSecret(form.current);
+  const saving = shallowRef(false);
+
+  onChanges(
+    () => [saving.value, props.onSavingChange],
+    () => props.onSavingChange?.(saving.value),
+  );
+  const error = shallowRef('');
+  const setError = setter(error);
+  const form = shallowRef<HTMLFormElement | null>(null);
+  const active = shallowRef(false);
+  const request = shallowRef<AbortController | null>(null);
+  onMount(() => {
+    active.value = true;
+    form.value?.querySelector<HTMLInputElement>('input[name="label"]')?.focus();
+    const clear = () => clearVaultSecret(form.value);
     const hidden = () => document.hidden && clear();
     window.addEventListener('blur', clear);
     document.addEventListener('visibilitychange', hidden);
     return () => {
-      active.current = false;
-      request.current?.abort();
+      active.value = false;
+      request.value?.abort();
       clear();
       window.removeEventListener('blur', clear);
       document.removeEventListener('visibilitychange', hidden);
     };
-  }, []);
-
-  async function submit(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (saving || !active.current) return;
-    const values = new FormData(event.currentTarget);
-    const expiry = kind === 'card' ? parseCardExpiry(values.get('expiry')) : null;
-    if (kind === 'card' && !expiry) {
-      setError('Enter an expiry date as MM / YYYY.');
-      form.current?.querySelector<HTMLInputElement>('input[name="expiry"]')?.focus();
-      return;
-    }
-    const origin = String(values.get('origin') ?? '').trim();
-    const label =
-      String(values.get('label') ?? '').trim() ||
-      (kind === 'login'
-        ? suggestLoginName(origin.includes('://') ? origin : `https://${origin}`)
-        : '');
-    const username = String(values.get('username') ?? '').trim();
-    if (kind === 'login' && !username && !values.get('password')) {
-      setError('Add a username, email or password for this login.');
-      form.current?.querySelector<HTMLInputElement>('input[name="username"]')?.focus();
-      return;
-    }
-    let body = JSON.stringify(
-      kind === 'card'
-        ? {
-            kind,
-            label,
-            cardholder: String(values.get('cardholder') ?? ''),
-            cardNumber: String(values.get('cardNumber') ?? ''),
-            ...expiry,
-          }
-        : {
-            label,
-            origin,
-            username,
-            password: String(values.get('password') ?? ''),
-            ...(String(values.get('authenticatorKey') ?? '').trim()
-              ? { authenticatorKey: String(values.get('authenticatorKey')) }
-              : {}),
-          },
-    );
-    values.delete('password');
-    values.delete('cardNumber');
-    values.delete('authenticatorKey');
-    clearVaultSecret(form.current);
-    const controller = new AbortController();
-    request.current = controller;
-    const current = () =>
-      active.current && !controller.signal.aborted && request.current === controller;
-    setSaving(true);
-    setError('');
-    try {
-      const pending = api<VaultEntry>('/api/vault', {
-        method: 'POST',
-        body,
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      body = '';
-      const entry = await pending;
-      if (!current()) return;
-      if (entry.kind !== kind) throw new Error('Unexpected item');
-      form.current?.reset();
-      onSaved(entry.kind === 'login' ? { ...entry, username } : entry);
-    } catch (error) {
-      if (current())
-        setError(
-          error instanceof ApiError
-            ? error.message
-            : kind === 'card'
-              ? 'This card could not be saved. Try again.'
-              : 'This login could not be saved. Try again.',
+  });
+  return () => {
+    async function submit(event: Event) {
+      event.preventDefault();
+      if (saving.value || !active.value) return;
+      const values = new FormData(event.currentTarget as HTMLFormElement);
+      const expiry = props.kind === 'card' ? parseCardExpiry(values.get('expiry')) : null;
+      if (props.kind === 'card' && !expiry) {
+        setError(vaultText.enterAnExpiryDateAsMmYyyy);
+        form.value?.querySelector<HTMLInputElement>('input[name="expiry"]')?.focus();
+        return;
+      }
+      const origin = String(values.get('origin') ?? '').trim();
+      const label =
+        String(values.get('label') ?? '').trim() ||
+        (props.kind === 'login'
+          ? suggestLoginName(origin.includes('://') ? origin : `https://${origin}`)
+          : '');
+      const username = String(values.get('username') ?? '').trim();
+      if (props.kind === 'login' && !username && !values.get('password')) {
+        setError(vaultText.addAUsernameEmailOrPasswordFor);
+        form.value?.querySelector<HTMLInputElement>('input[name="username"]')?.focus();
+        return;
+      }
+      let body = JSON.stringify(
+        props.kind === 'card'
+          ? {
+              kind: props.kind,
+              label,
+              cardholder: String(values.get('cardholder') ?? ''),
+              cardNumber: String(values.get('cardNumber') ?? ''),
+              ...expiry,
+            }
+          : {
+              label,
+              origin,
+              username,
+              password: String(values.get('password') ?? ''),
+              ...(String(values.get('authenticatorKey') ?? '').trim()
+                ? {
+                    authenticatorKey: String(values.get('authenticatorKey')),
+                  }
+                : {}),
+            },
+      );
+      values.delete('password');
+      values.delete('cardNumber');
+      values.delete('authenticatorKey');
+      clearVaultSecret(form.value);
+      const controller = new AbortController();
+      request.value = controller;
+      const current = () =>
+        active.value && !controller.signal.aborted && request.value === controller;
+      saving.value = true;
+      setError('');
+      try {
+        const pending = api<VaultEntry>('/api/vault', {
+          method: 'POST',
+          body,
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        body = '';
+        const entry = await pending;
+        if (!current()) return;
+        if (entry.kind !== props.kind) throw new Error(vaultText.unexpectedItem);
+        form.value?.reset();
+        props.onSaved(
+          entry.kind === 'login'
+            ? {
+                ...entry,
+                username,
+              }
+            : entry,
         );
-    } finally {
-      body = '';
-      if (current()) {
-        request.current = null;
-        setSaving(false);
+      } catch (error) {
+        if (current())
+          setError(
+            error instanceof ApiError
+              ? error.message
+              : props.kind === 'card'
+                ? vaultText.thisCardCouldNotBeSavedTry
+                : vaultText.thisLoginCouldNotBeSavedTry,
+          );
+      } finally {
+        body = '';
+        if (current()) {
+          request.value = null;
+          saving.value = false;
+        }
       }
     }
-  }
-
-  return (
-    <>
-      <div className="vault-hero vault-add-heading">
-        <span className="vault-hero-icon" aria-hidden="true">
-          {kind === 'card' ? <CreditCard size={48} /> : <Globe size={48} />}
-        </span>
-        <VaultTitle>{kind === 'card' ? 'New payment card' : 'New login'}</VaultTitle>
-      </div>
-      <form
-        id={formId}
-        ref={form}
-        onSubmit={(event) => void submit(event)}
-        className="vault-inset vault-add-form"
-        autoComplete="off"
-      >
-        <VaultFields kind={kind} disabled={saving} />
-        <div className="vault-form-actions">
-          <Button type="button" variant="ghost" disabled={saving} onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button type="submit" disabled={saving}>
-            {saving ? 'Saving…' : 'Save'}
-          </Button>
+    return (
+      <>
+        <div class="vault-hero vault-add-heading">
+          <span class="vault-hero-icon" aria-hidden="true">
+            {props.kind === 'card' ? <CreditCard size={48} /> : <Globe size={48} />}
+          </span>
+          <VaultTitle>
+            {props.kind === 'card' ? vaultText.newPaymentCard : vaultText.newLogin}
+          </VaultTitle>
         </div>
-      </form>
-      {error && <Notice>{error}</Notice>}
-    </>
-  );
-}
+        <form
+          id={formId}
+          ref={form}
+          onSubmit={(event) => void submit(event)}
+          class="vault-inset vault-add-form"
+          autocomplete="off"
+        >
+          <VaultFields kind={props.kind} disabled={saving.value} />
+          <div class="vault-form-actions">
+            <Button type="button" variant="ghost" disabled={saving.value} onClick={props.onCancel}>
+              {commonText.cancel}
+            </Button>
+            <Button type="submit" disabled={saving.value}>
+              {saving.value ? commonText.saving : commonText.save}
+            </Button>
+          </div>
+        </form>
+        {error.value && <Notice>{error.value}</Notice>}
+      </>
+    );
+  };
+});

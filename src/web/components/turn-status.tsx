@@ -1,15 +1,21 @@
-import { CircleCheck, CircleDashed, LoaderCircle, MessageCircle, CircleAlert } from './icons';
+import { workspaceText } from '../strings/workspace';
+import { commonText } from '../strings/common';
+import {
+  CircleCheck,
+  CircleDashed,
+  LoaderCircle,
+  MessageCircle,
+  CircleAlert,
+} from '../design/icons';
 import type { TurnStatus } from '../../shared/contracts';
-
 export const statusLabels: Record<TurnStatus, string> = {
-  queued: 'Queued',
-  running: 'Working',
-  waiting: 'Needs your input',
-  succeeded: 'Done',
-  failed: 'Could not finish',
-  cancelled: 'Stopped',
+  queued: workspaceText.queued,
+  running: workspaceText.working,
+  waiting: workspaceText.needsYourInput,
+  succeeded: commonText.done,
+  failed: workspaceText.couldNotFinish,
+  cancelled: workspaceText.stopped,
 };
-
 export function StatusIcon({ status }: { status: TurnStatus }) {
   if (status === 'running') return <LoaderCircle size={16} className="spin" aria-hidden="true" />;
   if (status === 'waiting') return <MessageCircle size={16} aria-hidden="true" />;

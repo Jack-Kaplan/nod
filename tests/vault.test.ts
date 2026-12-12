@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { act, createElement } from 'react';
+import { act, h } from './vue.ts';
 import { JSDOM } from 'jsdom';
 import { runProcess } from '../src/providers/process.ts';
 import { Vault } from '../src/web/pages/vault.tsx';
@@ -1692,7 +1692,7 @@ test(
         [{ status: 'not_entered' }],
       );
       const paymentView = await vaultPage(
-        createElement(Payment, { id: notEnteredId }),
+        h(Payment, { id: notEnteredId }),
         async (path) => {
           const result = await app.inject({ url: path, headers });
           return new Response(result.body, {
@@ -1717,7 +1717,7 @@ test(
           /result is unknown|may have reached/i,
         );
         assert.equal(paymentView.document.querySelectorAll('input, button').length, 0);
-        await paymentView.render(createElement(Payment, { id: notEnteredId, key: 'reload' }));
+        await paymentView.render(h(Payment, { id: notEnteredId, key: 'reload' }));
         for (
           let attempt = 0;
           !paymentView.document.body.textContent?.includes('Stopped before entry') && attempt < 100;
@@ -1843,7 +1843,7 @@ test(
 );
 
 async function vaultPage(
-  element: React.ReactNode,
+  element: import('vue').VNode | null,
   response: (path: string, init: RequestInit) => Promise<Response>,
   url: string,
 ) {
@@ -1861,7 +1861,7 @@ async function vaultPage(
     Event: dom.window.Event,
     CustomEvent: dom.window.CustomEvent,
     FormData: dom.window.FormData,
-    IS_REACT_ACT_ENVIRONMENT: true,
+
     fetch: (path: unknown, init: RequestInit = {}) => response(String(path), init),
   };
   const originals = new Map(
@@ -1869,12 +1869,12 @@ async function vaultPage(
   );
   for (const [key, value] of Object.entries(globals))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const { createRoot } = await import('react-dom/client');
-  const root = createRoot(dom.window.document.getElementById('root')!);
+  const { mountView } = await import('./vue.ts');
+  const root = mountView(dom.window.document.getElementById('root')!);
   await act(async () => root.render(element));
   return {
     document: dom.window.document,
-    async render(element: React.ReactNode) {
+    async render(element: import('vue').VNode | null) {
       await act(async () => root.render(element));
     },
     async close() {
@@ -1898,7 +1898,7 @@ test('Vault does not open or prefill a login from arbitrary query data', async (
   ]) {
     pageDataCache.clear();
     const view = await vaultPage(
-      createElement(Vault),
+      h(Vault),
       async (path, init) => {
         assert.notEqual(init.method, 'POST');
         assert.ok(['/api/vault', '/api/vault/sessions'].includes(path), path);
@@ -1987,14 +1987,14 @@ test(
           let writes = 0;
           const view = await vaultPage(
             entry
-              ? createElement(VaultDetails, {
+              ? h(VaultDetails, {
                   entry,
                   backLabel: 'Vault',
                   onClose() {},
                   onSaved,
                   onDeleted: () => assert.fail('Unexpected item deletion.'),
                 })
-              : createElement(VaultItemForm, { kind, onSaved, onCancel() {} }),
+              : h(VaultItemForm, { kind, onSaved, onCancel() {} }),
             async (path, init) => {
               const result = await app.inject({
                 method: (init.method ?? 'GET') as 'GET' | 'POST' | 'PATCH',
@@ -2082,7 +2082,7 @@ test('chat removes a payment action only after the server confirms submission', 
   let unavailable = false;
   const missingReads = new Map<string, number>();
   const view = await vaultPage(
-    createElement(SetupActions, {
+    h(SetupActions, {
       actions: [
         { href: `/payments/${payment}`, setup: 'vault', label: 'Private payment' },
         ...Object.keys(missing).map((id) => ({
@@ -2227,10 +2227,10 @@ window.fetch=globalThis.fetch=async(url,options={})=>{
  if(path==='/api/onboarding/profile')return Response.json({ok:true});
  throw new Error('Unexpected request '+path);
 };
-const {createElement,act}=await import('react');
-const {createRoot}=await import('react-dom/client');
+const { h,act,mountView,defineComponent } = await import('./tests/vue.ts');
+
 const {Onboarding}=await import('./src/web/pages/onboarding/index.tsx');
-globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+
 const session={user:{id:'synthetic-native-owner',name:'',email:null,avatarUrl:null},settings:{usageData:false,onboardingCompleted:false}};
 const {sessionStore}=await import('./src/web/lib/session.ts');
 const {setAnalyticsClient,configureAnalytics}=await import('./src/web/lib/analytics.ts');
@@ -2247,8 +2247,8 @@ globalThis.EventSource=class{
  constructor(){stream=this}
  close(){this.closed=true;this.readyState=2}
 };
-let root=createRoot(document.getElementById('root'));
-const render=()=>act(async()=>root.render(createElement(Onboarding,{user:session.user,onComplete:async()=>{completions++;if(completionFailure){const failure=completionFailure;completionFailure=undefined;throw failure}}})));
+let root=mountView(document.getElementById('root'));
+const render=()=>act(async()=>root.render(h(Onboarding,{user:session.user,onComplete:async()=>{completions++;if(completionFailure){const failure=completionFailure;completionFailure=undefined;throw failure}}})));
 const realTimeout=setTimeout;
 mock.timers.enable({apis:['setTimeout']});
 const settle=()=>act(async()=>{await new Promise(resolve=>realTimeout(resolve,20));mock.timers.tick(20)});
@@ -2279,7 +2279,7 @@ await act(async()=>root.unmount());
 store=createSettingsStore(join(directory,'settings.json'),{});
 const completedReads=reads;
 window.history.replaceState(null,'','/onboarding?preferences=required');
-root=createRoot(document.getElementById('root'));
+root=mountView(document.getElementById('root'));
 await render();
 await waitFor(()=>reads>completedReads);
 await waitFor(()=>completions===2);
@@ -2290,8 +2290,8 @@ assert.equal(Object.hasOwn(await store.get(),'onboardingCompleted'),false);
 const {AccountSettings}=await import('./src/web/components/account-settings.tsx');
 window.nodDesktop.onPreferences=()=>()=>{};
 const account={user:session.user,theme:'system',usageData:false,saving:false,onSettings(){},async onTheme(){},async onUsageData(){},async onTraces(){}};
-root=createRoot(document.getElementById('root'));
-await act(async()=>root.render(createElement(AccountSettings,{account,open:true,initialTab:'General',openRequest:0,onOpenChange(){}})));
+root=mountView(document.getElementById('root'));
+await act(async()=>root.render(h(AccountSettings,{account,open:true,initialTab:'general',openRequest:0,onOpenChange(){}})));
 const login=()=>document.querySelector('[role="switch"][aria-label="Open at login"]');
 const notices=()=>document.querySelector('[role="switch"][aria-label="Notifications"]');
 await waitFor(()=>login()&&notices()&&!login().disabled&&!notices().disabled);
@@ -2316,7 +2316,7 @@ store=createSettingsStore(blockedPath,{});
 failLogin=true;
 const beforeBlocked=saves;
 window.history.replaceState(null,'','/onboarding?preferences=required');
-root=createRoot(document.getElementById('root'));
+root=mountView(document.getElementById('root'));
 await render();
 await waitFor(async()=>(await store.get()).onboardingPreferenceStep==='complete');
 await waitFor(()=>completions===3);
@@ -2327,7 +2327,7 @@ await act(async()=>root.unmount());
 store=createSettingsStore(blockedPath,{});
 const blockedReads=reads;
 window.history.replaceState(null,'','/onboarding?preferences=required');
-root=createRoot(document.getElementById('root'));
+root=mountView(document.getElementById('root'));
 await render();
 await waitFor(()=>reads>blockedReads);
 await waitFor(()=>completions===4);
@@ -2344,7 +2344,7 @@ rendererReady=0;
 sessionStorage.clear();
 document.cookie='nod_onboarding_step=; path=/; max-age=0';
 window.history.replaceState(null,'','/onboarding?welcome=complete');
-root=createRoot(document.getElementById('root'));
+root=mountView(document.getElementById('root'));
 await render();
 await waitFor(()=>document.querySelector('[data-step="email"]'));
 assert.ok(rendererReady>0,'The email screen must become visible before account discovery finishes');
@@ -2388,7 +2388,7 @@ assert.equal(calls.includes('/api/account/prepare'),false);
 await act(async()=>root.unmount());
 modelConnected=false;
 writeStep({owner:session.user.id,step:'brain',version:onboardingVersion});
-root=createRoot(document.getElementById('root'));
+root=mountView(document.getElementById('root'));
 await render();
 await waitFor(()=>button('Continue')?.disabled===true);
 assert.ok(stream);
@@ -2421,7 +2421,7 @@ await settle();
 assert.equal(modelReads,beforeClosed);
 modelChecking=true;
 writeStep({owner:session.user.id,step:'about',version:onboardingVersion});
-root=createRoot(document.getElementById('root'));
+root=mountView(document.getElementById('root'));
 await render();
 await waitFor(()=>document.querySelector('[data-step="about"]'));
 await waitForModel(()=>document.querySelector('.ob-dots')?.getAttribute('aria-label')==='Step 2 of 5');
@@ -2430,8 +2430,8 @@ await changed();
 await waitForModel(()=>document.querySelector('.ob-dots')?.getAttribute('aria-label')==='Step 2 of 4');
 await act(async()=>root.unmount());
 writeStep({owner:session.user.id,step:'privacy',version:onboardingVersion});
-root=createRoot(document.getElementById('root'));
-const shared=usageShared=>act(async()=>root.render(createElement(Onboarding,{user:session.user,usageShared,onComplete:async()=>{}})));
+root=mountView(document.getElementById('root'));
+const shared=usageShared=>act(async()=>root.render(h(Onboarding,{user:session.user,usageShared,onComplete:async()=>{}})));
 await shared(true);
 await waitFor(()=>document.querySelector('[data-step="privacy"]'));
 await shared(false);
@@ -2478,13 +2478,13 @@ const client={
 };
 const {setAnalyticsClient,configureAnalytics,analyticsForCurrentSession}=await import('./src/web/lib/analytics.ts');
 const {setRequestAccount}=await import('./src/web/lib/api.ts');
-const {createElement,act}=await import('react');
-const {createRoot}=await import('react-dom/client');
+const { h,act,mountView,defineComponent } = await import('./tests/vue.ts');
+
 const {MessagePresentation}=await import('./src/web/components/message-presentation.tsx');
 const {ArtifactWorkspace}=await import('./src/web/components/artifact-drawer.tsx');
 const {MessageAttachments,conversationFiles}=await import('./src/web/components/attachment-card.tsx');
 const {FileActions}=await import('./src/web/components/file-actions.tsx');
-globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+
 setRequestAccount('synthetic-owner-one');
 setAnalyticsClient(client);
 const configuration={enabled:true,distinctId:'local:synthetic-owner-one',environment:'development'};
@@ -2495,17 +2495,17 @@ const privateValue='SYNTHETIC_PRIVATE_CANARY_89271';
 const common={version:1,title:privateValue,sources:[]};
 const chart={...common,type:'chart',chart:'bar',series:[{id:'private-series',label:privateValue,points:[{label:privateValue,value:89271}]}]};
 const diagram={...common,type:'diagram',nodes:[{id:'private-node',label:privateValue}],edges:[]};
-let root=createRoot(document.getElementById('root'));
+let root=mountView(document.getElementById('root'));
 const render=element=>act(async()=>root.render(element));
 const count=name=>events.filter(event=>event.event===name).length;
-await render(createElement(MessagePresentation,{value:chart,messageId:'private-message'}));
+await render(h(MessagePresentation,{value:chart,messageId:'private-message'}));
 check('UI2-not-mounted',count('presentation_viewed')===0);
 await act(async()=>visible('.message-presentation'));
-await render(createElement(MessagePresentation,{value:chart,messageId:'private-message'}));
+await render(h(MessagePresentation,{value:chart,messageId:'private-message'}));
 await act(async()=>visible('.message-presentation'));
 check('UI2-once',count('presentation_viewed')===1);
 Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
-await render(createElement(MessagePresentation,{value:diagram,messageId:'private-other-message'}));
+await render(h(MessagePresentation,{value:diagram,messageId:'private-other-message'}));
 await act(async()=>visible('.message-presentation'));
 check('UI2-hidden-tab',count('presentation_viewed')===1);
 Object.defineProperty(document,'visibilityState',{configurable:true,value:'visible'});
@@ -2514,7 +2514,7 @@ check('UI2-holdout',events.filter(event=>event.event==='presentation_viewed').ma
 const file={id:'00000000-0000-4000-8000-000000000001',url:'/api/artifacts/00000000-0000-4000-8000-000000000001',name:privateValue+'.txt',size:12,mimeType:'text/plain'};
 window.fetch=globalThis.fetch=async()=>new Response('Private file', {headers:{'content-type':'text/plain'}});
 Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}});
-const files=()=>createElement(ArtifactWorkspace,{files:[file],className:'test-workspace'},createElement(MessageAttachments,{attachments:[file]}));
+const files=()=>h(ArtifactWorkspace,{files:[file],className:'test-workspace'},h(MessageAttachments,{attachments:[file]}));
 await render(files());
 await act(async()=>visible('.attachment-card'));
 check('UI3-message-exposure',events.filter(event=>event.event==='artifact_viewed'&&event.properties.location==='message').length===1);
@@ -2532,7 +2532,7 @@ check('UI3-hidden-no-exposure',count('artifact_viewed')===beforeHidden);
 let rejectSave=false;
 let release;
 window.nodDesktop={fileAction:async()=>{if(rejectSave)throw new Error('Synthetic save failed');if(release===null)await new Promise(resolve=>{release=resolve})}};
-await render(createElement(FileActions,{item:file}));
+await render(h(FileActions,{item:file}));
 const save=()=>document.querySelector('button[aria-label^="Save "]');
 await act(async()=>save().click());
 check('UI4-native-save',events.filter(event=>event.event==='artifact_action'&&event.properties.action==='download').length===1);
@@ -2557,7 +2557,7 @@ client.capture('answer_choices_selected',{multiple:true,option_count:3,selected_
 check('UI7-choices-bounded',events.at(-1).properties.option_count===3&&events.at(-1).properties.selected_count===2&&!JSON.stringify(events.at(-1)).includes(privateValue)&&!JSON.stringify(events.at(-1)).includes(file.id));
 
 const presentationMessage={id:'private-presentation-message',attachments:[],presentation:chart};
-const presentationWorkspace=()=>createElement(ArtifactWorkspace,{files:conversationFiles([presentationMessage]),className:'test-workspace'},createElement(MessagePresentation,{value:chart,messageId:presentationMessage.id}));
+const presentationWorkspace=()=>h(ArtifactWorkspace,{files:conversationFiles([presentationMessage]),className:'test-workspace'},h(MessagePresentation,{value:chart,messageId:presentationMessage.id}));
 await render(presentationWorkspace());
 const beforePresentation=count('presentation_viewed');
 await act(async()=>visible('.message-presentation'));
@@ -2611,14 +2611,14 @@ test('app completion analytics preserve the originating entry and require an own
 import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 const dom=new JSDOM('<!doctype html><div id="root"></div>',{url:'http://127.0.0.1:51000/',pretendToBeVisual:true});
-Object.assign(globalThis,{window:dom.window,document:dom.window.document,IS_REACT_ACT_ENVIRONMENT:true,requestAnimationFrame:dom.window.requestAnimationFrame.bind(dom.window),cancelAnimationFrame:dom.window.cancelAnimationFrame.bind(dom.window)});
+Object.assign(globalThis,{window:dom.window,document:dom.window.document,requestAnimationFrame:dom.window.requestAnimationFrame.bind(dom.window),cancelAnimationFrame:dom.window.cancelAnimationFrame.bind(dom.window)});
 for(const name of ['Node','Element','HTMLElement','Event','CustomEvent'])globalThis[name]=dom.window[name];
 Object.defineProperty(globalThis,'navigator',{configurable:true,value:dom.window.navigator});
 const channels=[];
 globalThis.BroadcastChannel=class{constructor(){channels.push(this)}close(){}};
 window.open=()=>({opener:null,closed:false,close(){this.closed=true},location:{href:''}});
-const {createElement,act}=await import('react');
-const {createRoot}=await import('react-dom/client');
+const { h,act,mountView,defineComponent } = await import('./tests/vue.ts');
+
 const {useAppSignIn}=await import('./src/web/hooks/use-app-sign-in.ts');
 const {setAnalyticsClient,configureAnalytics}=await import('./src/web/lib/analytics.ts');
 const {setRequestAccount}=await import('./src/web/lib/api.ts');
@@ -2638,24 +2638,24 @@ window.fetch=globalThis.fetch=async(path,options)=>{
  return response();
 };
 let signIn;
-function Test(){signIn=useAppSignIn({entry:'onboarding',name:()=> 'Private account',onSettled(){}});return createElement('button',{onClick:()=>void signIn.connect({service:'gmail'})},'Connect')}
-const root=createRoot(document.getElementById('root'));
-await act(async()=>root.render(createElement(Test)));
+const Test=defineComponent(()=>{signIn=useAppSignIn(()=> ({entry:'onboarding',name:()=> 'Private account',onSettled(){}}));return ()=>h('button',{onClick:()=>void signIn.value.connect({service:'gmail'})},'Connect')})
+const root=mountView(document.getElementById('root'));
+await act(async()=>root.render(h(Test)));
 const settle=async condition=>{for(let i=0;i<60&&!condition();i++)await act(async()=>{await new Promise(resolve=>setTimeout(resolve,10))});assert.ok(condition())};
 const start=()=>act(async()=>document.querySelector('button').click());
 const completions=()=>captured.filter(event=>event.event==='app_connection_completed');
 await start();await settle(()=>checks===1);assert.equal(completions().length,0);
 await act(async()=>channels[0].onmessage({data:{connection:'connected',service:'gmail',attempt}}));
 await settle(()=>checks===2);assert.equal(completions().length,0,'an unverified broadcast must not become a successful conversion');
-await start();await settle(()=>checks===3);await act(async()=>signIn.cancel());assert.equal(completions().length,0);
+await start();await settle(()=>checks===3);await act(async()=>signIn.value.cancel());assert.equal(completions().length,0);
 connected=true;await start();await settle(()=>completions().length===1);
 assert.deepEqual(completions()[0].properties.entry,'onboarding');
 connected=false;failure='Sign-in could not finish: invalid_request: Synthetic refusal';
-await start();await settle(()=>signIn.error===failure);
+await start();await settle(()=>signIn.value.error===failure);
 failure=undefined;const polled=checks;await start();await settle(()=>checks>polled);
 failure='Sign-in could not finish: Synthetic exchange failure';
 await act(async()=>channels[0].onmessage({data:{connection:'failed',service:'gmail',attempt}}));
-await settle(()=>signIn.error===failure);failure=undefined;
+await settle(()=>signIn.value.error===failure);failure=undefined;
 delay=true;release=undefined;await start();await settle(()=>release);
 setRequestAccount('other-owner');await act(async()=>release());assert.equal(completions().length,1);
 await act(async()=>root.unmount());configureAnalytics(undefined);dom.window.close();
@@ -2673,14 +2673,14 @@ test('app discovery redirects and managed chat links preserve confirmed connecti
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
 const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://127.0.0.1:51000/', pretendToBeVisual: true });
-Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: dom.window.getComputedStyle.bind(dom.window), requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) });
+Object.assign(globalThis, { window: dom.window, document: dom.window.document,  getComputedStyle: dom.window.getComputedStyle.bind(dom.window), requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) });
 for (const name of ['Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLButtonElement', 'Event', 'KeyboardEvent', 'CustomEvent', 'MutationObserver', 'NodeFilter', 'DocumentFragment', 'FormData']) globalThis[name] = dom.window[name];
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
 window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
 window.open = () => ({ opener: null, closed: false, close() { this.closed = true; }, document: { title: '', body: { textContent: '' } }, location: { href: '' } });
 globalThis.BroadcastChannel = class { close() {} };
-const { createElement, act, useState, StrictMode } = await import('react');
-const { createRoot } = await import('react-dom/client');
+const {  h, act, shallowRef, Fragment ,mountView,defineComponent } = await import('./tests/vue.ts');
+
 const { useAppSignIn } = await import('./src/web/hooks/use-app-sign-in.ts');
 const { AppDiscoveryDialog } = await import('./src/web/components/app-discovery-dialog.tsx');
 const { SetupActions } = await import('./src/web/components/setup-link.tsx');
@@ -2705,13 +2705,13 @@ window.fetch = globalThis.fetch = async (path, options) => {
   const hashes = JSON.parse(options.body).hashes;
   return Response.json({ completed: completed ? (wrongHash ? ['unmatched-hash'] : hashes) : [], apps: hashes.map((hash) => ({ hash, slug: 'gmail', name: 'Synthetic app', available: true })) });
 };
-function Redirect() {
-  const [discovery, setDiscovery] = useState();
-  const signIn = useAppSignIn({ entry: 'chat', name: () => 'Synthetic app', onSettled() {}, onSetup: (url) => setDiscovery(new URL(url, window.location.origin).searchParams.get('connect')) });
-  return discovery ? createElement(AppDiscoveryDialog, { id: discovery, onClose: () => setDiscovery(undefined), onConnected: () => setDiscovery(undefined) }) : createElement('button', { onClick: () => void signIn.connect({ service: 'gmail' }) }, 'Start connection');
-}
-const root = createRoot(document.getElementById('root'));
-const render = (value) => act(async () => root.render(createElement(StrictMode, null, value)));
+const Redirect = defineComponent(()=> {
+  const discovery=shallowRef();const setDiscovery=value=>discovery.value=value;
+  const signIn = useAppSignIn(()=> ({ entry: 'chat', name: () => 'Synthetic app', onSettled() {}, onSetup: (url) => setDiscovery(new URL(url, window.location.origin).searchParams.get('connect')) }));
+  return ()=>discovery.value ? h(AppDiscoveryDialog, { id: discovery.value, onClose: () => setDiscovery(undefined), onConnected: () => setDiscovery(undefined) }) : h('button', { onClick: () => void signIn.value.connect({ service: 'gmail' }) }, 'Start connection');
+})
+const root = mountView(document.getElementById('root'));
+const render = (value) => act(async () => root.render(h(Fragment, null, value)));
 const settle = async (condition) => { for (let i = 0; i < 80 && !condition(); i++) await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); }); assert.ok(Boolean(condition()), 'observable condition did not occur'); };
 const button = (text) => [...document.querySelectorAll('button')].find((value) => value.textContent.trim() === text);
 const completions = () => captured.filter((event) => event.event === 'app_connection_completed');
@@ -2720,7 +2720,7 @@ const submit = () => act(async () => {
   document.querySelector('[name="token"]').value = 'synthetic-token';
   document.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
 });
-await render(createElement(Redirect));
+await render(h(Redirect));
 await act(async () => button('Start connection').click());
 await settle(() => document.querySelector('form'));
 assert.equal(completions().length, 0);
@@ -2733,13 +2733,13 @@ assert.equal(completions().length, 1);
 assert.equal(completions()[0].properties.entry, 'chat');
 await render(null);
 appConnectionAnalytics('manage').transfer('00000000-0000-4000-8000-000000000812');
-await render(createElement(AppDiscoveryDialog, { id, onClose() {}, onConnected() {} }));
+await render(h(AppDiscoveryDialog, { id, onClose() {}, onConnected() {} }));
 await settle(() => document.querySelector('form'));
 await submit();
 assert.equal(completions().at(-1).properties.entry, 'apps');
 await render(null);
 const href = 'https://example.test/owned-setup';
-await render(createElement(SetupActions, { actions: [{ href, setup: 'app', label: 'Synthetic app' }] }));
+await render(h(SetupActions, { actions: [{ href, setup: 'app', label: 'Synthetic app' }] }));
 await settle(() => statusCalls > 0 && button('Connect'));
 const beforeManaged = completions().length;
 await act(async () => button('Connect').click());
@@ -2755,7 +2755,7 @@ await act(async () => window.dispatchEvent(new Event('focus')));
 assert.equal(completions().length, beforeManaged + 1);
 await render(null);
 appConnectionAnalytics('manage').transfer(id);
-await render(createElement(AppDiscoveryDialog, { id, onClose() {}, onConnected() {} }));
+await render(h(AppDiscoveryDialog, { id, onClose() {}, onConnected() {} }));
 await settle(() => document.querySelector('form'));
 delayed = true; await submit(); await settle(() => release);
 const beforeOwner = completions().length;
@@ -2764,7 +2764,7 @@ await act(async () => release());
 assert.equal(completions().length, beforeOwner);
 await render(null);
 appConnectionAnalytics('manage').transfer(id);
-await render(createElement(AppDiscoveryDialog, { id, onClose() {}, onConnected() {} }));
+await render(h(AppDiscoveryDialog, { id, onClose() {}, onConnected() {} }));
 await settle(() => document.querySelector('form'));
 release = undefined; await submit(); await settle(() => release);
 configureAnalytics(undefined);
@@ -2797,7 +2797,7 @@ Object.assign(globalThis, {
   window: dom.window,
   document: dom.window.document,
   indexedDB: new IDBFactory(),
-  IS_REACT_ACT_ENVIRONMENT: true,
+
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
@@ -2843,17 +2843,17 @@ let reopened = false;
 const pollDelay = (delay) => reopened && posts === 1 && statusChecks < 2 && (delay === 2000 || delay >= 8000) ? 10 : delay;
 globalThis.setTimeout = (callback, delay, ...args) => nativeSetTimeout(callback, pollDelay(delay), ...args);
 
-const { createElement, act, useState } = await import('react');
-const { createRoot } = await import('react-dom/client');
+const {  h, act, shallowRef ,mountView,defineComponent } = await import('./tests/vue.ts');
+
 const { FeedbackDialog } = await import('./src/web/components/feedback.tsx');
 let setDialogOpen;
-function Fixture() {
-  const [open, setOpen] = useState(true);
+const Fixture=defineComponent(()=>{
+ const open=shallowRef(true);const setOpen=value=>open.value=value;
   setDialogOpen = setOpen;
-  return createElement(FeedbackDialog, { ownerId, open, onOpenChange: setOpen, returnFocus: () => null });
-}
-let root = createRoot(document.getElementById('root'));
-await act(async () => root.render(createElement(Fixture)));
+  return ()=>h(FeedbackDialog, { ownerId, open:open.value, onOpenChange: setOpen, returnFocus: () => null });
+})
+let root = mountView(document.getElementById('root'));
+await act(async () => root.render(h(Fixture)));
 const submit = () => document.querySelector('.feedback-form button[type="submit"]');
 const settle = async (condition) => {
   for (let attempt = 0; attempt < 500 && !condition(); attempt++)
@@ -2867,8 +2867,8 @@ assert.equal(submit().disabled, true);
 await act(async () => root.unmount());
 assert.equal(statusChecks, 0);
 reopened = true;
-root = createRoot(document.getElementById('root'));
-await act(async () => root.render(createElement(Fixture)));
+root = mountView(document.getElementById('root'));
+await act(async () => root.render(h(Fixture)));
 await settle(() => statusChecks >= 2 && !readFeedbackPending(pendingKey));
 assert.equal(posts, 1);
 await act(async () => root.unmount());
@@ -2887,8 +2887,8 @@ let releaseStatus;
 globalThis.fetch = (path, options) => path === '/api/feedback/' + discardedId
   ? new Promise((resolve) => { releaseStatus = () => resolve(Response.json({ submissionId: discardedId, status: 'unknown' })); })
   : previousFetch(path, options);
-root = createRoot(document.getElementById('root'));
-await act(async () => root.render(createElement(Fixture)));
+root = mountView(document.getElementById('root'));
+await act(async () => root.render(h(Fixture)));
 const footerDiscard = () => document.querySelector('.feedback-footer-actions button');
 const statusButton = () => document.querySelector('.feedback-form > .feedback-send-notice[role="alert"] > button.feedback-text-action');
 const confirmDiscard = () => document.querySelector('.feedback-draft-actions button:last-child');
@@ -2937,9 +2937,9 @@ globalThis.location=window.location;
 globalThis.ResizeObserver=class{observe(){}disconnect(){}};
 HTMLElement.prototype.scrollIntoView=function(){};
 window.matchMedia=()=>({matches:true,addEventListener(){},removeEventListener(){}});
-globalThis.IS_REACT_ACT_ENVIRONMENT=true;
-const {createElement,act}=await import('react');
-const {createRoot}=await import('react-dom/client');
+
+const { h,act,mountView,defineComponent } = await import('./tests/vue.ts');
+
 const {setAnalyticsClient,configureAnalytics}=await import('./src/web/lib/analytics.ts');
 const {setRequestAccount}=await import('./src/web/lib/api.ts');
 const events=[];
@@ -2953,20 +2953,20 @@ try {
 const checks=[];
 const check=(id,value)=>checks.push({id,status:value?'pass':'fail'});
 const count=(name)=>events.filter(item=>item.event===name).length;
-let root=createRoot(document.getElementById('root'));
+let root=mountView(document.getElementById('root'));
 const render=element=>act(async()=>root.render(element));
 const settle=()=>act(async()=>new Promise(resolve=>setTimeout(resolve,5)));
 const waitFor=async condition=>{for(let at=0;at<60&&!condition();at++)await settle();assert.ok(condition(),'fixture settled')};
 const click=element=>act(async()=>element.click());
 const button=text=>[...document.querySelectorAll('button')].find(item=>item.textContent.trim()===text);
-const remount=async element=>{await act(async()=>root.unmount());root=createRoot(document.getElementById('root'));await render(element)};
+const remount=async element=>{await act(async()=>root.unmount());root=mountView(document.getElementById('root'));await render(element)};
 let persisted={theme:'system',resolvedTheme:'light',notifications:false,launchAtLogin:false,onboardingPreferenceStep:'complete'};
 let nativeMode='ok',releaseNative;
 window.nodDesktop={getSettings:async()=>({...persisted}),onPreferences:()=>()=>{},saveSettings:async change=>{if(nativeMode==='fail')throw new Error('Synthetic native failure');if(nativeMode==='hold')await new Promise(resolve=>releaseNative=resolve);if(nativeMode!=='ignore')persisted={...persisted,...change};return {...persisted}}};
 const {useDesktopSettings}=await import('./src/web/components/desktop-settings.tsx');
 let native;
-function Native(){native=useDesktopSettings();return null}
-await render(createElement(Native));await waitFor(()=>native.settings);
+const Native=defineComponent(()=>{const state=useDesktopSettings();return ()=>{native=state.value;return null}})
+await render(h(Native));await waitFor(()=>native.settings);
 for(const change of [{theme:'dark'},{launchAtLogin:true},{notifications:true}])await act(async()=>native.save(change));
 check('LS1-saved',count('local_setting_changed')===3);
 const nativeCount=count('local_setting_changed');
@@ -3002,27 +3002,27 @@ await sessionStore.refresh();restore();
 const {BrowserNotificationSettings}=await import('./src/web/components/browser-notifications.tsx');
 const {Notifications}=await import('./src/web/pages/onboarding/steps/notifications.tsx');
 const notice=()=>document.querySelector('[role="switch"][aria-label="Notifications"]');
-await remount(createElement(BrowserNotificationSettings,{ownerId:owner}));
+await remount(h(BrowserNotificationSettings,{ownerId:owner}));
 const startNotifications=count('local_setting_changed');
 await click(notice());check('BN1-enabled',count('local_setting_changed')===startNotifications+1);
 await click(button('Send test notification'));check('BN1-test-not-change',count('local_setting_changed')===startNotifications+1);
 await click(notice());check('BN1-disabled',count('local_setting_changed')===startNotifications+2);
 window.localStorage.removeItem('nod.browser-notifications.'+owner);
-await remount(createElement(Notifications,{ownerId:owner,arrived:'back',onNext(){},onBack(){}}));
+await remount(h(Notifications,{ownerId:owner,arrived:'back',onNext(){},onBack(){}}));
 await click(button('Not now'));check('BN1-dismissed',count('local_setting_changed')===startNotifications+3);
-await remount(createElement(BrowserNotificationSettings,{ownerId:owner}));
+await remount(h(BrowserNotificationSettings,{ownerId:owner}));
 permission='default';await click(notice());await waitFor(()=>releasePermission);
 check('BN2-denied-trigger',permissionRequests===1&&notice().disabled);
 await act(async()=>releasePermission('denied'));
 check('BN2-denied',permission==='denied'&&notice().disabled&&count('local_setting_changed')===startNotifications+3);
-permission='default';await remount(createElement(BrowserNotificationSettings,{ownerId:owner}));
+permission='default';await remount(h(BrowserNotificationSettings,{ownerId:owner}));
 assert.equal(notice().disabled,false);
 releasePermission=undefined;await click(notice());await waitFor(()=>releasePermission);
 check('BN2-consent-trigger',permissionRequests===2&&permission==='default'&&notice().disabled);
 configureAnalytics(undefined);configureAnalytics(config,'web');await act(async()=>releasePermission('granted'));
 check('BN2-consent-fence',permission==='granted'&&window.localStorage.getItem('nod.browser-notifications.'+owner)==='enabled'&&count('local_setting_changed')===startNotifications+3);
 permission='default';window.localStorage.removeItem('nod.browser-notifications.'+owner);
-await remount(createElement(BrowserNotificationSettings,{ownerId:owner}));
+await remount(h(BrowserNotificationSettings,{ownerId:owner}));
 assert.equal(notice().disabled,false);
 releasePermission=undefined;await click(notice());await waitFor(()=>releasePermission);
 check('BN2-owner-trigger',permissionRequests===3&&permission==='default'&&notice().disabled);
@@ -3033,7 +3033,7 @@ const {MessageBubble}=await import('./src/web/components/message.tsx');
 const message={id:'00000000-0000-4000-8000-000000000711',role:'assistant',text:'SYNTHETIC_PRIVATE_COPY_89271',createdAt:new Date().toISOString(),attachments:[],reactions:[]};
 let copyMode='fail',releaseCopy;
 Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{if(copyMode==='fail')throw new Error('Synthetic clipboard failure');if(copyMode==='hold')await new Promise(resolve=>releaseCopy=resolve)}}});
-await remount(createElement(MessageBubble,{message}));
+await remount(h(MessageBubble,{message}));
 const copy=()=>document.querySelector('button[aria-label="Copy message"],button[aria-label="Message copied"]')??document.querySelector('button[aria-label="Copy"]');
 assert.ok(copy(),'copy control exists');
 const copyStart=count('message_action');
@@ -3046,7 +3046,7 @@ check('CP2-consent-fence',count('message_action')===copyStart+1);
 await click(copy());setRequestAccount('synthetic-another-owner');await act(async()=>releaseCopy());
 check('CP2-owner-fence',count('message_action')===copyStart+1);restore();
 const {BrowserHandoff}=await import('./src/web/components/browser-handoff.tsx');
-const handoff=()=>createElement(BrowserHandoff,{turnId:'00000000-0000-4000-8000-000000000712'});
+const handoff=()=>h(BrowserHandoff,{turnId:'00000000-0000-4000-8000-000000000712'});
 await remount(handoff());
 const startHandoff=count('browser_handoff_action');
 await click(button('Return to Nod'));check('BH1-rejected',count('browser_handoff_action')===startHandoff);
@@ -3077,7 +3077,7 @@ const reuseEvents=()=>events.filter(event=>event.event==='artifact_action'&&even
 const artifact={id:'00000000-0000-4000-8000-000000000713',url:'/api/artifacts/00000000-0000-4000-8000-000000000713',name:'SYNTHETIC_PRIVATE_COPY_89271.txt',mimeType:'text/plain',size:12};
 let nativeAction='open',rejectFile=false;
 window.nodDesktop={fileMenu:async()=>nativeAction,fileAction:async()=>{if(rejectFile)throw new Error('Synthetic native action failure')}};
-await remount(createElement(FileActions,{item:artifact,location:'drawer'}));
+await remount(h(FileActions,{item:artifact,location:'drawer'}));
 const fileMenu=()=>document.querySelector('button[aria-label^="File actions"]');
 const artifactStart=count('artifact_action');
 rejectFile=true;await click(fileMenu());check('FA1-rejected',count('artifact_action')===artifactStart);
@@ -3093,7 +3093,7 @@ check('FA2-unowned-rejected',reuseFile({...artifact,url:'https://private.example
 delete window.nodDesktop;
 const {ChatTools}=await import('./src/web/components/chat-tools.tsx');
 const {ArtifactDrawerContext}=await import('./src/web/components/artifact-context.tsx');
-await remount(createElement(ArtifactDrawerContext.Provider,{value:{selectedId:artifact.id,open(){},setDrafts(){}}},createElement(ChatTools,{files:[artifact]})));
+await remount(h(ArtifactDrawerContext.Provider,{value:{selectedId:artifact.id,open(){},setDrafts(){}}},h(ChatTools,{files:[artifact]})));
 await act(async()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,bubbles:true,cancelable:true})));
 await waitFor(()=>button('Use selected file in message'));
 const commandStart=reuseEvents().length;
@@ -3154,7 +3154,7 @@ Object.defineProperty(globalThis,'navigator',{configurable:true,value:dom.window
 globalThis.requestAnimationFrame=window.requestAnimationFrame.bind(window);
 globalThis.cancelAnimationFrame=window.cancelAnimationFrame.bind(window);
 globalThis.location=window.location;
-globalThis.IS_REACT_ACT_ENVIRONMENT=true;
+
 globalThis.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};
 globalThis.IntersectionObserver=class{observe(){}unobserve(){}disconnect(){}};
 const rect={x:0,y:0,left:0,top:0,right:0,bottom:0,width:0,height:0};
@@ -3165,8 +3165,8 @@ HTMLElement.prototype.scrollTo=()=>{};
 dom.window.Range.prototype.getBoundingClientRect=()=>rect;
 dom.window.Range.prototype.getClientRects=()=>[];
 window.matchMedia=()=>({matches:true,addEventListener(){},removeEventListener(){}});
-const {act,createElement}=await import('react');
-const {createRoot}=await import('react-dom/client');
+const { act,h,mountView,defineComponent } = await import('./tests/vue.ts');
+
 const {setAnalyticsClient,configureAnalytics}=await import('./src/web/lib/analytics.ts');
 const {setRequestAccount}=await import('./src/web/lib/api.ts');
 const events=[],dispatches=[],renewals=[],uploads=[],checks=[];
@@ -3195,11 +3195,11 @@ window.fetch=globalThis.fetch=async(url,options={})=>{
 };
 window.addEventListener('nod:attach-artifact',event=>dispatches.push(event.detail));
 const {Chat}=await import('./src/web/pages/chat.tsx');
-const root=createRoot(document.getElementById('root'));
+const root=mountView(document.getElementById('root'));
 const state={threadId:'drop-thread',turns:[],activity:[],tasks:[],verificationRequests:[],configuration:{llmReady:true},messages:[{id:'drop-message',role:'assistant',text:'Synthetic message',turnId:null,createdAt:'2026-10-31T12:00:00Z',attachments:[]}]};
 const keepAlive=setInterval(()=>{},1000);
 try {
-await act(async()=>root.render(createElement(Chat,{ownerId:'drop-owner',state,streams:{},refresh:async()=>{},resetConversation:async()=>state.threadId})));
+await act(async()=>root.render(h(Chat,{ownerId:'drop-owner',state,streams:{},refresh:async()=>{},resetConversation:async()=>state.threadId})));
 const settle=()=>act(async()=>new Promise(resolve=>setTimeout(resolve,5)));
 const waitFor=async condition=>{for(let at=0;at<100&&!condition();at++)await settle();assert.ok(condition(),'drop fixture settled')};
 const editor=()=>document.querySelector('.composer [contenteditable]');

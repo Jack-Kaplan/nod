@@ -1,24 +1,24 @@
-import { Tooltip } from './tooltip';
+import { commonText } from '../strings/common';
+import { mediaText } from '../strings/media';
+import { setter, onChanges, defineView, Suspense } from '../lib/view';
 import {
-  lazy,
-  Suspense,
-  useCallback,
-  useEffect,
   useId,
-  useMemo,
-  useState,
-  type ReactElement,
-  type ReactNode,
-} from 'react';
-import Markdown from 'react-markdown';
+  shallowRef,
+  computed,
+  defineAsyncComponent,
+  type VNode,
+  type VNodeChild,
+} from 'vue';
+import { Tooltip } from '../design/tooltip';
+import Markdown from './markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkLinkDestinations } from '../lib/markdown';
-import { ExternalLink, FileText, Folder } from './icons';
+import { ExternalLink, FileText, Folder } from '../design/icons';
 import { safeMessageLink } from '../lib/message-links';
 import { formatNumber } from '../lib/date-format';
 import { fileSize, textPreviewBytes } from '../lib/attachment-kind';
 import { csvDelimiter, expandedBytes, expandedSize } from '../lib/convert';
-import { ownedArtifactUrl } from '../lib/attachment-url';
+
 import type { ImagePreview } from './attachment-images';
 import { FileGlyph } from './attachment-glyph';
 import { CodeView, codeLanguage, formatJson } from './attachment-code';
@@ -30,8 +30,7 @@ import {
   sandboxedDocument,
 } from './attachment-frame';
 import { SlidesView } from './attachment-slides';
-import { Tabs } from './tabs';
-
+import { Tabs } from '../design/tabs';
 type DataKind =
   | 'markdown'
   | 'text'
@@ -42,8 +41,13 @@ type DataKind =
   | 'presentation'
   | 'archive'
   | 'n8n-workflow';
-type Sheet = { name: string; rows: string[][]; header: boolean; total: number; columns: number };
-
+type Sheet = {
+  name: string;
+  rows: string[][];
+  header: boolean;
+  total: number;
+  columns: number;
+};
 const previewRows = 202;
 const previewColumns = 100;
 const previewCellLength = 10_000;
@@ -58,22 +62,20 @@ const limits: Record<DataKind, number> = {
   archive: 100_000_000,
   'n8n-workflow': textPreviewBytes,
 };
-const WorkflowCanvas = lazy(() => import('./n8n-canvas'));
+const WorkflowCanvas = defineAsyncComponent(() => import('./n8n-canvas'));
 const numberLike = /^[-+(]?[$€£¥]?\s?\d[\d,.\s]*%?\)?(?:\s?[$€£¥]|\s?[A-Z]{3})?$/;
-
 import { PreviewLoading, PreviewUnavailable } from './attachment-status';
 export { PreviewLoading, PreviewUnavailable };
-
 function SpreadsheetLink({ href }: { href: string }) {
   const host = new URL(href).hostname;
   return (
     <Tooltip content={href}>
       <a
-        className="attachment-table-link"
+        class="attachment-table-link"
         href={href}
         target="_blank"
         rel="noopener noreferrer"
-        aria-label={`Open ${host}`}
+        aria-label={mediaText.openHost(String(host))}
       >
         {host}
         <ExternalLink size={16} aria-hidden="true" />
@@ -81,7 +83,6 @@ function SpreadsheetLink({ href }: { href: string }) {
     </Tooltip>
   );
 }
-
 function SpreadsheetCell({ value }: { value: string }) {
   const parts = value.split(/[;\n]\s*(?=https?:\/\/)/i);
   if (parts.length > 1) {
@@ -89,7 +90,7 @@ function SpreadsheetCell({ value }: { value: string }) {
     const links = parts.map((part) => safeMessageLink(part.trim(), window.location.origin));
     if (links.some((link) => link?.kind !== 'external')) return value;
     return (
-      <span className="attachment-table-links">
+      <span class="attachment-table-links">
         {links.map((link, index) => (
           <SpreadsheetLink href={link!.href} key={`${link!.href}:${index}`} />
         ))}
@@ -100,7 +101,6 @@ function SpreadsheetCell({ value }: { value: string }) {
   if (link?.kind !== 'external') return value;
   return <SpreadsheetLink href={link.href} />;
 }
-
 function parseCsv(text: string, delimiter: string) {
   const rows: string[][] = [];
   let row: string[] = [];
@@ -132,14 +132,16 @@ function parseCsv(text: string, delimiter: string) {
       if (cell.length < previewCellLength) cell += char;
     }
   }
-  if (quoted) throw new Error('Invalid CSV');
+  if (quoted) throw new Error(mediaText.invalidCsv);
   if (row.length || cellStarted) {
     total += 1;
     if (rows.length < previewRows) rows.push([...row, cell].slice(0, previewColumns));
   }
-  return { rows, total };
+  return {
+    rows,
+    total,
+  };
 }
-
 function columnName(index: number) {
   let value = index + 1;
   let label = '';
@@ -150,62 +152,81 @@ function columnName(index: number) {
   }
   return label;
 }
-
-function SheetView({ sheets, onDetail }: { sheets: Sheet[]; onDetail(detail: string): void }) {
+const SheetView = defineView(function SheetView(props: {
+  sheets: Sheet[];
+  onDetail(detail: string): void;
+}) {
   const tabsId = useId();
-  const [selected, setSelected] = useState(0);
-  const multiple = sheets.length > 1;
-  const sheet = sheets[selected];
-  const width = Math.max(0, ...sheet.rows.map((row) => row.length));
-  const headings = Array.from({ length: width }, (_, index) =>
-    sheet.header ? sheet.rows[0]?.[index] || columnName(index) : columnName(index),
+  const selected = shallowRef(0);
+
+  const multiple = computed(() => props.sheets.length > 1);
+  const sheet = computed(() => props.sheets[selected.value]);
+  const width = computed(() => Math.max(0, ...sheet.value.rows.map((row) => row.length)));
+  const headings = computed(() =>
+    Array.from(
+      {
+        length: width.value,
+      },
+      (_, index) =>
+        sheet.value.header ? sheet.value.rows[0]?.[index] || columnName(index) : columnName(index),
+    ),
   );
-  const rows = (sheet.header ? sheet.rows.slice(1) : sheet.rows).slice(0, 200);
-  const total = Math.max(0, sheet.header ? sheet.total - 1 : sheet.total);
-  const numeric = headings.map((_, column) => {
-    const values = rows.map((row) => row[column]?.trim() ?? '').filter(Boolean);
-    return (
-      values.length > 0 &&
-      values.filter((value) => numberLike.test(value)).length >= values.length * 0.8
-    );
-  });
-  useEffect(
+  const rows = computed(() =>
+    (sheet.value.header ? sheet.value.rows.slice(1) : sheet.value.rows).slice(0, 200),
+  );
+  const total = computed(() =>
+    Math.max(0, sheet.value.header ? sheet.value.total - 1 : sheet.value.total),
+  );
+  const numeric = computed(() =>
+    headings.value.map((_, column) => {
+      const values = rows.value.map((row) => row[column]?.trim() ?? '').filter(Boolean);
+      return (
+        values.length > 0 &&
+        values.filter((value) => numberLike.test(value)).length >= values.length * 0.8
+      );
+    }),
+  );
+  onChanges(
+    () => [props.onDetail, total.value, sheet.value.columns],
     () =>
-      onDetail(
-        `${formatNumber(total)} ${total === 1 ? 'row' : 'rows'} · ${formatNumber(sheet.columns)} ${sheet.columns === 1 ? 'column' : 'columns'}`,
+      props.onDetail(
+        `${formatNumber(total.value)} ${total.value === 1 ? 'row' : 'rows'} · ${formatNumber(sheet.value.columns)} ${sheet.value.columns === 1 ? 'column' : 'columns'}`,
       ),
-    [onDetail, total, sheet.columns],
   );
-  return (
-    <div className="artifact-sheet">
-      {width ? (
+  return () => (
+    <div class="artifact-sheet">
+      {width.value ? (
         <div
-          className="artifact-sheet-scroll"
+          class="artifact-sheet-scroll"
           id={`${tabsId}-content`}
-          role={multiple ? 'tabpanel' : 'region'}
-          aria-label={multiple ? undefined : sheet.name}
-          aria-labelledby={multiple ? `${tabsId}-${selected}` : undefined}
-          tabIndex={0}
+          role={multiple.value ? 'tabpanel' : 'region'}
+          aria-label={multiple.value ? undefined : sheet.value.name}
+          aria-labelledby={multiple.value ? `${tabsId}-${selected.value}` : undefined}
+          tabindex={0}
           data-artifact-scroll=""
         >
           <table>
             <thead>
               <tr>
-                <th aria-label="Row number" />
-                {headings.map((heading, index) => (
-                  <th key={index} scope="col" className={numeric[index] ? 'is-number' : undefined}>
+                <th aria-label={mediaText.rowNumber} />
+                {headings.value.map((heading, index) => (
+                  <th
+                    key={index}
+                    scope="col"
+                    class={numeric.value[index] ? 'is-number' : undefined}
+                  >
                     {heading}
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody>
-              {rows.map((row, rowIndex) => (
+              {rows.value.map((row, rowIndex) => (
                 <tr key={rowIndex}>
                   <th scope="row">{rowIndex + 1}</th>
-                  {headings.map((_, column) => {
+                  {headings.value.map((_, column) => {
                     const cell = (
-                      <td key={column} className={numeric[column] ? 'is-number' : undefined}>
+                      <td key={column} class={numeric.value[column] ? 'is-number' : undefined}>
                         <SpreadsheetCell value={row[column] ?? ''} />
                       </td>
                     );
@@ -221,40 +242,52 @@ function SheetView({ sheets, onDetail }: { sheets: Sheet[]; onDetail(detail: str
               ))}
             </tbody>
           </table>
-          {total > rows.length && (
-            <p className="artifact-sheet-limit">Showing the first {rows.length} rows.</p>
+          {total.value > rows.value.length && (
+            <p class="artifact-sheet-limit">
+              {mediaText.showingTheFirst}
+              {rows.value.length}
+              {mediaText.rows}
+            </p>
           )}
         </div>
       ) : (
         <div
-          className="artifact-empty"
+          class="artifact-empty"
           id={`${tabsId}-content`}
-          role={multiple ? 'tabpanel' : undefined}
-          aria-labelledby={multiple ? `${tabsId}-${selected}` : undefined}
-          tabIndex={multiple ? 0 : undefined}
+          role={multiple.value ? 'tabpanel' : undefined}
+          aria-labelledby={multiple.value ? `${tabsId}-${selected.value}` : undefined}
+          tabindex={multiple.value ? 0 : undefined}
         >
-          <span role="status">This sheet is empty.</span>
+          <span role="status">{mediaText.thisSheetIsEmpty}</span>
         </div>
       )}
-      {multiple && (
+      {multiple.value && (
         <Tabs
           id={tabsId}
           panelId={`${tabsId}-content`}
           className="artifact-sheet-tabs"
           size="compact"
-          label="Sheets"
-          value={String(selected)}
-          items={sheets.map((item, index) => ({ value: String(index), label: item.name }))}
-          onValueChange={(value) => setSelected(Number(value))}
+          label={mediaText.sheets}
+          value={String(selected.value)}
+          items={props.sheets.map((item, index) => ({
+            value: String(index),
+            label: item.name,
+          }))}
+          onValueChange={(value) => {
+            selected.value = Number(value);
+          }}
         />
       )}
     </div>
   );
-}
-
+});
 async function readWorkbook(buffer: ArrayBuffer): Promise<Sheet[]> {
   const { read, utils } = await import('@e965/xlsx');
-  const workbook = read(buffer, { type: 'array', cellText: true, sheetRows: previewRows });
+  const workbook = read(buffer, {
+    type: 'array',
+    cellText: true,
+    sheetRows: previewRows,
+  });
   return workbook.SheetNames.map((name) => {
     const sheet = workbook.Sheets[name];
     const range = sheet['!ref'] ? utils.decode_range(sheet['!ref']) : null;
@@ -263,7 +296,7 @@ async function readWorkbook(buffer: ArrayBuffer): Promise<Sheet[]> {
       range &&
       (!Number.isFinite(range.e.r) || !Number.isFinite(range.e.c) || range.e.r < 0 || range.e.c < 0)
     )
-      throw new Error('Invalid spreadsheet range');
+      throw new Error(mediaText.invalidSpreadsheetRange);
     const rows = range
       ? (
           utils.sheet_to_json(sheet, {
@@ -272,7 +305,10 @@ async function readWorkbook(buffer: ArrayBuffer): Promise<Sheet[]> {
             defval: '',
             blankrows: true,
             range: {
-              s: { r: 0, c: 0 },
+              s: {
+                r: 0,
+                c: 0,
+              },
               e: {
                 r: Math.min(range.e.r, previewRows - 1),
                 c: Math.min(range.e.c, previewColumns - 1),
@@ -301,9 +337,12 @@ async function readWorkbook(buffer: ArrayBuffer): Promise<Sheet[]> {
     };
   });
 }
-
-type Entry = { path: string; parts: string[]; folder: boolean; size: number };
-
+type Entry = {
+  path: string;
+  parts: string[];
+  folder: boolean;
+  size: number;
+};
 async function readArchive(buffer: ArrayBuffer) {
   const { unzipSync } = await import('fflate');
   const files: Entry[] = [];
@@ -338,30 +377,34 @@ async function readArchive(buffer: ArrayBuffer) {
       const leftFolder = index < left.length - 1 || a.folder;
       const rightFolder = index < right.length - 1 || b.folder;
       if (leftFolder !== rightFolder) return leftFolder ? -1 : 1;
-      return left[index].localeCompare(right[index], undefined, { numeric: true });
+      return left[index].localeCompare(right[index], undefined, {
+        numeric: true,
+      });
     }
     return left.length - right.length;
   });
 }
-
 function ArchiveView({ entries }: { entries: Entry[] }) {
   return (
-    <div className="artifact-archive" tabIndex={0} data-artifact-scroll="">
+    <div class="artifact-archive" tabindex={0} data-artifact-scroll="">
       <ul>
         {entries.map((entry) => {
           const parts = entry.parts;
           const name = parts[parts.length - 1];
           return (
-            <li key={entry.path} style={{ paddingLeft: `${12 + (parts.length - 1) * 20}px` }}>
+            <li
+              key={entry.path}
+              style={{
+                paddingLeft: `${12 + (parts.length - 1) * 20}px`,
+              }}
+            >
               {entry.folder ? (
                 <Folder size={16} aria-hidden="true" />
               ) : (
                 <FileGlyph name={name} mimeType="" />
               )}
-              <span className="artifact-archive-name">{name}</span>
-              {!entry.folder && (
-                <span className="artifact-archive-size">{fileSize(entry.size)}</span>
-              )}
+              <span class="artifact-archive-name">{name}</span>
+              {!entry.folder && <span class="artifact-archive-size">{fileSize(entry.size)}</span>}
             </li>
           );
         })}
@@ -369,10 +412,9 @@ function ArchiveView({ entries }: { entries: Entry[] }) {
     </div>
   );
 }
-
 function MarkdownView({ text }: { text: string }) {
   return (
-    <div className="artifact-prose" tabIndex={0} data-artifact-scroll="">
+    <div class="artifact-prose" tabindex={0} data-artifact-scroll="">
       <article>
         <Markdown
           remarkPlugins={[remarkGfm, remarkLinkDestinations]}
@@ -388,20 +430,23 @@ function MarkdownView({ text }: { text: string }) {
                 <span>{children}</span>
               );
             },
-            img: ({ alt }) => <span>{alt || 'Image'}</span>,
+            img: ({ alt }) => <span>{alt || commonText.image}</span>,
             pre: ({ children }) => {
-              const code = children as ReactElement<{ className?: string; children?: ReactNode }>;
-              const language = /language-([\w+-]+)/.exec(code?.props?.className ?? '')?.[1];
+              const code = children as VNode<{
+                className?: string;
+                children?: VNodeChild;
+              }>;
+              const language = /language-([\w+-]+)/.exec(code?.props?.class ?? '')?.[1];
               return (
                 <CodeView
-                  text={String(code?.props?.children ?? '')}
+                  text={String(code?.children ?? '')}
                   language={language ? codeLanguage(language) : null}
                   numbers={false}
                 />
               );
             },
             table: ({ children }) => (
-              <div className="artifact-prose-table">
+              <div class="artifact-prose-table">
                 <table>{children}</table>
               </div>
             ),
@@ -413,52 +458,45 @@ function MarkdownView({ text }: { text: string }) {
     </div>
   );
 }
-
-function DocumentView({
-  buffer,
-  name,
-  stage,
-  onDetail,
-  onError,
-}: {
+const DocumentView = defineView(function DocumentView(props: {
   buffer: ArrayBuffer;
   name: string;
   stage: string;
   onDetail(detail: string): void;
   onError(): void;
 }) {
-  const [html, setHtml] = useState<string | null>(null);
-  useEffect(() => {
-    let active = true;
-    void documentHtml(buffer)
-      .then(({ html, words }) => {
-        if (!active) return;
-        setHtml(html);
-        onDetail(`${formatNumber(words)} ${words === 1 ? 'word' : 'words'}`);
-      })
-      .catch(() => {
-        if (active) onError();
-      });
-    return () => {
-      active = false;
-    };
-  }, [buffer, onDetail, onError]);
-  const page = useMemo(() => (html === null ? null : documentFrame(html, stage)), [html, stage]);
-  return page === null ? (
-    <PreviewLoading />
-  ) : (
-    <SandboxedFrame html={page} title={name} onLeave={onError} />
+  const html = shallowRef<string | null>(null);
+  const setHtml = setter(html);
+  onChanges(
+    () => [props.buffer, props.onDetail, props.onError],
+    () => {
+      let active = true;
+      void documentHtml(props.buffer)
+        .then(({ html, words }) => {
+          if (!active) return;
+          setHtml(html);
+          props.onDetail(`${formatNumber(words)} ${words === 1 ? 'word' : 'words'}`);
+        })
+        .catch(() => {
+          if (active) props.onError();
+        });
+      return () => {
+        active = false;
+      };
+    },
   );
-}
-
-export default function AttachmentData({
-  item,
-  kind,
-  mode,
-  stage,
-  thumbnail = false,
-  onDetail,
-}: {
+  const page = computed(() =>
+    html.value === null ? null : documentFrame(html.value, props.stage),
+  );
+  return () => {
+    return page.value === null ? (
+      <PreviewLoading />
+    ) : (
+      <SandboxedFrame html={page.value} title={props.name} onLeave={props.onError} />
+    );
+  };
+});
+const AttachmentData = defineView(function AttachmentData(props: {
   item: ImagePreview;
   kind: DataKind;
   mode: 'preview' | 'code';
@@ -466,65 +504,96 @@ export default function AttachmentData({
   thumbnail?: boolean;
   onDetail(detail: string): void;
 }) {
-  const [buffer, setBuffer] = useState<ArrayBuffer | null>(null);
-  const [content, setContent] = useState<
-    | { kind: 'text'; text: string }
-    | { kind: 'sheets'; sheets: Sheet[] }
-    | { kind: 'archive'; entries: Entry[] }
+  const thumbnail = computed(() => props.thumbnail ?? false);
+  const buffer = shallowRef<ArrayBuffer | null>(null);
+
+  const content = shallowRef<
+    | {
+        kind: 'text';
+        text: string;
+      }
+    | {
+        kind: 'sheets';
+        sheets: Sheet[];
+      }
+    | {
+        kind: 'archive';
+        entries: Entry[];
+      }
     | null
   >(null);
-  const [error, setError] = useState(false);
-  const [left, setLeft] = useState(false);
-  const fail = useCallback(() => setError(true), []);
-  useEffect(() => {
-    const controller = new AbortController();
-    setBuffer(null);
-    setContent(null);
-    setError(false);
-    setLeft(false);
-    if (item.size > limits[kind]) {
-      setError(true);
-      return () => controller.abort();
-    }
-    void (async () => {
-      try {
-        const response = await fetch(item.url, {
-          signal: controller.signal,
-          credentials: 'same-origin',
-        });
-        if (!response.ok) throw new Error('File unavailable');
-        const data = await response.arrayBuffer();
-        if (data.byteLength > limits[kind]) throw new Error('File too large');
-        if (
-          ['spreadsheet', 'document', 'presentation'].includes(kind) &&
-          (await expandedSize(data)) > expandedBytes
-        )
-          throw new Error('File too large');
-        const next =
-          kind === 'spreadsheet'
-            ? { kind: 'sheets' as const, sheets: await readWorkbook(data) }
-            : kind === 'archive'
-              ? { kind: 'archive' as const, entries: await readArchive(data) }
-              : kind === 'document' || kind === 'presentation'
-                ? null
-                : { kind: 'text' as const, text: new TextDecoder().decode(data) };
-        if (controller.signal.aborted) return;
-        setBuffer(data);
-        setContent(next);
-      } catch {
-        if (!controller.signal.aborted) setError(true);
+
+  const error = shallowRef(false);
+
+  const left = shallowRef(false);
+
+  const fail = () => {
+    error.value = true;
+  };
+  onChanges(
+    () => [props.item.url, props.item.size, props.kind],
+    () => {
+      const controller = new AbortController();
+      buffer.value = null;
+      content.value = null;
+      error.value = false;
+      left.value = false;
+      if (props.item.size > limits[props.kind]) {
+        error.value = true;
+        return () => controller.abort();
       }
-    })();
-    return () => controller.abort();
-  }, [item.url, item.size, kind]);
-  const text = content?.kind === 'text' ? content.text : null;
-  const csv = useMemo(() => {
-    if (kind !== 'csv' || text === null) return null;
+      void (async () => {
+        try {
+          const response = await fetch(props.item.url, {
+            signal: controller.signal,
+            credentials: 'same-origin',
+          });
+          if (!response.ok) throw new Error(mediaText.fileUnavailable);
+          const data = await response.arrayBuffer();
+          if (data.byteLength > limits[props.kind]) throw new Error(mediaText.fileTooLarge);
+          if (
+            ['spreadsheet', 'document', 'presentation'].includes(props.kind) &&
+            (await expandedSize(data)) > expandedBytes
+          )
+            throw new Error(mediaText.fileTooLarge);
+          const next =
+            props.kind === 'spreadsheet'
+              ? {
+                  kind: 'sheets' as const,
+                  sheets: await readWorkbook(data),
+                }
+              : props.kind === 'archive'
+                ? {
+                    kind: 'archive' as const,
+                    entries: await readArchive(data),
+                  }
+                : props.kind === 'document' || props.kind === 'presentation'
+                  ? null
+                  : {
+                      kind: 'text' as const,
+                      text: new TextDecoder().decode(data),
+                    };
+          if (controller.signal.aborted) return;
+          buffer.value = data;
+          content.value = next;
+        } catch {
+          if (!controller.signal.aborted) error.value = true;
+        }
+      })();
+      return () => controller.abort();
+    },
+  );
+  const text = computed(() => (content.value?.kind === 'text' ? content.value.text : null));
+  const csv = computed(() => {
+    if (props.kind !== 'csv' || text.value === null) return null;
     try {
-      const { rows, total } = parseCsv(text, csvDelimiter(text, item.name, item.mimeType ?? ''));
+      const { rows, total } = parseCsv(
+        text.value,
+        csvDelimiter(text.value, props.item.name, props.item.mimeType ?? ''),
+      );
       return [
         {
-          name: item.name,
+          name: props.item.name,
           rows,
           header: true,
           total,
@@ -534,100 +603,114 @@ export default function AttachmentData({
     } catch {
       return null;
     }
-  }, [kind, text, item.name, item.mimeType]);
-  const language = kind === 'html' ? 'html' : codeLanguage(item.name);
-  const source = useMemo(
-    () =>
-      text !== null && language === 'json' && !/\.(?:jsonl|ndjson)$/i.test(item.name)
-        ? formatJson(text)
-        : text,
-    [text, language, item.name],
+  });
+  const language = computed(() => (props.kind === 'html' ? 'html' : codeLanguage(props.item.name)));
+  const source = computed(() =>
+    text.value !== null &&
+    language.value === 'json' &&
+    !/\.(?:jsonl|ndjson)$/i.test(props.item.name)
+      ? formatJson(text.value)
+      : text.value,
   );
-  useEffect(() => {
-    if (content?.kind === 'archive') {
-      const files = content.entries.filter((entry) => !entry.folder);
-      onDetail(`${formatNumber(files.length)} ${files.length === 1 ? 'file' : 'files'}`);
-    } else if (source !== null && (kind === 'text' || mode === 'code')) {
-      const lines = source.replace(/\r?\n$/, '').split('\n').length;
-      onDetail(`${formatNumber(lines)} ${lines === 1 ? 'line' : 'lines'}`);
-    } else if (source !== null && kind === 'markdown') {
-      const words = source.split(/\s+/).filter(Boolean).length;
-      onDetail(`${formatNumber(words)} ${words === 1 ? 'word' : 'words'}`);
-    } else if (kind === 'html') onDetail('');
-  }, [content, source, kind, mode, onDetail]);
-  const frame = useMemo(
-    () => (kind === 'html' && text !== null ? sandboxedDocument(text, escapeForwarder) : null),
-    [kind, text],
+  onChanges(
+    () => [content.value, source.value, props.kind, props.mode, props.onDetail],
+    () => {
+      if (content.value?.kind === 'archive') {
+        const files = content.value.entries.filter((entry) => !entry.folder);
+        props.onDetail(`${formatNumber(files.length)} ${files.length === 1 ? 'file' : 'files'}`);
+      } else if (source.value !== null && (props.kind === 'text' || props.mode === 'code')) {
+        const lines = source.value.replace(/\r?\n$/, '').split('\n').length;
+        props.onDetail(`${formatNumber(lines)} ${lines === 1 ? 'line' : 'lines'}`);
+      } else if (source.value !== null && props.kind === 'markdown') {
+        const words = source.value.split(/\s+/).filter(Boolean).length;
+        props.onDetail(`${formatNumber(words)} ${words === 1 ? 'word' : 'words'}`);
+      } else if (props.kind === 'html') props.onDetail('');
+    },
   );
-  if (error || left || (kind === 'csv' && text !== null && !csv && mode === 'preview'))
-    return (
-      <PreviewUnavailable
-        item={item}
-        message={
-          left
-            ? 'This page tried to open a website'
-            : item.size > limits[kind]
-              ? 'This file is too large to preview'
-              : undefined
-        }
-      />
-    );
-  if (!buffer) return <PreviewLoading />;
-  if (kind === 'document')
-    return (
-      <DocumentView
-        buffer={buffer}
-        name={item.name}
-        stage={stage}
-        onDetail={onDetail}
-        onError={fail}
-      />
-    );
-  if (kind === 'presentation')
-    return <SlidesView buffer={buffer} onDetail={onDetail} onError={fail} />;
-  if (content?.kind === 'sheets') return <SheetView sheets={content.sheets} onDetail={onDetail} />;
-  if (content?.kind === 'archive')
-    return content.entries.length ? (
-      <ArchiveView entries={content.entries} />
-    ) : (
-      <PreviewUnavailable item={item} message="This archive is empty" />
-    );
-  if (source === null) return <PreviewLoading />;
-  if (!source.trim())
-    return (
-      <div className="artifact-empty" role="status">
-        <FileText size={32} aria-hidden="true" />
-        This file is empty.
-      </div>
-    );
-  if (kind === 'n8n-workflow' && mode === 'preview')
-    return (
-      <Suspense fallback={<PreviewLoading />}>
-        <WorkflowCanvas
-          text={source}
-          onDetail={onDetail}
-          fallback={<PreviewUnavailable item={item} />}
+  const frame = computed(() =>
+    props.kind === 'html' && text.value !== null
+      ? sandboxedDocument(text.value, escapeForwarder)
+      : null,
+  );
+  return () => {
+    if (
+      error.value ||
+      left.value ||
+      (props.kind === 'csv' && text.value !== null && !csv.value && props.mode === 'preview')
+    )
+      return (
+        <PreviewUnavailable
+          item={props.item}
+          message={
+            left.value
+              ? mediaText.thisPageTriedToOpenAWebsite
+              : props.item.size > limits[props.kind]
+                ? mediaText.thisFileIsTooLargeToPreview
+                : undefined
+          }
         />
-      </Suspense>
-    );
-  if (mode === 'code' || kind === 'text')
-    return (
-      <CodeView
-        text={source}
-        language={kind === 'markdown' || kind === 'csv' ? null : language}
-        wrap={kind === 'markdown' || (kind === 'text' && !language)}
-      />
-    );
-  if (kind === 'markdown') return <MarkdownView text={source} />;
-  if (kind === 'html' && frame)
-    return (
-      <SandboxedFrame
-        html={frame}
-        title={item.name}
-        scripts={!thumbnail}
-        onLeave={() => setLeft(true)}
-      />
-    );
-  if (csv) return <SheetView sheets={csv} onDetail={onDetail} />;
-  return <PreviewUnavailable item={item} />;
-}
+      );
+    if (!buffer.value) return <PreviewLoading />;
+    if (props.kind === 'document')
+      return (
+        <DocumentView
+          buffer={buffer.value}
+          name={props.item.name}
+          stage={props.stage}
+          onDetail={props.onDetail}
+          onError={fail}
+        />
+      );
+    if (props.kind === 'presentation')
+      return <SlidesView buffer={buffer.value} onDetail={props.onDetail} onError={fail} />;
+    if (content.value?.kind === 'sheets')
+      return <SheetView sheets={content.value.sheets} onDetail={props.onDetail} />;
+    if (content.value?.kind === 'archive')
+      return content.value.entries.length ? (
+        <ArchiveView entries={content.value.entries} />
+      ) : (
+        <PreviewUnavailable item={props.item} message="This archive is empty" />
+      );
+    if (source.value === null) return <PreviewLoading />;
+    if (!source.value.trim())
+      return (
+        <div class="artifact-empty" role="status">
+          <FileText size={32} aria-hidden="true" />
+          {mediaText.thisFileIsEmpty}
+        </div>
+      );
+    if (props.kind === 'n8n-workflow' && props.mode === 'preview')
+      return (
+        <Suspense fallback={<PreviewLoading />}>
+          <WorkflowCanvas
+            text={source.value}
+            onDetail={props.onDetail}
+            fallback={<PreviewUnavailable item={props.item} />}
+          />
+        </Suspense>
+      );
+    if (props.mode === 'code' || props.kind === 'text')
+      return (
+        <CodeView
+          text={source.value}
+          language={props.kind === 'markdown' || props.kind === 'csv' ? null : language.value}
+          wrap={props.kind === 'markdown' || (props.kind === 'text' && !language.value)}
+        />
+      );
+    if (props.kind === 'markdown') return <MarkdownView text={source.value} />;
+    if (props.kind === 'html' && frame.value)
+      return (
+        <SandboxedFrame
+          html={frame.value}
+          title={props.item.name}
+          scripts={!thumbnail.value}
+          onLeave={() => {
+            left.value = true;
+          }}
+        />
+      );
+    if (csv.value) return <SheetView sheets={csv.value} onDetail={props.onDetail} />;
+    return <PreviewUnavailable item={props.item} />;
+  };
+});
+export default AttachmentData;

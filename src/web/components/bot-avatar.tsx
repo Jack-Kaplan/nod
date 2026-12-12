@@ -1,12 +1,11 @@
-import { useRef } from 'react';
+import { defineView } from '../lib/view';
+import { computed, shallowRef, watchEffect } from 'vue';
 import { avatarUpload, type BotStatus } from '../../shared/bots';
 import { defaultNodClayAvatar, parseClayAvatar } from '../../shared/clay-avatar';
 import { clayStateOf, useClayAvailable, type ClayAvatarState } from '../lib/clay-avatar';
 import { BrandMark } from './brand';
 import { ClayAvatar } from './clay-avatar';
-
 type Size = 'sm' | 'md' | 'lg' | 'hero' | 'xl';
-
 const clayPixelSize: Record<Size, number> = {
   sm: 28,
   md: 38,
@@ -14,15 +13,7 @@ const clayPixelSize: Record<Size, number> = {
   hero: 84,
   xl: 136,
 };
-
-export function NodAvatar({
-  size = 'md',
-  state = 'idle',
-  ground = false,
-  pokeable = false,
-  paused = false,
-  bleed,
-}: {
+export const NodAvatar = defineView(function NodAvatar(props: {
   size?: Size;
   state?: ClayAvatarState;
   ground?: boolean;
@@ -30,50 +21,48 @@ export function NodAvatar({
   paused?: boolean;
   bleed?: number;
 }) {
+  const size = computed(() => props.size ?? 'md');
+  const state = computed(() => props.state ?? 'idle');
+  const ground = computed(() => props.ground ?? false);
+  const pokeable = computed(() => props.pokeable ?? false);
+  const paused = computed(() => props.paused ?? false);
   const available = useClayAvailable();
-  if (available) {
+  return () => {
+    if (available.value) {
+      return (
+        <span class={`av av-${size.value} av-clay`} aria-hidden="true">
+          <ClayAvatar
+            config={defaultNodClayAvatar}
+            state={state.value}
+            size={clayPixelSize[size.value]}
+            ground={ground.value}
+            pokeable={pokeable.value}
+            paused={paused.value}
+            bleed={props.bleed}
+          />
+        </span>
+      );
+    }
     return (
-      <span className={`av av-${size} av-clay`} aria-hidden="true">
-        <ClayAvatar
-          config={defaultNodClayAvatar}
-          state={state}
-          size={clayPixelSize[size]}
-          ground={ground}
-          pokeable={pokeable}
-          paused={paused}
-          bleed={bleed}
-        />
+      <span class={`av av-${size.value} av-nod`} aria-hidden="true">
+        <BrandMark />
       </span>
     );
-  }
-  return (
-    <span className={`av av-${size} av-nod`} aria-hidden="true">
-      <BrandMark />
-    </span>
-  );
+  };
+});
+function useChangeKey(source: () => string) {
+  const identity = computed(source);
+  const shown = shallowRef(identity.value);
+  const changed = shallowRef(false);
+  watchEffect(() => {
+    if (shown.value !== identity.value) {
+      shown.value = identity.value;
+      changed.value = true;
+    }
+  });
+  return computed(() => (changed.value ? identity.value : undefined));
 }
-
-function useChangeKey(signature: string) {
-  const shown = useRef(signature);
-  const changed = useRef(false);
-  if (shown.current !== signature) {
-    shown.current = signature;
-    changed.current = true;
-  }
-  return changed.current ? signature : undefined;
-}
-
-export function BotAvatar({
-  name,
-  avatar,
-  size = 'md',
-  status,
-  state,
-  ground = false,
-  pokeable = false,
-  paused = false,
-  bleed,
-}: {
+export const BotAvatar = defineView(function BotAvatar(props: {
   name: string;
   avatar: string;
   size?: Size;
@@ -84,45 +73,56 @@ export function BotAvatar({
   paused?: boolean;
   bleed?: number;
 }) {
+  const size = computed(() => props.size ?? 'md');
+  const ground = computed(() => props.ground ?? false);
+  const pokeable = computed(() => props.pokeable ?? false);
+  const paused = computed(() => props.paused ?? false);
   const available = useClayAvailable();
-  const clay = parseClayAvatar(avatar);
-  const image = avatarUpload(avatar) ? avatar : '';
-  const rawGlyph = avatar && !avatar.startsWith('clay:') ? avatar : '';
-  const glyph = (!clay && rawGlyph) || [...name.trim()][0]?.toUpperCase() || '?';
-  const changeKey = useChangeKey(clay ? 'clay' : image || glyph);
-  const changed = changeKey && !clay ? ' av-changed' : '';
-
-  if (clay && available) {
-    return (
-      <span className={`av av-${size} av-clay`} aria-hidden="true">
-        <ClayAvatar
-          config={clay}
-          state={state ?? clayStateOf(status)}
-          size={clayPixelSize[size]}
-          ground={ground}
-          pokeable={pokeable}
-          paused={paused}
-          bleed={bleed}
-          instant
-        />
-      </span>
-    );
-  }
-
-  if (image)
-    return (
-      <span key={changeKey} className={`av av-${size} av-image${changed}`} aria-hidden="true">
-        <img src={image} alt="" draggable={false} />
-      </span>
-    );
-
-  return (
-    <span
-      key={changeKey}
-      className={`av av-${size}${rawGlyph && !clay ? ' av-mark' : ''}${changed}`}
-      aria-hidden="true"
-    >
-      {glyph}
-    </span>
+  const clay = computed(() => parseClayAvatar(props.avatar));
+  const image = computed(() => (avatarUpload(props.avatar) ? props.avatar : ''));
+  const rawGlyph = computed(() =>
+    props.avatar && !props.avatar.startsWith('clay:') ? props.avatar : '',
   );
-}
+  const glyph = computed(
+    () => (!clay.value && rawGlyph.value) || [...props.name.trim()][0]?.toUpperCase() || '?',
+  );
+  const changeKey = useChangeKey(() => (clay.value ? 'clay' : image.value || glyph.value));
+  return () => {
+    const changed = changeKey.value && !clay.value ? ' av-changed' : '';
+    if (clay.value && available.value) {
+      return (
+        <span class={`av av-${size.value} av-clay`} aria-hidden="true">
+          <ClayAvatar
+            config={clay.value}
+            state={props.state ?? clayStateOf(props.status)}
+            size={clayPixelSize[size.value]}
+            ground={ground.value}
+            pokeable={pokeable.value}
+            paused={paused.value}
+            bleed={props.bleed}
+            instant
+          />
+        </span>
+      );
+    }
+    if (image.value)
+      return (
+        <span
+          key={changeKey.value}
+          class={`av av-${size.value} av-image${changed}`}
+          aria-hidden="true"
+        >
+          <img src={image.value} alt="" draggable={false} />
+        </span>
+      );
+    return (
+      <span
+        key={changeKey.value}
+        class={`av av-${size.value}${rawGlyph.value && !clay.value ? ' av-mark' : ''}${changed}`}
+        aria-hidden="true"
+      >
+        {glyph.value}
+      </span>
+    );
+  };
+});

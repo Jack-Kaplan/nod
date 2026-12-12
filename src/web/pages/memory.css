@@ -280,7 +280,12 @@
   margin: 0 -12px;
   padding: 8px 0;
   overflow-y: auto;
-  mask-image: linear-gradient(transparent, #000 12px, #000 calc(100% - 12px), transparent);
+  mask-image: linear-gradient(
+    transparent,
+    var(--mask-opaque) 12px,
+    var(--mask-opaque) calc(100% - 12px),
+    transparent
+  );
 }
 .memory-import-review ul {
   margin: 0;
@@ -361,7 +366,7 @@
   margin: 0;
   padding-bottom: 24px;
   overflow-y: auto;
-  mask-image: linear-gradient(#000 calc(100% - 40px), transparent);
+  mask-image: linear-gradient(var(--mask-opaque) calc(100% - 40px), transparent);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--text-secondary);

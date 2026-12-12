@@ -10927,14 +10927,12 @@ test('a failed browser open keeps an explicit retry and lets a stopped app quit'
 test('the update notice shows failure recovery and keeps newer status after a late initial read', async (t) => {
   const bundled = await build({
     stdin: {
-      contents: `import {createRoot} from 'react-dom/client';
-        import {flushSync} from 'react-dom';
-        import {createElement} from 'react';
+      contents: `import {h,render,nextTick} from 'vue';
         import {DesktopUpdateToast} from './src/web/components/desktop-update-toast';
-        export {flushSync};
-        const root = createRoot(document.getElementById('root'));
-        export function mount() { flushSync(() => root.render(createElement(DesktopUpdateToast))); }
-        export function close() { flushSync(() => root.unmount()); }`,
+        const root = document.getElementById('root');
+        export async function update(action) {action();await nextTick();}
+        export function mount() {render(h(DesktopUpdateToast),root);}
+        export function close(){render(null,root);}`,
       resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
     },
     bundle: true,
@@ -10942,6 +10940,8 @@ test('the update notice shows failure recovery and keeps newer status after a la
     globalName: 'updateNotice',
     write: false,
     jsx: 'automatic',
+    jsxImportSource: '@nod/view',
+    define: { 'process.env.NODE_ENV': '"production"' },
   });
   const page = new JSDOM('<!doctype html><div id="root"></div>', {
     url: 'https://app.example.invalid',
@@ -10984,45 +10984,45 @@ test('the update notice shows failure recovery and keeps newer status after a la
     readyVersion: '0.5.1',
     failure: { id: 1, phase: 'downloading', message: 'The download timed out.' },
   };
-  view.flushSync(() => listener(failed));
+  await view.update(() => listener(failed));
   initial.resolve({ phase: 'idle', checking: false });
   await new Promise(setImmediate);
   const document = page.window.document;
   assert.match(document.body.textContent, /could not download/);
   assert.match(document.querySelector('[role="alert"]').textContent, /timed out/);
-  view.flushSync(() => listener({ ...failed, checking: true }));
+  await view.update(() => listener({ ...failed, checking: true }));
   assert.match(document.querySelector('[role="alert"]').textContent, /timed out/);
-  view.flushSync(() => listener(failed));
+  await view.update(() => listener(failed));
   assert.equal(
     document.querySelector('a').href,
     'https://nod.n8n.io/docs/get-started/install-desktop/',
   );
-  view.flushSync(() => document.querySelector('a').click());
+  await view.update(() => document.querySelector('a').click());
   assert.equal(downloads, 1);
   const button = (label) =>
     [...document.querySelectorAll('button')].find((entry) => entry.textContent === label);
-  view.flushSync(() => button('Try again').click());
+  await view.update(() => button('Try again').click());
   assert.deepEqual(retries, [1]);
   assert.equal(button('Please wait…').disabled, true);
   assert.equal(button('Dismiss').disabled, false);
   retried.reject(new Error('The update failure has changed. Check the update notice.'));
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.match(document.body.textContent, /failure has changed/);
-  view.flushSync(() => listener({ ...failed, failure: { ...failed.failure, dismissed: true } }));
+  await view.update(() => listener({ ...failed, failure: { ...failed.failure, dismissed: true } }));
   assert.match(document.body.textContent, /Nod 0.5.1 is ready/);
   assert.equal(document.body.textContent.includes('failure has changed'), false);
-  view.flushSync(() => listener({ phase: 'ready', checking: false, readyVersion: '0.5.2' }));
+  await view.update(() => listener({ phase: 'ready', checking: false, readyVersion: '0.5.2' }));
   assert.equal(document.body.textContent.includes('failure has changed'), false);
-  view.flushSync(() => listener({ ...failed, failure: { ...failed.failure, id: 2 } }));
-  view.flushSync(() => button('Dismiss').click());
+  await view.update(() => listener({ ...failed, failure: { ...failed.failure, id: 2 } }));
+  await view.update(() => button('Dismiss').click());
   assert.deepEqual(dismissals, [1, 2]);
-  view.flushSync(() => listener({ ...failed, failure: { ...failed.failure, dismissed: true } }));
+  await view.update(() => listener({ ...failed, failure: { ...failed.failure, dismissed: true } }));
   assert.match(document.body.textContent, /Nod 0.5.1 is ready/);
-  view.flushSync(() => listener({ phase: 'ready', checking: false, readyVersion: '0.5.2' }));
+  await view.update(() => listener({ phase: 'ready', checking: false, readyVersion: '0.5.2' }));
   assert.match(document.body.textContent, /Nod 0.5.2 is ready/);
   assert.equal(document.body.textContent.includes('failure has changed'), false);
   assert.equal(button('Restart to update').disabled, false);
-  view.flushSync(() => button('Later').click());
+  await view.update(() => button('Later').click());
   assert.deepEqual(dismissals, [1, 2, '0.5.2']);
 });
 
@@ -13209,7 +13209,7 @@ test('the built startup report form requires exact review and keeps uncertain se
     'Synthetic report without an attachment.',
   );
   description.dispatchEvent(new page.window.Event('input', { bubbles: true }));
-  page.window.document.querySelector('.startup-feedback-choice input').click();
+  page.window.document.querySelector('.startup-feedback-choice [role="checkbox"]').click();
   await settle(() => !button('Review').disabled);
   button('Review').click();
   await settle(() => button('Send report'));
@@ -13235,7 +13235,7 @@ test('the built startup report form requires exact review and keeps uncertain se
     'Synthetic report with attachment.',
   );
   repairedDescription.dispatchEvent(new page.window.Event('input', { bubbles: true }));
-  page.window.document.querySelector('.startup-feedback-choice input').click();
+  page.window.document.querySelector('.startup-feedback-choice [role="checkbox"]').click();
   await settle(() => !button('Review').disabled);
   button('Review').click();
   await settle(() => button('Send report'));

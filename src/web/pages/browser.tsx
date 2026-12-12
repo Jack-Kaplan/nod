@@ -1,21 +1,29 @@
-import { Monitor } from '../components/icons';
+import { browserText } from '../strings/browser';
+import { defineView } from '../lib/view';
+import { Monitor } from '../design/icons';
 import { BrowserScreen } from '../components/browser-screen';
-import { Loading, Notice } from '../components/ui';
+import { Loading, Notice } from '../design/ui';
 import { useBrowserState } from '../hooks/use-browser-state';
-
-export function BrowserWindow() {
-  const { data, error, browserStopped } = useBrowserState();
-  return (
-    <main className="browser-window">
-      <header className="browser-window-heading">
-        <div>
-          <Monitor size={24} />
-          <h1>Workspace browser</h1>
-        </div>
-      </header>
-      {error && <Notice>{error}</Notice>}
-      {!data && !error && <Loading label="Opening the browser view…" />}
-      <BrowserScreen data={data} onStopped={browserStopped} />
-    </main>
-  );
-}
+export const BrowserWindow = defineView(function BrowserWindow() {
+  const browserState = useBrowserState();
+  return () => {
+    return (
+      <main class="browser-window">
+        <header class="browser-window-heading">
+          <div>
+            <Monitor size={24} />
+            <h1>{browserText.workspaceBrowser}</h1>
+          </div>
+        </header>
+        {browserState.value.error && <Notice>{browserState.value.error}</Notice>}
+        {!browserState.value.data && !browserState.value.error && (
+          <Loading label={browserText.openingTheBrowserView} />
+        )}
+        <BrowserScreen
+          data={browserState.value.data}
+          onStopped={browserState.value.browserStopped}
+        />
+      </main>
+    );
+  };
+});

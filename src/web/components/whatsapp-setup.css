@@ -102,7 +102,7 @@
   place-items: center;
   width: 180px;
   height: 180px;
-  color: #a8a8a8;
+  color: var(--qr-placeholder);
   transition: color 0.3s;
 }
 
@@ -157,8 +157,8 @@
   height: 144px;
   padding: 8px;
   border-radius: 10px;
-  background: #fff;
-  color: #191919;
+  background: var(--paper);
+  color: var(--black);
 }
 
 .whatsapp-qr {
@@ -173,7 +173,7 @@
   height: 72px;
   border-radius: 50%;
   background: var(--success);
-  color: #fff;
+  color: var(--paper);
   animation: whatsapp-check 0.3s ease-out;
 }
 
@@ -285,7 +285,7 @@
   overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--input-radius);
-  background: #fff;
+  background: var(--paper);
   line-height: 0;
 }
 

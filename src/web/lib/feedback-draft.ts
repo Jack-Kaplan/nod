@@ -1,3 +1,4 @@
+import { feedbackText } from '../strings/feedback';
 import { feedbackLimits, type FeedbackSubmission } from '../../shared/feedback';
 import { parseFeedbackAttachment, type FeedbackAttachment } from './feedback-attachment';
 
@@ -42,7 +43,7 @@ function database() {
     const fail = () => {
       settled = true;
       clearTimeout(timer);
-      reject(new Error('Draft storage is unavailable.'));
+      reject(new Error(feedbackText.draftStorageIsUnavailable));
     };
     const timer = setTimeout(fail, 5000);
     request.onupgradeneeded = () => request.result.createObjectStore('drafts');
@@ -85,7 +86,7 @@ async function transaction(
     };
     tx.onabort = tx.onerror = () => {
       finish();
-      reject(new Error('Draft storage is unavailable.'));
+      reject(new Error(feedbackText.draftStorageIsUnavailable));
     };
     try {
       const store = tx.objectStore('drafts');
@@ -142,7 +143,7 @@ function restoredFile(value: unknown) {
 function decode(value: unknown, ownerId: string): FeedbackDraft | null {
   if (value === undefined) return null;
   const fail = () => {
-    throw new Error('The saved draft could not be restored.');
+    throw new Error(feedbackText.theSavedDraftCouldNotBeRestored);
   };
   if (!value || typeof value !== 'object') return fail();
   const saved = value as Record<string, unknown>;

@@ -1,97 +1,97 @@
-import { useId, useRef } from 'react';
-import { Popover } from '@base-ui/react/popover';
-import { Bug, X } from './icons';
+import { commonText } from '../strings/common';
+import { feedbackText } from '../strings/feedback';
+import { defineView } from '../lib/view';
+import { shallowRef, useId } from 'vue';
+import { Popover } from '../design/controls';
+import { Bug, X } from '../design/icons';
 import { BrandMark } from './brand';
-import { Button, PopoverPositioner } from './ui';
-import { useUnmountOnClose } from './unmount-on-close';
-
-export function FeedbackLauncher({
-  onFeedback,
-  onDismissDiscovery,
-}: {
+import { Button, PopoverPositioner } from '../design/ui';
+export const FeedbackLauncher = defineView(function FeedbackLauncher(props: {
   onFeedback(): void;
   onDismissDiscovery?(): void;
 }) {
-  const launcher = useRef<HTMLButtonElement>(null);
-  const hint = useRef<HTMLDivElement>(null);
+  const launcher = shallowRef<HTMLButtonElement | null>(null);
+  const hint = shallowRef<HTMLDivElement | null>(null);
   const title = useId();
   const description = useId();
-  const shown = !!onDismissDiscovery;
-  const actions = useUnmountOnClose(shown);
+  return () => {
+    const shown = !!props.onDismissDiscovery;
+    return (
+      <>
+        <Button
+          elementRef={launcher}
+          id="feedback-launcher"
+          type="button"
+          variant="ghost"
+          size="icon"
+          className="chat-report-button"
+          aria-label={commonText.reportBug}
+          title={commonText.reportBug}
+          aria-describedby={shown ? description : undefined}
+          data-discovery={shown || undefined}
+          onClick={props.onFeedback}
+        >
+          <Bug size={16} aria-hidden="true" />
+        </Button>
+        <Popover.Root
+          open={shown}
+          onOpenChange={(open, details) => {
+            details.cancel();
 
-  return (
-    <>
-      <Button
-        ref={launcher}
-        id="feedback-launcher"
-        type="button"
-        variant="ghost"
-        size="icon"
-        className="chat-report-button"
-        aria-label="Report bug"
-        title="Report bug"
-        aria-describedby={shown ? description : undefined}
-        data-discovery={shown || undefined}
-        onClick={onFeedback}
-      >
-        <Bug size={16} aria-hidden="true" />
-      </Button>
-      <Popover.Root
-        open={shown}
-        actionsRef={actions}
-        onOpenChange={(open, details) => {
-          details.cancel();
-          details.allowPropagation();
-          if (open || details.reason !== 'escape-key' || details.event.defaultPrevented) return;
-          const active = document.activeElement;
-          if (!hint.current?.contains(active) && active !== launcher.current) return;
-          if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return;
-          if (hint.current?.contains(active)) launcher.current?.focus({ preventScroll: true });
-          onDismissDiscovery?.();
-        }}
-      >
-        <Popover.Portal>
-          <PopoverPositioner
-            className="feedback-discovery-positioner"
-            anchor={launcher}
-            align="end"
-            sideOffset={6}
-            collisionPadding={12}
-            arrowPadding={11}
-          >
-            <Popover.Popup
-              ref={hint}
-              render={<aside />}
-              role="complementary"
-              aria-labelledby={title}
-              className="feedback-discovery-hint"
-              initialFocus={false}
-              finalFocus={false}
+            if (open || details.reason !== 'escape-key' || details.event.defaultPrevented) return;
+            const active = document.activeElement;
+            if (!hint.value?.contains(active) && active !== launcher.value) return;
+            if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]'))
+              return;
+            if (hint.value?.contains(active))
+              launcher.value?.focus({
+                preventScroll: true,
+              });
+            props.onDismissDiscovery?.();
+          }}
+        >
+          <Popover.Portal>
+            <PopoverPositioner
+              className="feedback-discovery-positioner"
+              anchor={launcher}
+              align="end"
+              sideOffset={6}
+              collisionPadding={12}
+              arrowPadding={11}
             >
-              <Popover.Arrow className="feedback-discovery-arrow" />
-              <div className="feedback-discovery-heading">
-                <BrandMark small />
-                <h2 id={title}>Help shape Nod</h2>
-              </div>
-              <p id={description}>
-                Tell us what’s working, what went wrong, or what you’d like to see. We read every
-                message.
-              </p>
-              <button
-                type="button"
-                className="feedback-discovery-dismiss"
-                aria-label="Dismiss feedback hint"
-                onClick={() => {
-                  onDismissDiscovery?.();
-                  launcher.current?.focus({ preventScroll: true });
-                }}
+              <Popover.Popup
+                elementRef={hint}
+                render={<aside />}
+                role="complementary"
+                aria-labelledby={title}
+                class="feedback-discovery-hint"
+                initialFocus={false}
+                finalFocus={false}
               >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </Popover.Popup>
-          </PopoverPositioner>
-        </Popover.Portal>
-      </Popover.Root>
-    </>
-  );
-}
+                <Popover.Arrow class="feedback-discovery-arrow" />
+                <div class="feedback-discovery-heading">
+                  <BrandMark small />
+                  <h2 id={title}>{feedbackText.helpShapeNod}</h2>
+                </div>
+                <p id={description}>{feedbackText.tellUsWhatsWorkingWhatWentWrong}</p>
+                <button
+                  type="button"
+                  class="feedback-discovery-dismiss"
+                  aria-label={feedbackText.dismissFeedbackHint}
+                  onClick={() => {
+                    props.onDismissDiscovery?.();
+                    launcher.value?.focus({
+                      preventScroll: true,
+                    });
+                  }}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </Popover.Popup>
+            </PopoverPositioner>
+          </Popover.Portal>
+        </Popover.Root>
+      </>
+    );
+  };
+});

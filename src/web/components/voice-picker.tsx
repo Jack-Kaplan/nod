@@ -1,14 +1,24 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { Menu } from '@base-ui/react/menu';
-import { Progress } from '@base-ui/react/progress';
-import type { SpeechVoice } from '../../shared/speech';
-import { Check, ChevronDown, Download, LoaderCircle, Play, RefreshCw, Square } from './icons';
-import { ActionMenuItem, ActionMenuPopup, useActionMenu } from './action-menu';
-import { ModelProviderLogo } from './models';
-import { Button, SearchField } from './ui';
+import { commonText } from '../strings/common';
+import { mediaText } from '../strings/media';
+import { onChanges, defineView } from '../lib/view';
+import { shallowRef, useId, computed } from 'vue';
+import { Menu, Progress } from '../design/controls';
 
+import type { SpeechVoice } from '../../shared/speech';
+import {
+  Check,
+  ChevronDown,
+  Download,
+  LoaderCircle,
+  Play,
+  RefreshCw,
+  Square,
+} from '../design/icons';
+import { ActionMenuItem, ActionMenuPopup, useActionMenu } from '../design/action-menu';
+import { ModelProviderLogo } from './models';
+import { Button, SearchField } from '../design/ui';
 export const voiceProviderNames = {
-  local: 'Free voices',
+  local: mediaText.freeVoices,
   elevenlabs: 'ElevenLabs',
   openrouter: 'OpenRouter',
   openai: 'OpenAI',
@@ -18,7 +28,6 @@ export interface LocalVoiceStatus {
   state: 'not_downloaded' | 'downloading' | 'ready' | 'failed';
   progress?: number;
 }
-
 export function voiceProvider(voice: SpeechVoice | string): NonNullable<SpeechVoice['source']> {
   if (typeof voice !== 'string') return voice.source ?? voiceProvider(voice.id);
   return voice.startsWith('local:')
@@ -29,13 +38,11 @@ export function voiceProvider(voice: SpeechVoice | string): NonNullable<SpeechVo
         ? 'elevenlabs'
         : 'openrouter';
 }
-
 function sourceLabel(voice: SpeechVoice) {
   return voiceProvider(voice) === 'openrouter'
     ? `${voice.engine} · OpenRouter`
     : voiceProviderNames[voiceProvider(voice)];
 }
-
 export function VoiceSample({
   voice,
   loading,
@@ -52,8 +59,8 @@ export function VoiceSample({
   onPlay(): void;
 }) {
   const label = voice
-    ? `${loading || playing ? 'Stop' : 'Play'} ${voice.name} sample, ${voice.description}`
-    : 'Preview voice';
+    ? `${loading || playing ? mediaText.stop : mediaText.play} ${voice.name} sample, ${voice.description}`
+    : mediaText.previewVoice;
   const icon = loading ? (
     <LoaderCircle size={16} className="voice-preview-loading" />
   ) : playing ? (
@@ -68,7 +75,7 @@ export function VoiceSample({
     className: 'voice-sample',
     'aria-label': label,
     title: label,
-    'aria-pressed': loading || playing,
+    'aria-pressed': menu ? undefined : loading || playing,
     onClick: onPlay,
   } as const;
   return menu ? (
@@ -81,31 +88,7 @@ export function VoiceSample({
     </Button>
   );
 }
-
-export function VoicePicker({
-  voices,
-  value,
-  defaultVoice,
-  open,
-  disabled,
-  labelledBy,
-  loading,
-  playing,
-  error,
-  local,
-  preparing,
-  preparationError,
-  refreshing,
-  providers,
-  onOpenChange,
-  onChange,
-  onPreview,
-  onStop,
-  onPrepare,
-  onCancelPreparation,
-  onConnect,
-  onRefresh,
-}: {
+export const VoicePicker = defineView(function VoicePicker(props: {
   voices: readonly SpeechVoice[];
   value: string | null;
   defaultVoice?: string;
@@ -119,7 +102,10 @@ export function VoicePicker({
   preparing: boolean;
   preparationError: string;
   refreshing: boolean;
-  providers: { id: ConnectedVoiceProvider; action: string }[];
+  providers: {
+    id: ConnectedVoiceProvider;
+    action: string;
+  }[];
   onOpenChange(open: boolean): void;
   onChange(value: string | null): void;
   onPreview(voice: string): void;
@@ -129,65 +115,84 @@ export function VoicePicker({
   onConnect(provider: ConnectedVoiceProvider): void;
   onRefresh(): void;
 }) {
-  const [query, setQuery] = useState('');
+  const query = shallowRef('');
+
   const id = useId();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const search = useRef<HTMLInputElement>(null);
-  const handoff = useRef(false);
-  const selected = voices.find((voice) => voice.id === (value ?? defaultVoice));
-  const words = query.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim().split(/\s+/);
+  const trigger = shallowRef<HTMLButtonElement | null>(null);
+  const search = shallowRef<HTMLInputElement | null>(null);
+  const handoff = shallowRef(false);
+  const selected = computed(() =>
+    props.voices.find((voice) => voice.id === (props.value ?? props.defaultVoice)),
+  );
+  const words = computed(() =>
+    query.value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().trim().split(/\s+/),
+  );
   const matchesText = (text: string) =>
-    words.every((word) =>
+    words.value.every((word) =>
       text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().includes(word),
     );
-  const matches = voices.filter((voice) =>
-    matchesText(
-      `${voice.name} ${voice.description} ${voice.language ?? 'Multilingual'} ${voice.engine} ${sourceLabel(voice)}`,
+  const matches = computed(() =>
+    props.voices.filter((voice) =>
+      matchesText(
+        `${voice.name} ${voice.description} ${voice.language ?? mediaText.multilingual} ${voice.engine} ${sourceLabel(voice)}`,
+      ),
     ),
   );
-  const groups = [...new Set(matches.map(voiceProvider))];
-  const showAutomatic =
-    voices.length > 0 && matchesText('Automatic matches the conversation language');
-  const showLocal = local?.state !== 'ready' && matchesText('Free voices on this device local');
-  const more = providers.filter((provider) => matchesText(voiceProviderNames[provider.id]));
-  const downloading = preparing || local?.state === 'downloading';
-  const progress = Math.max(0, Math.min(100, local?.progress ?? 0));
-  const initializing = downloading && progress >= 100;
+  const groups = computed(() => [...new Set(matches.value.map(voiceProvider))]);
+  const showAutomatic = computed(
+    () => props.voices.length > 0 && matchesText(mediaText.automaticMatchesTheConversationLanguage),
+  );
+  const showLocal = computed(
+    () => props.local?.state !== 'ready' && matchesText(mediaText.freeVoicesOnThisDeviceLocal),
+  );
+  const more = computed(() =>
+    props.providers.filter((provider) => matchesText(voiceProviderNames[provider.id])),
+  );
+  const downloading = computed(() => props.preparing || props.local?.state === 'downloading');
+  const progress = computed(() => Math.max(0, Math.min(100, props.local?.progress ?? 0)));
+  const initializing = computed(() => downloading.value && progress.value >= 100);
   function changeOpen(next: boolean) {
-    if (next && disabled) return;
-    onOpenChange(next);
+    if (next && props.disabled) return;
+    props.onOpenChange(next);
   }
-  const menu = useActionMenu({
-    open,
+  const menu = useActionMenu(() => ({
+    open: props.open,
     onOpenChange: changeOpen,
-    control: () => trigger.current,
-    restoreFocus: () => !handoff.current,
-    onOpened: () => search.current?.focus({ preventScroll: true }),
-  });
-  useLayoutEffect(() => {
-    if (!open) return;
-    handoff.current = false;
-    setQuery('');
-  }, [open]);
-  return (
-    <Menu.Root {...menu.root} highlightItemOnHover={false}>
+    control: () => trigger.value,
+    restoreFocus: () => !handoff.value,
+    onOpened: () =>
+      search.value?.focus({
+        preventScroll: true,
+      }),
+  }));
+  onChanges(
+    () => [props.open],
+    () => {
+      if (!props.open) return;
+      handoff.value = false;
+      query.value = '';
+    },
+  );
+  return () => (
+    <Menu.Root {...menu.value.root}>
       <Menu.Trigger
         render={
           <Button
-            ref={trigger}
+            elementRef={trigger}
             type="button"
             variant="outline"
             className="voice-picker-trigger"
-            aria-disabled={disabled}
-            aria-labelledby={`${labelledBy} ${id}-value`}
+            aria-haspopup="dialog"
+            aria-disabled={props.disabled}
+            aria-labelledby={`${props.labelledBy} ${id}-value`}
           />
         }
         onClick={(event) => {
           if (event.detail !== 0) return;
-          event.preventBaseUIHandler();
-          changeOpen(!open);
+          event.stopPropagation();
+          changeOpen(!props.open);
         }}
-        onKeyDown={(event) => {
+        onKeydown={(event) => {
           if (
             event.altKey ||
             event.ctrlKey ||
@@ -195,174 +200,188 @@ export function VoicePicker({
             !['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)
           )
             return;
-          event.preventBaseUIHandler();
+          event.stopPropagation();
           event.preventDefault();
           changeOpen(true);
         }}
       >
         <span id={`${id}-value`}>
-          {value === null
-            ? voices.length
-              ? 'Automatic'
-              : 'Choose voice'
-            : (selected?.name ?? 'Unavailable voice')}
+          {props.value === null
+            ? props.voices.length
+              ? commonText.automatic
+              : mediaText.chooseVoice
+            : (selected.value?.name ?? mediaText.unavailableVoice)}
         </span>
         <ChevronDown size={12} />
       </Menu.Trigger>
-      <ActionMenuPopup menu={menu} label="Choose voice" className="voice-choice-menu">
-        <SearchField
-          inputRef={search}
-          aria-label="Search voices"
-          placeholder="Search voices or languages"
-          value={query}
-          autoComplete="off"
-          spellCheck={false}
-          onKeyDown={(event) => {
-            if (event.key.length === 1 || event.key === 'Home' || event.key === 'End')
-              event.stopPropagation();
-          }}
-          onChange={(event) => {
-            onStop();
-            setQuery(event.target.value);
-          }}
-          onClear={() => {
-            onStop();
-            setQuery('');
-            search.current?.focus();
-          }}
-          clearLabel="Clear voice search"
-        />
-        {showAutomatic && (
+      <ActionMenuPopup
+        menu={menu.value}
+        label={mediaText.chooseVoice}
+        className="voice-choice-menu"
+        search={
+          <SearchField
+            inputRef={search}
+            aria-label={mediaText.searchVoices}
+            placeholder={mediaText.searchVoicesOrLanguages}
+            value={query.value}
+            autocomplete="off"
+            spellcheck={false}
+            onKeydown={(event) => {
+              if (event.key.length === 1 || event.key === 'Home' || event.key === 'End')
+                event.stopPropagation();
+            }}
+            onInput={(event) => {
+              props.onStop();
+              query.value = event.target.value;
+            }}
+            onClear={() => {
+              props.onStop();
+              query.value = '';
+              search.value?.focus();
+            }}
+            clearLabel={mediaText.clearVoiceSearch}
+          />
+        }
+      >
+        {showAutomatic.value && (
           <ActionMenuItem
             className="voice-choice"
-            checked={value === null}
-            aria-disabled={disabled || undefined}
-            onClick={() => onChange(null)}
+            checked={props.value === null}
+            aria-disabled={props.disabled || undefined}
+            onClick={() => props.onChange(null)}
           >
-            <span className="voice-picker-label">
-              <span>Automatic</span>
-              <small>Matches the conversation language</small>
+            <span class="voice-picker-label">
+              <span>{commonText.automatic}</span>
+              <small>{mediaText.matchesTheConversationLanguage}</small>
             </span>
-            {value === null && <Check size={16} />}
+            {props.value === null && <Check size={16} />}
           </ActionMenuItem>
         )}
-        {groups.map((group) => (
+        {groups.value.map((group) => (
           <div
-            className="voice-choice-group"
+            class="voice-choice-group"
             key={group}
             role="group"
             aria-label={voiceProviderNames[group]}
           >
-            <div className="voice-choice-heading">
+            <div class="voice-choice-heading">
               {group !== 'local' && <ModelProviderLogo provider={group} />}
               <span>{voiceProviderNames[group]}</span>
             </div>
-            {matches
+            {matches.value
               .filter((voice) => voiceProvider(voice) === group)
               .map((voice) => (
                 <div
-                  className="voice-picker-option"
+                  class="voice-picker-option"
                   key={voice.id}
-                  data-selected={voice.id === value}
+                  data-selected={voice.id === props.value}
                 >
                   <ActionMenuItem
                     className="voice-choice"
                     textValue={voice.name}
-                    aria-label={`Choose ${voice.name}, ${voice.description}, ${sourceLabel(voice)}`}
-                    checked={voice.id === value}
-                    aria-disabled={disabled || undefined}
-                    onClick={() => onChange(voice.id)}
+                    aria-label={mediaText.chooseValueDescriptionValue3(
+                      String(voice.name),
+                      String(voice.description),
+                      String(sourceLabel(voice)),
+                    )}
+                    checked={voice.id === props.value}
+                    aria-disabled={props.disabled || undefined}
+                    onClick={() => props.onChange(voice.id)}
                   >
-                    <span className="voice-picker-label">
+                    <span class="voice-picker-label">
                       <span>{voice.name}</span>
                       <small>{voice.description}</small>
                     </span>
-                    {voice.id === value && <Check size={16} />}
+                    {voice.id === props.value && <Check size={16} />}
                   </ActionMenuItem>
                   <VoiceSample
                     voice={voice}
                     menu
-                    loading={loading === voice.id}
-                    playing={playing === voice.id}
-                    disabled={disabled}
-                    onPlay={() => onPreview(voice.id)}
+                    loading={props.loading === voice.id}
+                    playing={props.playing === voice.id}
+                    disabled={props.disabled}
+                    onPlay={() => props.onPreview(voice.id)}
                   />
                 </div>
               ))}
           </div>
         ))}
-        {showLocal && (
+        {showLocal.value && (
           <div
-            className="voice-download-panel"
-            data-state={initializing ? 'preparing' : local?.state}
+            class="voice-download-panel"
+            data-state={initializing.value ? 'preparing' : props.local?.state}
           >
-            <div className="voice-download-row">
-              <span className="voice-picker-label">
-                <span>Free voices</span>
+            <div class="voice-download-row">
+              <span class="voice-picker-label">
+                <span>{mediaText.freeVoices}</span>
                 <small>
-                  {!local
-                    ? 'Unavailable on this server'
-                    : initializing
-                      ? 'Preparing voices…'
-                      : downloading
-                        ? `Downloading · ${Math.round(progress)}%`
-                        : local.state === 'failed' || preparationError
-                          ? 'Download interrupted'
-                          : '180 MB download'}
+                  {!props.local
+                    ? mediaText.unavailableOnThisServer
+                    : initializing.value
+                      ? mediaText.preparingVoices
+                      : downloading.value
+                        ? mediaText.downloadingValue(String(Math.round(progress.value)))
+                        : props.local.state === 'failed' || props.preparationError
+                          ? mediaText.downloadInterrupted
+                          : mediaText.text180MbDownload}
                 </small>
               </span>
-              {local && (!downloading || preparing) && (
+              {props.local && (!downloading.value || props.preparing) && (
                 <ActionMenuItem
                   className="voice-download-action"
-                  disabled={disabled}
+                  disabled={props.disabled}
                   aria-label={
-                    downloading
-                      ? 'Cancel voice download'
-                      : local.state === 'failed' || preparationError
-                        ? 'Retry voice download'
-                        : 'Download free voices'
+                    downloading.value
+                      ? mediaText.cancelVoiceDownload
+                      : props.local.state === 'failed' || props.preparationError
+                        ? mediaText.retryVoiceDownload
+                        : mediaText.downloadFreeVoices
                   }
-                  onClick={downloading ? onCancelPreparation : onPrepare}
+                  onClick={downloading.value ? props.onCancelPreparation : props.onPrepare}
                 >
-                  {!downloading && <Download size={14} />}
-                  {downloading
-                    ? 'Cancel'
-                    : local.state === 'failed' || preparationError
-                      ? 'Retry'
-                      : 'Download'}
+                  {!downloading.value && <Download size={14} />}
+                  {downloading.value
+                    ? commonText.cancel
+                    : props.local.state === 'failed' || props.preparationError
+                      ? commonText.retry
+                      : commonText.download}
                 </ActionMenuItem>
               )}
             </div>
             <Progress.Root
-              className="voice-download-progress"
-              data-active={downloading}
-              aria-label="Voice download"
-              value={downloading ? progress : null}
-              getAriaValueText={initializing ? () => 'Downloaded. Preparing voices.' : undefined}
+              class="voice-download-progress"
+              data-active={downloading.value}
+              aria-label={mediaText.voiceDownload}
+              value={downloading.value ? progress.value : null}
+              getAriaValueText={
+                initializing.value ? () => mediaText.downloadedPreparingVoices : undefined
+              }
             >
-              <Progress.Indicator className="voice-download-bar" />
+              <Progress.Indicator class="voice-download-bar" />
             </Progress.Root>
-            {preparationError && (
-              <p className="voice-picker-error" role="alert">
-                {preparationError}
+            {props.preparationError && (
+              <p class="voice-picker-error" role="alert">
+                {props.preparationError}
               </p>
             )}
           </div>
         )}
-        {more.length > 0 && (
-          <div className="voice-choice-group" role="group" aria-label="Voice connections">
-            <div className="voice-choice-heading">
-              {groups.some((group) => group !== 'local') ? 'Connections' : 'More voices'}
+        {more.value.length > 0 && (
+          <div class="voice-choice-group" role="group" aria-label={mediaText.voiceConnections}>
+            <div class="voice-choice-heading">
+              {groups.value.some((group) => group !== 'local')
+                ? commonText.connections
+                : mediaText.moreVoices}
             </div>
-            {more.map((provider) => (
+            {more.value.map((provider) => (
               <ActionMenuItem
                 key={provider.id}
                 className="voice-provider-option"
-                disabled={disabled}
+                disabled={props.disabled}
                 onClick={() => {
-                  handoff.current = true;
+                  handoff.value = true;
                   changeOpen(false);
-                  onConnect(provider.id);
+                  props.onConnect(provider.id);
                 }}
               >
                 <ModelProviderLogo provider={provider.id} />
@@ -372,25 +391,28 @@ export function VoicePicker({
             ))}
           </div>
         )}
-        {!matches.length && !showAutomatic && !showLocal && !more.length && (
-          <p className="voice-picker-empty" role="status">
-            No voices found. Try another name or language.
-          </p>
-        )}
+        {!matches.value.length &&
+          !showAutomatic.value &&
+          !showLocal.value &&
+          !more.value.length && (
+            <p class="voice-picker-empty" role="status">
+              {mediaText.noVoicesFoundTryAnotherNameOr}
+            </p>
+          )}
         <ActionMenuItem
           className="voice-refresh-option"
-          disabled={refreshing || disabled}
-          onClick={onRefresh}
+          disabled={props.refreshing || props.disabled}
+          onClick={props.onRefresh}
         >
-          <RefreshCw size={14} className={refreshing ? 'voice-preview-loading' : undefined} />
-          {refreshing ? 'Refreshing voices…' : 'Refresh voices'}
+          <RefreshCw size={14} className={props.refreshing ? 'voice-preview-loading' : undefined} />
+          {props.refreshing ? mediaText.refreshingVoices : commonText.refreshVoices}
         </ActionMenuItem>
-        {error && (
-          <p className="voice-picker-error" role="alert">
-            {error}
+        {props.error && (
+          <p class="voice-picker-error" role="alert">
+            {props.error}
           </p>
         )}
       </ActionMenuPopup>
     </Menu.Root>
   );
-}
+});

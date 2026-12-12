@@ -1,86 +1,99 @@
-import { useState, type FormEvent } from 'react';
+import { commonText } from '../strings/common';
+import { workspaceText } from '../strings/workspace';
+import { defineView } from '../lib/view';
+import { shallowRef } from 'vue';
 import { apiResponse, responseError } from '../lib/api';
 import { shorten } from '../../shared/text.ts';
 import { NodGlyph } from './motion';
-import { Button, Field, Input, Notice } from './ui';
+import { Button, Field, Input, Notice } from '../design/ui';
+export const ServerAccess = defineView(function ServerAccess(props: {
+  onConnected(): Promise<boolean>;
+}) {
+  const key = shallowRef('');
 
-export function ServerAccess({ onConnected }: { onConnected(): Promise<boolean> }) {
-  const [key, setKey] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function connect(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (busy || !key.trim()) return;
-    setBusy(true);
-    setError('');
-    try {
-      const response = await apiResponse('/api/access', {
-        method: 'POST',
-        redirect: 'error',
-        body: JSON.stringify({ key: key.trim() }),
-      });
-      if (!response.ok) {
-        const { message } = await responseError(response);
-        setError(
-          response.status === 401
-            ? 'Check your token and try again.'
-            : `Could not connect (HTTP ${response.status}): ${shorten(message, 200)}`,
-        );
-        return;
+  const busy = shallowRef(false);
+
+  const error = shallowRef('');
+
+  return () => {
+    async function connect(event: Event) {
+      event.preventDefault();
+      if (busy.value || !key.value.trim()) return;
+      busy.value = true;
+      error.value = '';
+      try {
+        const response = await apiResponse('/api/access', {
+          method: 'POST',
+          redirect: 'error',
+          body: JSON.stringify({
+            key: key.value.trim(),
+          }),
+        });
+        if (!response.ok) {
+          const { message } = await responseError(response);
+          error.value =
+            response.status === 401
+              ? workspaceText.checkYourTokenAndTryAgain
+              : workspaceText.couldNotConnectHttpStatusValue(
+                  String(response.status),
+                  String(shorten(message, 200)),
+                );
+          return;
+        }
+        if (!(await props.onConnected()))
+          throw new Error(workspaceText.theServerSessionCouldNotBeOpened);
+        key.value = '';
+      } catch {
+        error.value = workspaceText.couldNotConnectTryAgain;
+      } finally {
+        busy.value = false;
       }
-      if (!(await onConnected())) throw new Error('The server session could not be opened.');
-      setKey('');
-    } catch {
-      setError('Could not connect. Try again.');
-    } finally {
-      setBusy(false);
     }
-  }
-  return (
-    <main className="server-access-page">
-      <form
-        className="server-access"
-        aria-labelledby="server-access-title"
-        onSubmit={(event) => void connect(event)}
-      >
-        <header className="server-access-header">
-          <NodGlyph size={72} mode="still" />
-          <h1 id="server-access-title">Connect to Nod</h1>
-          <p>
-            This server runs your assistant. Every browser and app you connect to it shares the same
-            chats, files and connected apps.
-          </p>
-        </header>
-        <Field
-          label="Authentication token"
-          hint="On a self-hosted server, find NOD_AUTH_TOKEN in its .env file. For a local source install, use the access link printed when Nod starts."
+    return (
+      <main class="server-access-page">
+        <form
+          class="server-access"
+          aria-labelledby="server-access-title"
+          onSubmit={(event) => void connect(event)}
         >
-          <Input
-            type="password"
-            autoComplete="current-password"
-            name="token"
-            value={key}
-            onChange={(event) => setKey(event.target.value)}
-            required
-            disabled={busy}
-          />
-        </Field>
-        {error && <Notice>{error}</Notice>}
-        <Button type="submit" disabled={busy || !key.trim()}>
-          {busy ? 'Connecting…' : 'Connect'}
-        </Button>
-        <p className="server-access-note">
-          Keep this token private. It gives full access to your assistant.{' '}
-          <a
-            className="ob-link"
-            href="https://nod.n8n.io/docs/deploy/self-host/"
-            target="_blank"
-            rel="noreferrer"
+          <header class="server-access-header">
+            <NodGlyph size={72} mode="still" />
+            <h1 id="server-access-title">{workspaceText.connectToNod}</h1>
+            <p>{workspaceText.thisServerRunsYourAssistantEveryBrowser}</p>
+          </header>
+          <Field
+            label={commonText.authenticationToken}
+            hint={workspaceText.onASelfHostedServerFindNod}
           >
-            Read the self-host guide
-          </a>
-        </p>
-      </form>
-    </main>
-  );
-}
+            <Input
+              type="password"
+              autocomplete="current-password"
+              name="token"
+              value={key.value}
+              onInput={(event) => {
+                key.value = event.target.value;
+              }}
+              required
+              disabled={busy.value}
+            />
+          </Field>
+          {error.value && <Notice>{error.value}</Notice>}
+          <Button type="submit" disabled={busy.value || !key.value.trim()}>
+            {busy.value ? commonText.connecting : commonText.connect}
+          </Button>
+          <p class="server-access-note">
+            {workspaceText.keepThisTokenPrivateItGivesFull}{' '}
+            <a
+              class="ob-link"
+              href="https://nod.n8n.io/docs/deploy/self-host/"
+              target="_blank"
+              rel="noreferrer"
+            >
+              {workspaceText.readTheSelfHostGuide}
+            </a>
+          </p>
+        </form>
+      </main>
+    );
+  };
+});

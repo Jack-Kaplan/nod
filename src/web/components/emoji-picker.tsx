@@ -1,118 +1,99 @@
-import { Tooltip } from './tooltip';
-import { lazy, Suspense, useEffect, useRef, useSyncExternalStore } from 'react';
-import { Toggle } from '@base-ui/react/toggle';
-import { Toolbar } from '@base-ui/react/toolbar';
-import { Flag, Gamepad2, Heart, Leaf, Lightbulb, Plane, Plus, Smile, Utensils } from './icons';
+import { chatText } from '../strings/chat';
+import { shallowRef, defineAsyncComponent } from 'vue';
+import { ToolbarRoot, ToolbarButton } from '../design/controls';
+import { Tooltip } from '../design/tooltip';
+import { Plus } from '../design/icons';
 import { reactionEmoji } from '../../shared/emoji';
 import { reactionName } from '../lib/reactions';
-import { Loading } from './ui';
-import { currentTheme, subscribeTheme } from '../lib/theme';
-
+import { defineView, onChanges } from '../lib/view';
+import { currentTheme } from '../lib/theme';
+import { Loading } from '../design/ui';
 const commonReactions = ['👍', '❤️', '😂', '🎉', '😮', '🙏'];
-
-export const EmojiCatalog = lazy(async () => {
-  const { default: Picker, Categories, EmojiStyle, Theme } = await import('emoji-picker-react');
-  const EmojiPicker = (Picker as typeof Picker & { default?: typeof Picker }).default ?? Picker;
-  const categoryIcons = {
-    [Categories.SMILEYS_PEOPLE]: <Smile size={18} aria-hidden="true" />,
-    [Categories.ANIMALS_NATURE]: <Leaf size={18} aria-hidden="true" />,
-    [Categories.FOOD_DRINK]: <Utensils size={18} aria-hidden="true" />,
-    [Categories.TRAVEL_PLACES]: <Plane size={18} aria-hidden="true" />,
-    [Categories.ACTIVITIES]: <Gamepad2 size={18} aria-hidden="true" />,
-    [Categories.OBJECTS]: <Lightbulb size={18} aria-hidden="true" />,
-    [Categories.SYMBOLS]: <Heart size={18} aria-hidden="true" />,
-    [Categories.FLAGS]: <Flag size={18} aria-hidden="true" />,
-  };
-  return {
-    default: function Catalog({
-      onSelect,
-      autoFocus = true,
-      skinTones = true,
-    }: {
+export const EmojiCatalog = defineAsyncComponent({
+  loadingComponent: () => <Loading label={chatText.loadingEmoji} />,
+  async loader() {
+    const [{ Picker }, { default: data }] = await Promise.all([
+      import('emoji-mart'),
+      import('@emoji-mart/data'),
+    ]);
+    return defineView(function Catalog(props: {
       onSelect(emoji: string, name: string): void;
       autoFocus?: boolean;
       skinTones?: boolean;
     }) {
-      const theme = useSyncExternalStore(subscribeTheme, currentTheme, () => 'light');
-      return (
-        <EmojiPicker
-          emojiStyle={EmojiStyle.NATIVE}
-          theme={theme === 'dark' ? Theme.DARK : Theme.LIGHT}
-          width="100%"
-          height="100%"
-          categoryIcons={categoryIcons}
-          autoFocusSearch={autoFocus}
-          skinTonesDisabled={!skinTones}
-          searchPlaceholder="Search emoji"
-          previewConfig={{ showPreview: false }}
-          categories={[
-            { category: Categories.SMILEYS_PEOPLE, name: 'Smileys and people' },
-            { category: Categories.ANIMALS_NATURE, name: 'Animals and nature' },
-            { category: Categories.FOOD_DRINK, name: 'Food and drink' },
-            { category: Categories.TRAVEL_PLACES, name: 'Travel and places' },
-            { category: Categories.ACTIVITIES, name: 'Activities' },
-            { category: Categories.OBJECTS, name: 'Objects' },
-            { category: Categories.SYMBOLS, name: 'Symbols' },
-            { category: Categories.FLAGS, name: 'Flags' },
-          ]}
-          onEmojiClick={(selection) => {
-            if (!selection.isCustom)
-              onSelect(selection.emoji, selection.names.at(-1) ?? selection.emoji);
-          }}
-        />
+      const host = shallowRef<HTMLDivElement | null>(null);
+      onChanges(
+        () => [props.autoFocus, props.skinTones],
+        () => {
+          const picker = new Picker({
+            data,
+            autoFocus: props.autoFocus ?? true,
+            theme: currentTheme(),
+            previewPosition: 'none',
+            skinTonePosition: props.skinTones === false ? 'none' : 'search',
+            dynamicWidth: true,
+            onEmojiSelect: ({ native, name }: { native: string; name: string }) =>
+              props.onSelect(native, name),
+          });
+          if (!(picker instanceof HTMLElement)) return;
+          host.value?.replaceChildren(picker);
+          return () => picker.remove();
+        },
       );
-    },
-  };
+      return () => <div ref={host} class="emoji-catalog" />;
+    });
+  },
 });
-
-export default function ReactionPicker({
-  expanded,
-  keyboard,
-  selected,
-  onExpand,
-  onSelect,
-}: {
+const ReactionPicker = defineView(function ReactionPicker(props: {
   expanded: boolean;
   keyboard: boolean;
   selected: string | null;
   onExpand(): void;
   onSelect(emoji: string, name: string): void;
 }) {
-  const strip = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (expanded) return;
-    const frame = requestAnimationFrame(() =>
-      (
-        strip.current?.querySelector<HTMLButtonElement>('[data-pressed]') ??
-        strip.current?.querySelector<HTMLButtonElement>('button')
-      )?.focus({ preventScroll: true, focusVisible: keyboard }),
-    );
-    return () => cancelAnimationFrame(frame);
-  }, [expanded, keyboard]);
-  if (expanded)
-    return (
-      <Suspense fallback={<Loading label="Loading emoji…" />}>
-        <EmojiCatalog onSelect={onSelect} />
-      </Suspense>
-    );
-  return (
-    <Toolbar.Root className="chat-reaction-strip" aria-label="Quick reactions" ref={strip}>
-      {commonReactions.map((emoji) => (
-        <Tooltip key={emoji} content={reactionName(emoji)}>
-          <Toolbar.Button
-            render={<Toggle pressed={reactionEmoji(selected ?? '') === emoji} />}
-            aria-label={reactionName(emoji)}
-            onClick={() => onSelect(emoji, reactionName(emoji))}
-          >
-            <span aria-hidden="true">{emoji}</span>
-          </Toolbar.Button>
-        </Tooltip>
-      ))}
-      <Tooltip content="More emoji">
-        <Toolbar.Button className="chat-reaction-more" aria-label="More emoji" onClick={onExpand}>
-          <Plus size={19} aria-hidden="true" />
-        </Toolbar.Button>
-      </Tooltip>
-    </Toolbar.Root>
+  const strip = shallowRef<HTMLDivElement | null>(null);
+  onChanges(
+    () => [props.expanded, props.keyboard],
+    () => {
+      if (props.expanded) return;
+      const frame = requestAnimationFrame(() =>
+        (
+          strip.value?.querySelector<HTMLButtonElement>('[data-pressed]') ??
+          strip.value?.querySelector('button')
+        )?.focus({ preventScroll: true, focusVisible: props.keyboard }),
+      );
+      return () => cancelAnimationFrame(frame);
+    },
   );
-}
+  return () =>
+    props.expanded ? (
+      <EmojiCatalog onSelect={props.onSelect} />
+    ) : (
+      <ToolbarRoot asChild>
+        <div class="chat-reaction-strip" aria-label={chatText.quickReactions} ref={strip}>
+          {commonReactions.map((emoji) => (
+            <Tooltip key={emoji} content={reactionName(emoji)}>
+              <ToolbarButton
+                data-pressed={reactionEmoji(props.selected ?? '') === emoji ? '' : undefined}
+                aria-pressed={reactionEmoji(props.selected ?? '') === emoji}
+                aria-label={reactionName(emoji)}
+                onClick={() => props.onSelect(emoji, reactionName(emoji))}
+              >
+                <span aria-hidden="true">{emoji}</span>
+              </ToolbarButton>
+            </Tooltip>
+          ))}
+          <Tooltip content={chatText.moreEmoji}>
+            <ToolbarButton
+              class="chat-reaction-more"
+              aria-label={chatText.moreEmoji}
+              onClick={props.onExpand}
+            >
+              <Plus size={19} aria-hidden="true" />
+            </ToolbarButton>
+          </Tooltip>
+        </div>
+      </ToolbarRoot>
+    );
+});
+export default ReactionPicker;

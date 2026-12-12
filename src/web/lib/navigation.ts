@@ -1,3 +1,5 @@
+import { commonText } from '../strings/common';
+import { workspaceText } from '../strings/workspace';
 import {
   Blocks,
   CalendarClock,
@@ -6,16 +8,16 @@ import {
   MessageCircle,
   Send,
   Vault,
-} from '../components/icons';
+} from '../design/icons';
 
 export const sidebarItems = [
-  { path: '/', label: 'Chat', key: '1', icon: MessageCircle },
-  { path: '/artifacts', label: 'Artifacts', key: '7', icon: FileText },
-  { path: '/tasks', label: 'Scheduled', key: '2', icon: CalendarClock },
-  { path: '/apps', label: 'Apps', key: '3', icon: Blocks },
-  { path: '/channels', label: 'Channels', key: '4', icon: Send },
-  { path: '/usage', label: 'Usage', key: '5', icon: Gauge },
-  { path: '/vault', label: 'Vault', key: '6', icon: Vault },
+  { path: '/', label: commonText.chat, key: '1', icon: MessageCircle },
+  { path: '/artifacts', label: workspaceText.artifacts, key: '7', icon: FileText },
+  { path: '/tasks', label: commonText.scheduled, key: '2', icon: CalendarClock },
+  { path: '/apps', label: commonText.apps, key: '3', icon: Blocks },
+  { path: '/channels', label: workspaceText.channels, key: '4', icon: Send },
+  { path: '/usage', label: commonText.usage, key: '5', icon: Gauge },
+  { path: '/vault', label: commonText.vault, key: '6', icon: Vault },
 ] as const;
 
 type NavigationGuard = (path: string, proceed: () => void) => boolean;

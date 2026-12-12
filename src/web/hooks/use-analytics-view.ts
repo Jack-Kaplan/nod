@@ -1,6 +1,5 @@
-import { useCallback } from 'react';
+import { computed, shallowRef, watchEffect } from 'vue';
 import { observeAnalyticsView, type AnalyticsProperties } from '../lib/analytics';
-
 export function useAnalyticsView<
   Element extends HTMLElement,
   Event extends
@@ -10,13 +9,28 @@ export function useAnalyticsView<
     | 'schedule_notice_viewed'
     | 'sleep_notice_viewed'
     | 'team_bots_card_viewed',
->(event: Event, properties: AnalyticsProperties<Event>, key: string, enabled = true) {
-  const serialized = JSON.stringify(properties);
-  return useCallback(
-    (element: Element | null) => {
-      if (!enabled || !element) return;
-      return observeAnalyticsView(element, key, event, JSON.parse(serialized));
-    },
-    [enabled, event, key, serialized],
-  );
+>(
+  source: () => {
+    event: Event;
+    properties: AnalyticsProperties<Event>;
+    key: string;
+    enabled?: boolean;
+  },
+) {
+  const inputs = computed(source);
+  const enabled = computed(() => inputs.value.enabled ?? true);
+  const serialized = computed(() => JSON.stringify(inputs.value.properties));
+  const target = shallowRef<Element | null>(null);
+  watchEffect((cleanup) => {
+    if (!enabled.value || !target.value) return;
+    cleanup(
+      observeAnalyticsView(
+        target.value,
+        inputs.value.key,
+        inputs.value.event,
+        JSON.parse(serialized.value),
+      ),
+    );
+  });
+  return target;
 }

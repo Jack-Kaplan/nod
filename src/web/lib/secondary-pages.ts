@@ -1,3 +1,4 @@
+import { workspaceText } from '../strings/workspace';
 import type { ChannelProvider, ChannelSetupSummary, Connection } from '../../shared/contracts';
 import { integrationMetadata } from '../../shared/integrations';
 
@@ -62,8 +63,11 @@ export function connectionGroups(connections: Connection[], catalog: Connection[
 
 export function connectionIssue(connection: Connection) {
   if (connection.slug === 'notion_mcp')
-    return connection.disconnectPending ? 'Removal needs retry' : 'Connect Notion again';
-  if (connection.status !== 'connected' || connection.reconnectRequired) return 'Sign-in required';
+    return connection.disconnectPending
+      ? workspaceText.removalNeedsRetry
+      : workspaceText.connectNotionAgain;
+  if (connection.status !== 'connected' || connection.reconnectRequired)
+    return workspaceText.signInRequired;
   return null;
 }
 

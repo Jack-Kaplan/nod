@@ -10,7 +10,7 @@
   border: 1px solid var(--border);
   border-radius: 18px;
   background: var(--surface);
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.08);
+  box-shadow: 0 8px 24px var(--shadow-phone);
   font-size: 13px;
   line-height: 1.4;
 }

@@ -1,12 +1,13 @@
+import { commonText } from '../strings/common';
+import { settingsText } from '../strings/settings';
+import { defineView } from '../lib/view';
 import { appPages } from '../../shared/app-links';
 import type { ModelFailureSummary } from '../../shared/model-quota';
-import { CircleAlert, ExternalLink } from './icons';
-import { Button } from './ui';
-
+import { CircleAlert, ExternalLink } from '../design/icons';
+import { Button } from '../design/ui';
 export function modelFailureBlocksRetry(failure: ModelFailureSummary | undefined) {
   return ['credits_depleted', 'sign_in', 'zero_quota'].includes(failure?.kind ?? '');
 }
-
 export function ModelFailureFix({
   failure,
   onFollow,
@@ -17,44 +18,56 @@ export function ModelFailureFix({
   if (failure.kind === 'credits_depleted')
     return (
       <a
-        className="button button-sm button-primary"
+        class="button button-sm button-primary"
         href={failure.billingUrl ?? '/settings/models'}
-        {...(failure.billingUrl ? { target: '_blank', rel: 'noreferrer' } : {})}
+        {...(failure.billingUrl
+          ? {
+              target: '_blank',
+              rel: 'noreferrer',
+            }
+          : {})}
         onClick={onFollow}
       >
-        Add credits
+        {settingsText.addCredits}
         {failure.billingUrl && <ExternalLink size={14} aria-hidden="true" />}
       </a>
     );
   const label =
     failure.kind === 'sign_in'
-      ? 'Reconnect'
+      ? commonText.reconnect
       : failure.kind === 'zero_quota'
-        ? 'Choose another model'
+        ? settingsText.chooseAnotherModel
         : undefined;
   if (!label) return null;
   return (
-    <a className="button button-sm button-primary" href="/settings/models" onClick={onFollow}>
+    <a class="button button-sm button-primary" href="/settings/models" onClick={onFollow}>
       {label}
     </a>
   );
 }
-
-export function NoticeDetails({ children }: { children: string }) {
-  return (
-    <details className="model-failure-details" data-analytics-private>
-      <summary>Details</summary>
-      <pre>{children}</pre>
-    </details>
-  );
-}
-
+export const NoticeDetails = defineView(function NoticeDetails(
+  props: {
+    children: string;
+  },
+  renderSlotContent,
+) {
+  return () => {
+    return (
+      <details class="model-failure-details" data-analytics-private>
+        <summary>{commonText.details}</summary>
+        <pre>{renderSlotContent()}</pre>
+      </details>
+    );
+  };
+});
 export type ModelRecovery = {
   tryAgain?: () => void;
-  alternative?: { label: string; use: () => void };
+  alternative?: {
+    label: string;
+    use: () => void;
+  };
   disabled: boolean;
 };
-
 export function ModelFailureCard({
   failure,
   alternative,
@@ -70,16 +83,16 @@ export function ModelFailureCard({
 }) {
   const blocked = modelFailureBlocksRetry(failure);
   return (
-    <section className="chat-notice model-failure-card" aria-label={failure.sentence}>
-      <header className="chat-notice-header">
+    <section class="chat-notice model-failure-card" aria-label={failure.sentence}>
+      <header class="chat-notice-header">
         <CircleAlert size={16} className="chat-notice-icon" aria-hidden="true" />
-        <span className="chat-notice-title">{failure.sentence}</span>
+        <span class="chat-notice-title">{failure.sentence}</span>
       </header>
-      <p className="chat-notice-text">
+      <p class="chat-notice-text">
         {failure.guidance}
         {alternative ? ` ${alternative}` : ''}
       </p>
-      <div className="chat-notice-actions">
+      <div class="chat-notice-actions">
         <ModelFailureFix failure={failure} />
         {useAlternative && (
           <Button
@@ -89,7 +102,8 @@ export function ModelFailureCard({
             disabled={retryDisabled}
             onClick={useAlternative.use}
           >
-            Use {useAlternative.label}
+            {commonText.use}
+            {useAlternative.label}
           </Button>
         )}
         {onRetry && !blocked && (
@@ -100,11 +114,11 @@ export function ModelFailureCard({
             disabled={retryDisabled}
             onClick={onRetry}
           >
-            Try again
+            {commonText.tryAgain}
           </Button>
         )}
         {!blocked && (
-          <a className="chat-notice-link" href="/settings/models">
+          <a class="chat-notice-link" href="/settings/models">
             {appPages['/settings/models']}
           </a>
         )}
@@ -113,7 +127,6 @@ export function ModelFailureCard({
     </section>
   );
 }
-
 export function ModelFailureInline({
   failure,
   prefix,
@@ -126,16 +139,16 @@ export function ModelFailureInline({
   showDetails?: boolean;
 }) {
   return (
-    <div className="model-failure-inline">
-      <p className="model-failure-inline-lead">
+    <div class="model-failure-inline">
+      <p class="model-failure-inline-lead">
         {prefix}
         <strong>{failure.title}.</strong> {failure.guidance}
-        {failure.status && <code className="model-failure-badge">{failure.status}</code>}
-        {code && <code className="model-failure-badge">{code}</code>}
+        {failure.status && <code class="model-failure-badge">{failure.status}</code>}
+        {code && <code class="model-failure-badge">{code}</code>}
       </p>
       {showDetails && (
-        <details className="model-failure-details" data-analytics-private>
-          <summary>Provider details</summary>
+        <details class="model-failure-details" data-analytics-private>
+          <summary>{commonText.providerDetails}</summary>
           <pre>{failure.details}</pre>
         </details>
       )}

@@ -189,6 +189,9 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+:is(.bot-brand, .bot-item)[aria-current='page'] .bot-sub:not(.bot-sub-unread) {
+  color: color-mix(in srgb, var(--muted-foreground), var(--text-secondary) 12%);
+}
 .bot-sub-unread {
   color: var(--text-secondary);
 }
@@ -252,17 +255,21 @@
   display: none;
 }
 .bot-scroller[data-below] {
-  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--bot-fade)), transparent);
+  mask-image: linear-gradient(
+    to bottom,
+    var(--mask-opaque) calc(100% - var(--bot-fade)),
+    transparent
+  );
 }
 .bot-scroller[data-above] {
-  mask-image: linear-gradient(to top, #000 calc(100% - var(--bot-fade)), transparent);
+  mask-image: linear-gradient(to top, var(--mask-opaque) calc(100% - var(--bot-fade)), transparent);
 }
 .bot-scroller[data-above][data-below] {
   mask-image: linear-gradient(
     to bottom,
     transparent,
-    #000 var(--bot-fade),
-    #000 calc(100% - var(--bot-fade)),
+    var(--mask-opaque) var(--bot-fade),
+    var(--mask-opaque) calc(100% - var(--bot-fade)),
     transparent
   );
 }
@@ -1077,9 +1084,16 @@ button.panel-row-head {
     padding: 4px;
   }
   .bot-brand .bot-meta,
-  .bot-brand > .bot-dot,
-  .bot-divider,
   .bot-foot-item span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .bot-brand > .bot-dot,
+  .bot-divider {
     display: none;
   }
   .bot-top {
@@ -1123,6 +1137,11 @@ button.panel-row-head {
   }
   .chat-pill {
     max-width: calc(100% - 96px);
+  }
+}
+@media (max-width: 760px) and (orientation: landscape) {
+  .bot-foot {
+    flex-direction: row;
   }
 }
 @keyframes bot-pop {
@@ -1328,7 +1347,7 @@ button.panel-row-head {
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--muted-foreground);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+  box-shadow: 0 2px 6px var(--shadow-phone);
   transition:
     color 140ms ease,
     border-color 140ms ease,
@@ -1519,7 +1538,7 @@ button.panel-row-head {
   width: 28px;
   height: 28px;
   border-radius: 999px;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  box-shadow: inset 0 0 0 1px var(--shadow-phone);
   transition:
     transform 140ms ease,
     box-shadow 140ms ease;
@@ -1579,7 +1598,7 @@ button.panel-row-head {
 .clay-segment input:checked + span {
   background: var(--surface);
   color: var(--foreground);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  box-shadow: 0 1px 2px var(--shadow-button);
 }
 
 .clay-segment input:focus-visible + span {
@@ -2139,7 +2158,13 @@ button.work-empty {
 .meet-nods-parade {
   padding-top: 40px;
   overflow: hidden;
-  mask-image: linear-gradient(90deg, transparent 0, #000 18%, #000 82%, transparent 100%);
+  mask-image: linear-gradient(
+    90deg,
+    transparent 0,
+    var(--mask-opaque) 18%,
+    var(--mask-opaque) 82%,
+    transparent 100%
+  );
 }
 .meet-nods-parade > div {
   display: flex;

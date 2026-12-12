@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState, type ComponentProps } from 'react';
+import { commonText } from '../strings/common';
+import { mediaText } from '../strings/media';
+import { setter, defineView, onChanges, ComponentProps } from '../lib/view';
+import { shallowRef, computed } from 'vue';
 import {
   artifactSorts,
   artifactTypes,
@@ -7,7 +10,7 @@ import {
 } from '../../shared/attachment-kind';
 import type { Artifact, ArtifactEntry, ArtifactVersion } from '../../shared/contracts';
 import type { Bot } from '../lib/bots';
-import { ActionMenu, ActionMenuItem } from '../components/action-menu';
+import { ActionMenu, ActionMenuItem } from '../design/action-menu';
 import { useArtifactDrawer } from '../components/artifact-context';
 import { ArtifactWorkspace } from '../components/artifact-drawer';
 import { AttachTargets } from '../components/file-actions';
@@ -25,7 +28,7 @@ import {
   Presentation,
   Trash2,
   type IconComponent,
-} from '../components/icons';
+} from '../design/icons';
 import {
   AlertDialog,
   Button,
@@ -36,7 +39,7 @@ import {
   SearchField,
   Toggle,
   ToggleGroup,
-} from '../components/ui';
+} from '../design/ui';
 import { usePageData } from '../hooks/use-page-data';
 import { api, errorMessage } from '../lib/api';
 import { attachmentKind } from '../lib/attachment-kind';
@@ -44,20 +47,18 @@ import { formatDateTime, useDateFormat } from '../lib/date-format';
 import { navigate } from '../lib/navigation';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 import './artifacts.css';
-
 type ThumbnailKind = ComponentProps<typeof DataThumbnail>['kind'];
-
 const typeLabels: Record<ArtifactType, string> = {
-  docs: 'Docs',
-  slides: 'Slides',
-  data: 'Data',
-  images: 'Images',
+  docs: mediaText.docs,
+  slides: mediaText.slides,
+  data: mediaText.data,
+  images: mediaText.images,
   files: 'Files',
 };
 const sortLabels: Record<ArtifactSort, string> = {
-  newest: 'Newest first',
-  oldest: 'Oldest first',
-  title: 'Title, A to Z',
+  newest: mediaText.newestFirst,
+  oldest: mediaText.oldestFirst,
+  title: mediaText.titleAToZ,
 };
 const typeIcons: Record<ArtifactType, IconComponent> = {
   docs: FileText,
@@ -66,18 +67,11 @@ const typeIcons: Record<ArtifactType, IconComponent> = {
   images: FileImage,
   files: Folder,
 };
-
 interface ArtifactList {
   artifacts: ArtifactEntry[];
   next?: string;
 }
-
-function ArtifactCards({
-  artifacts,
-  list,
-  onVersions,
-  onDelete,
-}: {
+const ArtifactCards = defineView(function ArtifactCards(props: {
   artifacts: ArtifactEntry[];
   list: boolean;
   onVersions(entry: ArtifactEntry, versions: ArtifactVersion[]): void;
@@ -85,348 +79,409 @@ function ArtifactCards({
 }) {
   const drawer = useArtifactDrawer();
   const format = useDateFormat();
-  const [failed, setFailed] = useState<string | null>(null);
-  const opening = useRef(0);
-  const open = async (entry: ArtifactEntry) => {
-    const request = ++opening.current;
-    setFailed(null);
-    try {
-      const { versions } = await api<{ versions: ArtifactVersion[] }>(
-        `/api/artifacts/${entry.id}/versions`,
-      );
-      if (request !== opening.current) return;
-      if (!versions.length) throw new Error('The artifact has no versions.');
-      onVersions(entry, versions);
-      drawer.open(versions[0].artifact.id);
-    } catch {
-      if (request === opening.current) setFailed(entry.id);
-    }
-  };
-  return (
-    <ul className={list ? 'artifacts-grid is-list' : 'artifacts-grid'}>
-      {artifacts.map((entry) => {
-        const kind = attachmentKind(entry.artifact.mimeType, entry.artifact.name);
-        return (
-          <li key={entry.id}>
-            <div className="artifacts-card">
-              <button
-                type="button"
-                className="artifacts-card-open"
-                onClick={() => void open(entry)}
-              >
-                {list ? (
-                  <span className="artifacts-card-glyph" data-type={entry.type} aria-hidden="true">
-                    <FileGlyph
-                      name={entry.artifact.name}
-                      mimeType={entry.artifact.mimeType}
-                      size={20}
-                    />
-                  </span>
-                ) : kind === 'image' ? (
-                  <span className="artifacts-card-image" aria-hidden="true">
-                    <img src={entry.artifact.url} alt="" loading="lazy" decoding="async" />
-                  </span>
-                ) : kind && thumbnailKinds.has(kind) ? (
-                  <DataThumbnail item={entry.artifact} kind={kind as ThumbnailKind} wide />
-                ) : (
-                  <span className="artifacts-card-blank" aria-hidden="true">
-                    <FileGlyph
-                      name={entry.artifact.name}
-                      mimeType={entry.artifact.mimeType}
-                      size={32}
-                    />
-                  </span>
-                )}
-                <span className="artifacts-card-details">
-                  <span className="artifacts-card-title">{entry.title}</span>
-                  <span className="artifacts-card-meta">
-                    {typeLabels[entry.type]} · Version {entry.version} ·{' '}
-                    <time dateTime={entry.createdAt}>
-                      {formatDateTime(entry.createdAt, format)}
-                    </time>
-                  </span>
-                </span>
-              </button>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="artifacts-card-delete"
-                aria-label={`Delete ${entry.title}`}
-                title="Delete"
-                onClick={() => onDelete(entry)}
-              >
-                <Trash2 size={15} />
-              </Button>
-            </div>
-            {failed === entry.id && <Notice>This artifact could not be opened. Try again.</Notice>}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
+  const failed = shallowRef<string | null>(null);
 
-export function Artifacts({
-  bots = [],
-  onAttach,
-}: {
+  const opening = shallowRef(0);
+  return () => {
+    const open = async (entry: ArtifactEntry) => {
+      const request = ++opening.value;
+      failed.value = null;
+      try {
+        const { versions } = await api<{
+          versions: ArtifactVersion[];
+        }>(`/api/artifacts/${entry.id}/versions`);
+        if (request !== opening.value) return;
+        if (!versions.length) throw new Error(mediaText.theArtifactHasNoVersions);
+        props.onVersions(entry, versions);
+        drawer.value.open(versions[0].artifact.id);
+      } catch {
+        if (request === opening.value) failed.value = entry.id;
+      }
+    };
+    return (
+      <ul class={props.list ? 'artifacts-grid is-list' : 'artifacts-grid'}>
+        {props.artifacts.map((entry) => {
+          const kind = attachmentKind(entry.artifact.mimeType, entry.artifact.name);
+          return (
+            <li key={entry.id}>
+              <div class="artifacts-card">
+                <button type="button" class="artifacts-card-open" onClick={() => void open(entry)}>
+                  {props.list ? (
+                    <span class="artifacts-card-glyph" data-type={entry.type} aria-hidden="true">
+                      <FileGlyph
+                        name={entry.artifact.name}
+                        mimeType={entry.artifact.mimeType}
+                        size={20}
+                      />
+                    </span>
+                  ) : kind === 'image' ? (
+                    <span class="artifacts-card-image" aria-hidden="true">
+                      <img src={entry.artifact.url} alt="" loading="lazy" decoding="async" />
+                    </span>
+                  ) : kind && thumbnailKinds.has(kind) ? (
+                    <DataThumbnail item={entry.artifact} kind={kind as ThumbnailKind} wide />
+                  ) : (
+                    <span class="artifacts-card-blank" aria-hidden="true">
+                      <FileGlyph
+                        name={entry.artifact.name}
+                        mimeType={entry.artifact.mimeType}
+                        size={32}
+                      />
+                    </span>
+                  )}
+                  <span class="artifacts-card-details">
+                    <span class="artifacts-card-title">{entry.title}</span>
+                    <span class="artifacts-card-meta">
+                      {typeLabels[entry.type]}
+                      {mediaText.version}
+                      {entry.version} ·{' '}
+                      <time datetime={entry.createdAt}>
+                        {formatDateTime(entry.createdAt, format.value)}
+                      </time>
+                    </span>
+                  </span>
+                </button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="artifacts-card-delete"
+                  aria-label={mediaText.deleteTitle(String(entry.title))}
+                  title={commonText.delete}
+                  onClick={() => props.onDelete(entry)}
+                >
+                  <Trash2 size={15} />
+                </Button>
+              </div>
+              {failed.value === entry.id && (
+                <Notice>{mediaText.thisArtifactCouldNotBeOpenedTry}</Notice>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    );
+  };
+});
+export const Artifacts = defineView(function Artifacts(props: {
   bots?: Bot[];
   onAttach?(artifact: Artifact, botId?: string): void;
 }) {
-  const [query, setQuery] = useState('');
-  const [search, setSearch] = useState('');
-  useEffect(() => {
-    const timer = setTimeout(() => setSearch(query.trim()), 200);
-    return () => clearTimeout(timer);
-  }, [query]);
-  const [type, setType] = useState<ArtifactType | null>(null);
-  const [sort, setSort] = useState<ArtifactSort>(
-    () => artifactSorts.find((item) => item === readUiPreference('nod.artifacts-sort')) ?? 'newest',
+  const bots = computed(() => props.bots ?? []);
+  const query = shallowRef('');
+
+  const search = shallowRef('');
+
+  onChanges(
+    () => [query.value],
+    () => {
+      const timer = setTimeout(() => {
+        search.value = query.value.trim();
+      }, 200);
+      return () => clearTimeout(timer);
+    },
   );
-  const [list, setList] = useState(() => readUiPreference('nod.artifacts-view') === 'list');
-  const filter = [
-    search && `q=${encodeURIComponent(search)}`,
-    type && `type=${type}`,
-    sort !== 'newest' && `sort=${sort}`,
-  ]
-    .filter(Boolean)
-    .join('&');
-  const { data, error, refresh } = usePageData<ArtifactList>(
-    `/api/artifacts${filter && `?${filter}`}`,
+  const type = shallowRef<ArtifactType | null>(null);
+
+  const sort = shallowRef<ArtifactSort>(
+    artifactSorts.find((item) => item === readUiPreference('nod.artifacts-sort')) ?? 'newest',
   );
-  const [more, setMore] = useState<{
+
+  const list = shallowRef(readUiPreference('nod.artifacts-view') === 'list');
+
+  const filter = computed(() =>
+    [
+      search.value && `q=${encodeURIComponent(search.value)}`,
+      type.value && `type=${type.value}`,
+      sort.value !== 'newest' && `sort=${sort.value}`,
+    ]
+      .filter(Boolean)
+      .join('&'),
+  );
+  const pageData = usePageData<ArtifactList>(
+    () => `/api/artifacts${filter.value && `?${filter.value}`}`,
+  );
+  const more = shallowRef<{
     filter: string;
     from?: string;
     artifacts: ArtifactEntry[];
     next?: string;
   } | null>(null);
-  const current = useRef(filter);
-  const removed = useRef(new Set<string>());
-  current.current = filter;
-  const loaded = more?.filter === filter && more.from === data?.next ? more : null;
-  const older = loaded?.artifacts ?? [];
-  const next = loaded ? loaded.next : data?.next;
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
-  const olderFailed = failed === filter;
-  const [opened, setOpened] = useState<{
+  const setMore = setter(more);
+  const current = shallowRef(filter.value);
+  const removed = shallowRef(new Set<string>());
+  const loaded = computed(() =>
+    more.value?.filter === filter.value && more.value.from === pageData.value.data?.next
+      ? more.value
+      : null,
+  );
+  const older = computed(() => loaded.value?.artifacts ?? []);
+  const next = computed(() => (loaded.value ? loaded.value.next : pageData.value.data?.next));
+  const loadingOlder = shallowRef(false);
+
+  const failed = shallowRef<string | null>(null);
+
+  const olderFailed = computed(() => failed.value === filter.value);
+  const opened = shallowRef<{
     entry: ArtifactEntry;
     versions: ArtifactVersion[];
   } | null>(null);
-  const [deleting, setDeleting] = useState<ArtifactEntry | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [deleteError, setDeleteError] = useState('');
+
+  const deleting = shallowRef<ArtifactEntry | null>(null);
+
+  const busy = shallowRef(false);
+
+  const deleteError = shallowRef('');
+
   const remove = async () => {
-    if (!deleting) return;
-    setBusy(true);
-    setDeleteError('');
+    const target = deleting.value;
+    if (!target) return;
+    busy.value = true;
+    deleteError.value = '';
     try {
-      await api(`/api/artifacts/${deleting.id}`, { method: 'DELETE' });
-      removed.current.add(deleting.id);
-      if (opened?.entry.id === deleting.id) setOpened(null);
+      await api(`/api/artifacts/${target.id}`, {
+        method: 'DELETE',
+      });
+      removed.value.add(target.id);
+      if (opened.value?.entry.id === target.id) opened.value = null;
       setMore((value) =>
         value
-          ? { ...value, artifacts: value.artifacts.filter((entry) => entry.id !== deleting.id) }
+          ? {
+              ...value,
+              artifacts: value.artifacts.filter((entry) => entry.id !== target.id),
+            }
           : value,
       );
-      setDeleting(null);
-      await refresh();
+      deleting.value = null;
+      await pageData.value.refresh();
     } catch (error) {
-      setDeleteError(errorMessage(error));
+      deleteError.value = errorMessage(error);
     } finally {
-      setBusy(false);
+      busy.value = false;
     }
   };
-  useEffect(() => {
-    if (onAttach) return;
-    const attached = () => navigate('/');
-    window.addEventListener('nod:attach-artifact', attached);
-    return () => window.removeEventListener('nod:attach-artifact', attached);
-  }, [onAttach]);
-  const files: ImagePreview[] = (opened?.versions ?? []).map(({ version, artifact }) => ({
-    id: artifact.id,
-    url: artifact.url,
-    name: `${opened!.entry.title} (version ${version})${/\.(?:n8n\.json|tar\.gz|[a-z0-9]{1,10})$/i.exec(artifact.name)?.[0] ?? ''}`,
-    size: artifact.size,
-    mimeType: artifact.mimeType,
-    version: artifact.version,
-  }));
-  const shown = [
-    ...(data?.artifacts ?? []),
-    ...older.filter((entry) => !data?.artifacts.some((item) => item.id === entry.id)),
-  ];
-  const loadOlder = async () => {
-    if (!next) return;
-    setLoadingOlder(true);
-    setFailed(null);
-    try {
-      const result = await api<ArtifactList>(
-        `/api/artifacts?before=${encodeURIComponent(next)}${filter && `&${filter}`}`,
-      );
-      if (current.current !== filter) return;
-      setMore({
-        filter,
-        from: loaded ? loaded.from : data?.next,
-        artifacts: [...older, ...result.artifacts].filter(
-          (entry) => !removed.current.has(entry.id),
-        ),
-        next: result.next,
-      });
-    } catch {
-      setFailed(filter);
-    } finally {
-      setLoadingOlder(false);
-    }
-  };
-  const workspace = (
-    <ArtifactWorkspace files={files} className="artifacts-workspace">
-      <div className="artifacts-scroll">
-        <div className="content-page secondary-page artifacts-page">
-          <div className="artifacts-toolbar">
-            <SearchField
-              className="artifacts-search"
-              type="search"
-              value={query}
-              placeholder="Search"
-              aria-label="Search by title"
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            <ActionMenu
-              label="Sort"
-              trigger={
-                <Button variant="ghost" size="icon" title={`Sort: ${sortLabels[sort]}`}>
-                  <Filter size={16} />
-                </Button>
-              }
-            >
-              {(close) =>
-                artifactSorts.map((item) => (
-                  <ActionMenuItem
-                    key={item}
-                    checked={sort === item}
-                    onClick={() => {
-                      close();
-                      setSort(item);
-                      writeUiPreference('nod.artifacts-sort', item);
-                    }}
+  onChanges(
+    () => [props.onAttach],
+    () => {
+      if (props.onAttach) return;
+      const attached = () => navigate('/');
+      window.addEventListener('nod:attach-artifact', attached);
+      return () => window.removeEventListener('nod:attach-artifact', attached);
+    },
+  );
+  return () => {
+    current.value = filter.value;
+    const files: ImagePreview[] = (opened.value?.versions ?? []).map(({ version, artifact }) => ({
+      id: artifact.id,
+      url: artifact.url,
+      name: `${opened.value!.entry.title} (version ${version})${/\.(?:n8n\.json|tar\.gz|[a-z0-9]{1,10})$/i.exec(artifact.name)?.[0] ?? ''}`,
+      size: artifact.size,
+      mimeType: artifact.mimeType,
+      version: artifact.version,
+    }));
+    const shown = [
+      ...(pageData.value.data?.artifacts ?? []),
+      ...older.value.filter(
+        (entry) => !pageData.value.data?.artifacts.some((item) => item.id === entry.id),
+      ),
+    ];
+    const loadOlder = async () => {
+      if (!next.value) return;
+      loadingOlder.value = true;
+      failed.value = null;
+      try {
+        const result = await api<ArtifactList>(
+          `/api/artifacts?before=${encodeURIComponent(next.value)}${filter.value && `&${filter.value}`}`,
+        );
+        if (current.value !== filter.value) return;
+        setMore({
+          filter: filter.value,
+          from: loaded.value ? loaded.value.from : pageData.value.data?.next,
+          artifacts: [...older.value, ...result.artifacts].filter(
+            (entry) => !removed.value.has(entry.id),
+          ),
+          next: result.next,
+        });
+      } catch {
+        failed.value = filter.value;
+      } finally {
+        loadingOlder.value = false;
+      }
+    };
+    const workspace = (
+      <ArtifactWorkspace files={files} className="artifacts-workspace">
+        <div class="artifacts-scroll">
+          <div class="content-page secondary-page artifacts-page">
+            <div class="artifacts-toolbar">
+              <SearchField
+                className="artifacts-search"
+                type="search"
+                value={query.value}
+                placeholder={commonText.search}
+                aria-label={mediaText.searchByTitle}
+                onInput={(event) => {
+                  query.value = event.target.value;
+                }}
+              />
+              <ActionMenu
+                label={mediaText.sort}
+                trigger={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    title={mediaText.sortValue(String(sortLabels[sort.value]))}
                   >
-                    {sortLabels[item]}
-                  </ActionMenuItem>
-                ))
-              }
-            </ActionMenu>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={list ? 'Show as grid' : 'Show as list'}
-              title={list ? 'Show as grid' : 'Show as list'}
-              onClick={() => {
-                setList(!list);
-                writeUiPreference('nod.artifacts-view', list ? 'grid' : 'list');
+                    <Filter size={16} />
+                  </Button>
+                }
+              >
+                {(close) =>
+                  artifactSorts.map((item) => (
+                    <ActionMenuItem
+                      key={item}
+                      checked={sort.value === item}
+                      onClick={() => {
+                        close();
+                        sort.value = item;
+                        writeUiPreference('nod.artifacts-sort', item);
+                      }}
+                    >
+                      {sortLabels[item]}
+                    </ActionMenuItem>
+                  ))
+                }
+              </ActionMenu>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={list.value ? mediaText.showAsGrid : mediaText.showAsList}
+                title={list.value ? mediaText.showAsGrid : mediaText.showAsList}
+                onClick={() => {
+                  list.value = !list.value;
+                  writeUiPreference('nod.artifacts-view', list.value ? 'grid' : 'list');
+                }}
+              >
+                {list.value ? <LayoutGrid size={16} /> : <List size={16} />}
+              </Button>
+            </div>
+            <ToggleGroup
+              className="artifacts-types"
+              aria-label={mediaText.showOneType}
+              value={type.value ? [type.value] : []}
+              onValueChange={([value]) => {
+                type.value = value ?? null;
               }}
             >
-              {list ? <LayoutGrid size={16} /> : <List size={16} />}
-            </Button>
-          </div>
-          <ToggleGroup
-            className="artifacts-types"
-            aria-label="Show one type"
-            value={type ? [type] : []}
-            onValueChange={([value]) => setType(value ?? null)}
-          >
-            {artifactTypes.map((item) => {
-              const Icon = typeIcons[item];
-              return (
-                <Toggle key={item} value={item} className="artifacts-type" data-type={item}>
-                  <span className="artifacts-type-tile" aria-hidden="true">
-                    <Icon size={20} strokeWidth={1.75} />
-                  </span>
-                  {typeLabels[item]}
-                </Toggle>
-              );
-            })}
-          </ToggleGroup>
-          <div data-analytics-private>
-            {error ? (
-              <>
-                <Notice>Your artifacts could not be loaded.</Notice>
-                <Button variant="outline" onClick={() => void refresh()}>
-                  Try again
-                </Button>
-              </>
-            ) : !data ? (
-              <div role="status">
-                <Loading label="Loading artifacts" />
-              </div>
-            ) : !shown.length && (search || type) ? (
-              <p className="artifacts-no-results">
-                {search ? `Nothing matches “${search}”.` : `Nothing in ${typeLabels[type!]} yet.`}
-              </p>
-            ) : !shown.length ? (
-              <section className="artifacts-empty" aria-labelledby="artifacts-empty-title">
-                <span className="artifacts-empty-icon" aria-hidden="true">
-                  <FileText size={32} />
-                </span>
-                <h2 id="artifacts-empty-title">No artifacts yet</h2>
-                <p>
-                  Every file Nod shares is kept here, with every version: pages, documents,
-                  presentations, spreadsheets and images.
-                </p>
-              </section>
-            ) : (
-              <>
-                <ArtifactCards
-                  artifacts={shown}
-                  list={list}
-                  onVersions={(entry, versions) => setOpened({ entry, versions })}
-                  onDelete={(entry) => {
-                    setDeleteError('');
-                    setDeleting(entry);
-                  }}
-                />
-                {olderFailed && <Notice>Older artifacts could not be loaded.</Notice>}
-                {next && (
-                  <Button
-                    variant="outline"
-                    disabled={loadingOlder}
-                    onClick={() => void loadOlder()}
-                  >
-                    Show older artifacts
+              {artifactTypes.map((item) => {
+                const Icon = typeIcons[item];
+                return (
+                  <Toggle key={item} value={item} className="artifacts-type" data-type={item}>
+                    <span class="artifacts-type-tile" aria-hidden="true">
+                      <Icon size={20} stroke-width={1.75} />
+                    </span>
+                    {typeLabels[item]}
+                  </Toggle>
+                );
+              })}
+            </ToggleGroup>
+            <div data-analytics-private>
+              {pageData.value.error ? (
+                <>
+                  <Notice>{mediaText.yourArtifactsCouldNotBeLoaded}</Notice>
+                  <Button variant="outline" onClick={() => void pageData.value.refresh()}>
+                    {commonText.tryAgain}
                   </Button>
-                )}
-              </>
-            )}
+                </>
+              ) : !pageData.value.data ? (
+                <div role="status">
+                  <Loading label={mediaText.loadingArtifacts} />
+                </div>
+              ) : !shown.length && (search.value || type.value) ? (
+                <p class="artifacts-no-results">
+                  {search.value
+                    ? mediaText.nothingMatchesSearch(String(search.value))
+                    : mediaText.nothingInValueYet(String(typeLabels[type.value!]))}
+                </p>
+              ) : !shown.length ? (
+                <section class="artifacts-empty" aria-labelledby="artifacts-empty-title">
+                  <span class="artifacts-empty-icon" aria-hidden="true">
+                    <FileText size={32} />
+                  </span>
+                  <h2 id="artifacts-empty-title">{mediaText.noArtifactsYet}</h2>
+                  <p>{mediaText.everyFileNodSharesIsKeptHere}</p>
+                </section>
+              ) : (
+                <>
+                  <ArtifactCards
+                    artifacts={shown}
+                    list={list.value}
+                    onVersions={(entry, versions) => {
+                      opened.value = {
+                        entry,
+                        versions,
+                      };
+                    }}
+                    onDelete={(entry) => {
+                      deleteError.value = '';
+                      deleting.value = entry;
+                    }}
+                  />
+                  {olderFailed.value && <Notice>{mediaText.olderArtifactsCouldNotBeLoaded}</Notice>}
+                  {next.value && (
+                    <Button
+                      variant="outline"
+                      disabled={loadingOlder.value}
+                      onClick={() => void loadOlder()}
+                    >
+                      {mediaText.showOlderArtifacts}
+                    </Button>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         </div>
-      </div>
-      <AlertDialog
-        open={deleting !== null}
-        onOpenChange={(open) => {
-          if (!open && !busy) setDeleting(null);
+        <AlertDialog
+          open={deleting.value !== null}
+          onOpenChange={(open) => {
+            if (!open && !busy.value) deleting.value = null;
+          }}
+        >
+          <DialogContent aria-describedby={undefined}>
+            <DialogTitle>
+              {commonText.delete2}
+              {deleting.value?.title}?
+            </DialogTitle>
+            <p class="field-hint">{mediaText.everyVersionIsDeletedAndTheArtifact}</p>
+            {deleteError.value && <Notice>{deleteError.value}</Notice>}
+            <div class="dialog-actions">
+              <Button
+                variant="ghost"
+                disabled={busy.value}
+                onClick={() => {
+                  deleting.value = null;
+                }}
+              >
+                {commonText.cancel}
+              </Button>
+              <Button variant="destructive" disabled={busy.value} onClick={() => void remove()}>
+                {commonText.delete}
+              </Button>
+            </div>
+          </DialogContent>
+        </AlertDialog>
+      </ArtifactWorkspace>
+    );
+    return props.onAttach ? (
+      <AttachTargets.Provider
+        value={{
+          bots: bots.value,
+          onAttach: props.onAttach,
         }}
       >
-        <DialogContent>
-          <DialogTitle>Delete {deleting?.title}?</DialogTitle>
-          <p className="field-hint">
-            Every version is deleted and the artifact is removed from the chat it was made in. This
-            cannot be undone.
-          </p>
-          {deleteError && <Notice>{deleteError}</Notice>}
-          <div className="dialog-actions">
-            <Button variant="ghost" disabled={busy} onClick={() => setDeleting(null)}>
-              Cancel
-            </Button>
-            <Button variant="destructive" disabled={busy} onClick={() => void remove()}>
-              Delete
-            </Button>
-          </div>
-        </DialogContent>
-      </AlertDialog>
-    </ArtifactWorkspace>
-  );
-  return onAttach ? (
-    <AttachTargets.Provider value={{ bots, onAttach }}>{workspace}</AttachTargets.Provider>
-  ) : (
-    workspace
-  );
-}
+        {workspace}
+      </AttachTargets.Provider>
+    ) : (
+      workspace
+    );
+  };
+});

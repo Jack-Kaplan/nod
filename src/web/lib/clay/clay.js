@@ -1289,7 +1289,12 @@ function startInit() {
   try {
     glCanvas = document.createElement('canvas');
     glCanvas.width = glCanvas.height = MAX;
-    gl = glCanvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false });
+    gl = glCanvas.getContext('webgl2', {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+      failIfMajorPerformanceCaveat: true,
+    });
     if (!gl) {
       fail();
       return;

@@ -1,19 +1,29 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Progress } from '@base-ui/react/progress';
+import { commonText } from '../strings/common';
+import { workspaceText } from '../strings/workspace';
+import { onChanges, onMount, defineView } from '../lib/view';
+import { computed, shallowRef, type VNodeChild } from 'vue';
+import { Progress } from '../design/controls';
 import { NodGlyph } from './motion';
 import { desktopRuntimeAvailable } from '../lib/desktop';
+function useUnchanged(source: () => { progress: number | undefined; delay: number }) {
+  const inputs = computed(source);
+  const unchanged = shallowRef<number>();
 
-function useUnchanged(value: number | undefined, milliseconds: number) {
-  const [unchanged, setUnchanged] = useState<number>();
-  useEffect(() => {
-    setUnchanged(undefined);
-    if (value === undefined) return;
-    const timer = setTimeout(() => setUnchanged(value), milliseconds);
-    return () => clearTimeout(timer);
-  }, [value, milliseconds]);
-  return value !== undefined && unchanged === value;
+  onChanges(
+    () => [inputs.value.progress, inputs.value.delay],
+    () => {
+      unchanged.value = undefined;
+      if (inputs.value.progress === undefined) return;
+      const timer = setTimeout(() => {
+        unchanged.value = inputs.value.progress;
+      }, inputs.value.delay);
+      return () => clearTimeout(timer);
+    },
+  );
+  return computed(
+    () => inputs.value.progress !== undefined && unchanged.value === inputs.value.progress,
+  );
 }
-
 function downloadLine(fraction: number, secondsLeft: number | undefined, waiting: boolean) {
   const percent = `${Math.floor(fraction * 100)}%`;
   if (waiting) return `${percent} · Waiting for the network…`;
@@ -25,87 +35,84 @@ function downloadLine(fraction: number, secondsLeft: number | undefined, waiting
     hours > 0 ? `${hours} hr${minutes % 60 ? ` ${minutes % 60} min` : ''}` : `${minutes} min`;
   return `${percent} · About ${left} left`;
 }
-
-export function SetupProgress({
-  title,
-  description,
-  error,
-  details,
-  progress,
-  secondsLeft,
-  children,
-  footer,
-  local = desktopRuntimeAvailable(),
-}: {
-  title: string;
-  description?: string;
-  error?: string;
-  details?: string;
-  progress?: number;
-  secondsLeft?: number;
-  children?: ReactNode;
-  footer?: ReactNode;
-  local?: boolean;
-}) {
-  const panel = useRef<HTMLElement>(null);
-  const fraction =
-    typeof progress === 'number' && Number.isFinite(progress) && !error
-      ? Math.max(0, Math.min(1, progress))
-      : undefined;
-  const waiting = useUnchanged(fraction, 5000) && fraction! < 1;
-  const line = fraction === undefined ? undefined : downloadLine(fraction, secondsLeft, waiting);
-
-  useEffect(() => {
-    panel.current?.focus();
-  }, []);
-
-  return (
-    <main className="setup-progress" ref={panel} tabIndex={-1} aria-label={title}>
-      <div className="setup-progress-content">
+export const SetupProgress = defineView(function SetupProgress(
+  props: {
+    title: string;
+    description?: string;
+    error?: string;
+    details?: string;
+    progress?: number;
+    secondsLeft?: number;
+    children?: VNodeChild;
+    footer?: VNodeChild;
+    local?: boolean;
+  },
+  renderSlotContent,
+) {
+  const local = computed(() => props.local ?? desktopRuntimeAvailable());
+  const panel = shallowRef<HTMLElement | null>(null);
+  const fraction = computed(() =>
+    typeof props.progress === 'number' && Number.isFinite(props.progress) && !props.error
+      ? Math.max(0, Math.min(1, props.progress))
+      : undefined,
+  );
+  const unchanged = useUnchanged(() => ({ progress: fraction.value, delay: 5000 }));
+  const waiting = computed(() => unchanged.value && fraction.value! < 1);
+  const line = computed(() =>
+    fraction.value === undefined
+      ? undefined
+      : downloadLine(fraction.value, props.secondsLeft, waiting.value),
+  );
+  onMount(() => {
+    panel.value?.focus();
+  });
+  return () => (
+    <main class="setup-progress" ref={panel} tabindex={-1} aria-label={props.title}>
+      <div class="setup-progress-content">
         <NodGlyph
           size={112}
-          mode={error ? 'still' : 'bounce'}
-          progress={fraction}
-          waiting={waiting}
+          mode={props.error ? 'still' : 'bounce'}
+          progress={fraction.value}
+          waiting={waiting.value}
           className="setup-progress-mark"
         />
-        <div className="setup-progress-message">
+        <div class="setup-progress-message">
           <div
-            className="setup-progress-status"
+            class="setup-progress-status"
             data-analytics-private
-            role={error ? 'alert' : 'status'}
+            role={props.error ? 'alert' : 'status'}
           >
-            <h1>{title}</h1>
-            {description && <p>{description}</p>}
-            {error && <p data-analytics-private>{error}</p>}
+            <h1>{props.title}</h1>
+            {props.description && <p>{props.description}</p>}
+            {props.error && <p data-analytics-private>{props.error}</p>}
           </div>
-          {line && <p className="setup-progress-meta">{line}</p>}
+          {line.value && <p class="setup-progress-meta">{line.value}</p>}
         </div>
-        {error && details && (
-          <details className="setup-progress-details" data-analytics-private>
-            <summary>Details</summary>
-            <pre>{details}</pre>
+        {props.error && props.details && (
+          <details class="setup-progress-details" data-analytics-private>
+            <summary>{commonText.details}</summary>
+            <pre>{props.details}</pre>
           </details>
         )}
-        {fraction !== undefined && (
+        {fraction.value !== undefined && (
           <Progress.Root
-            className="setup-progress-download"
-            aria-label="Download progress"
-            getAriaValueText={line ? () => line : undefined}
+            class="setup-progress-download"
+            aria-label={workspaceText.downloadProgress}
+            getAriaValueText={line.value ? () => line.value : undefined}
             max={1}
-            value={fraction}
+            value={fraction.value}
           />
         )}
-        {children && <div className="setup-progress-actions">{children}</div>}
+        {renderSlotContent() && <div class="setup-progress-actions">{renderSlotContent()}</div>}
       </div>
-      <footer className="setup-progress-footer">
-        <p className="setup-progress-note">
-          Your workspace, browser and data stay on {local ? 'this computer' : 'your server'}. Your
-          chosen AI providers process requests; browsing and connected apps contact external
-          services.
+      <footer class="setup-progress-footer">
+        <p class="setup-progress-note">
+          {workspaceText.yourWorkspaceBrowserAndDataStayOn}
+          {local.value ? workspaceText.thisComputer : workspaceText.yourServer}
+          {workspaceText.yourChosenAiProvidersProcessRequestsBrowsing}
         </p>
-        {footer}
+        {props.footer}
       </footer>
     </main>
   );
-}
+});

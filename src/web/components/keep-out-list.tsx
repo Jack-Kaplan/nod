@@ -1,6 +1,5 @@
-import { X } from './icons';
-import { Button } from './ui';
-
+import { X } from '../design/icons';
+import { Button } from '../design/ui';
 export function KeepOutList({
   title,
   hint,
@@ -18,13 +17,13 @@ export function KeepOutList({
 }) {
   return (
     <>
-      <div className="account-preference-row">
+      <div class="account-preference-row">
         <span>{title}</span>
       </div>
-      <p className="field-hint">{hint}</p>
+      <p class="field-hint">{hint}</p>
       {items.map((item) => (
-        <div key={item} className="account-preference-row">
-          <span className="local-files-keep-out">{item}</span>
+        <div key={item} class="account-preference-row">
+          <span class="local-files-keep-out">{item}</span>
           <Button
             variant="ghost"
             size="sm"

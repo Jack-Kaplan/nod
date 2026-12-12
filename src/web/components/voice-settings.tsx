@@ -1,4 +1,7 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { commonText } from '../strings/common';
+import { settingsText } from '../strings/settings';
+import { setter, onChanges, onMount, defineView } from '../lib/view';
+import { useId, shallowRef, computed } from 'vue';
 import type { AccountPreferences } from '../../shared/account';
 import type { SpeechVoice } from '../../shared/speech';
 import { useModels } from '../hooks/use-models';
@@ -7,7 +10,7 @@ import { useVoiceRecorder } from '../hooks/use-voice-recorder';
 import { api, apiResponse, errorMessage, responseError } from '../lib/api';
 import { desktopSettingsAvailable } from '../lib/desktop';
 import { savePreferences } from '../lib/preferences';
-import { SearchPicker } from './search-picker';
+import { SearchPicker } from '../design/search-picker';
 import { useSettingsDraft } from './settings-drafts';
 import { VoiceConnections } from './voice-connections';
 import {
@@ -24,11 +27,11 @@ import {
   Dialog,
   DialogContent,
   DialogTitle,
+  DialogDescription,
   Notice,
   Toggle,
   ToggleGroup,
-} from './ui';
-
+} from '../design/ui';
 interface SpeechSettings {
   transcription: boolean;
   synthesis: boolean;
@@ -40,89 +43,120 @@ interface SpeechSettings {
   local?: LocalVoiceStatus;
   localInput?: LocalVoiceStatus;
 }
-
-export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): void }) {
-  const {
-    data,
-    error: loadError,
-    update,
-    refresh,
-    refreshing,
-  } = usePageData<SpeechSettings>('/api/speech');
+export const VoiceSettings = defineView(function VoiceSettings(props: {
+  onBusyChange(busy: boolean): void;
+}) {
+  const pageData = usePageData<SpeechSettings>('/api/speech');
   const models = useModels();
-  const recorder = useVoiceRecorder('settings-microphone');
+  const recorder = useVoiceRecorder(() => ({ scope: 'settings-microphone' }));
   const id = useId();
-  const [permission, setPermission] = useState<PermissionState | 'unknown'>('unknown');
-  const [permissionHelp, setPermissionHelp] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [pendingReply, setPendingReply] = useState<SpeechSettings['speechReply'] | null>(null);
-  const [previewing, setPreviewing] = useState<string | null>(null);
-  const [playing, setPlaying] = useState<string | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [connection, setConnection] = useState<ConnectedVoiceProvider | null>(null);
-  const [connectionBusy, setConnectionBusy] = useState(false);
-  const [connectionDirty, setConnectionDirty] = useState(false);
-  const [discardConnection, setDiscardConnection] = useState(false);
-  const [error, setError] = useState('');
-  const [preparationError, setPreparationError] = useState('');
-  const [preparing, setPreparing] = useState(false);
-  const [catalogRefreshing, setCatalogRefreshing] = useState(false);
-  const [catalogError, setCatalogError] = useState('');
-  const catalogRequest = useRef<AbortController | null>(null);
-  const catalogResult = useRef<Promise<SpeechSettings | undefined> | null>(null);
-  const prepareRequest = useRef<AbortController | null>(null);
-  const saveRequest = useRef<AbortController | null>(null);
-  const previewRequest = useRef<AbortController | null>(null);
-  const audio = useRef<HTMLAudioElement | null>(null);
-  const previewUrl = useRef<string | null>(null);
-  const voiceRow = useRef<HTMLDivElement>(null);
-  const returnToChooser = useRef(false);
-  const mounted = useRef(true);
+  const permission = shallowRef<PermissionState | 'unknown'>('unknown');
+
+  const permissionHelp = shallowRef(false);
+  const setPermissionHelp = setter(permissionHelp);
+  const saving = shallowRef(false);
+
+  const pendingReply = shallowRef<SpeechSettings['speechReply'] | null>(null);
+
+  const previewing = shallowRef<string | null>(null);
+
+  const playing = shallowRef<string | null>(null);
+
+  const pickerOpen = shallowRef(false);
+
+  const connection = shallowRef<ConnectedVoiceProvider | null>(null);
+
+  const connectionBusy = shallowRef(false);
+  const setConnectionBusy = setter(connectionBusy);
+  const connectionDirty = shallowRef(false);
+  const setConnectionDirty = setter(connectionDirty);
+  const discardConnection = shallowRef(false);
+  const setDiscardConnection = setter(discardConnection);
+  const error = shallowRef('');
+
+  const preparationError = shallowRef('');
+
+  const preparing = shallowRef(false);
+
+  const catalogRefreshing = shallowRef(false);
+
+  const catalogError = shallowRef('');
+
+  const catalogRequest = shallowRef<AbortController | null>(null);
+  const catalogResult = shallowRef<Promise<SpeechSettings | undefined> | null>(null);
+  const prepareRequest = shallowRef<AbortController | null>(null);
+  const saveRequest = shallowRef<AbortController | null>(null);
+  const previewRequest = shallowRef<AbortController | null>(null);
+  const audio = shallowRef<HTMLAudioElement | null>(null);
+  const previewUrl = shallowRef<string | null>(null);
+  const voiceRow = shallowRef<HTMLDivElement | null>(null);
+  const returnToChooser = shallowRef(false);
+  const mounted = shallowRef(true);
   function stop() {
-    previewRequest.current?.abort();
-    previewRequest.current = null;
-    if (audio.current) {
-      audio.current.onended = null;
-      audio.current.onerror = null;
-      audio.current.pause();
-      audio.current.removeAttribute('src');
-      audio.current.load();
-      audio.current.remove();
+    previewRequest.value?.abort();
+    previewRequest.value = null;
+    if (audio.value) {
+      audio.value.onended = null;
+      audio.value.onerror = null;
+      audio.value.pause();
+      audio.value.removeAttribute('src');
+      audio.value.load();
+      audio.value.remove();
     }
-    audio.current = null;
-    if (previewUrl.current) URL.revokeObjectURL(previewUrl.current);
-    previewUrl.current = null;
-    setPlaying(null);
-    setPreviewing(null);
+    audio.value = null;
+    if (previewUrl.value) URL.revokeObjectURL(previewUrl.value);
+    previewUrl.value = null;
+    playing.value = null;
+    previewing.value = null;
   }
-  const busy = saving || preparing || connectionBusy || catalogRefreshing || recorder.discovering;
-  useLayoutEffect(() => {
-    onBusyChange(busy);
-    return () => onBusyChange(false);
-  }, [busy, onBusyChange]);
-  useSettingsDraft('voice', { changes: [], busy, save: async () => !busy, discard: () => {} });
-  useEffect(() => {
-    mounted.current = true;
+  const busy = computed(
+    () =>
+      saving.value ||
+      preparing.value ||
+      connectionBusy.value ||
+      catalogRefreshing.value ||
+      recorder.value.discovering,
+  );
+  onChanges(
+    () => [busy.value, props.onBusyChange],
+    () => {
+      props.onBusyChange(busy.value);
+      return () => props.onBusyChange(false);
+    },
+  );
+  useSettingsDraft(() => ({
+    id: 'voice',
+    draft: {
+      changes: [],
+      busy: busy.value,
+      save: async () => !busy.value,
+      discard: () => {},
+    },
+  }));
+  onMount(() => {
+    mounted.value = true;
     return () => {
-      mounted.current = false;
-      saveRequest.current?.abort();
-      prepareRequest.current?.abort();
-      catalogRequest.current?.abort();
+      mounted.value = false;
+      saveRequest.value?.abort();
+      prepareRequest.value?.abort();
+      catalogRequest.value?.abort();
       stop();
     };
-  }, []);
-  useEffect(() => {
-    void recorder.refreshMicrophones();
+  });
+  onMount(() => {
+    void recorder.value.refreshMicrophones();
     let current = true;
     let status: PermissionStatus | undefined;
     const changed = () => {
       if (current && status) {
-        setPermission(status.state);
-        void recorder.refreshMicrophones();
+        permission.value = status.state;
+        void recorder.value.refreshMicrophones();
       }
     };
     void navigator.permissions
-      ?.query({ name: 'microphone' as PermissionName })
+      ?.query({
+        name: 'microphone' as PermissionName,
+      })
       .then((result) => {
         if (!current) return;
         status = result;
@@ -130,62 +164,75 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
         status.addEventListener('change', changed);
       })
       .catch(() => {});
-    const focus = () => void recorder.refreshMicrophones();
+    const focus = () => void recorder.value.refreshMicrophones();
     window.addEventListener('focus', focus);
     return () => {
       current = false;
       status?.removeEventListener('change', changed);
       window.removeEventListener('focus', focus);
     };
-  }, []);
-  useEffect(() => {
-    if (
-      refreshing ||
-      (!preparing &&
-        data?.local?.state !== 'downloading' &&
-        data?.localInput?.state !== 'downloading')
-    )
-      return;
-    const timer = window.setTimeout(() => void refresh(), 1000);
-    return () => window.clearTimeout(timer);
-  }, [preparing, data?.local?.state, data?.localInput?.state, refresh, refreshing]);
+  });
+  onChanges(
+    () => [
+      preparing.value,
+      pageData.value.data?.local?.state,
+      pageData.value.data?.localInput?.state,
+      pageData.value.refresh,
+      pageData.value.refreshing,
+    ],
+    () => {
+      if (
+        pageData.value.refreshing ||
+        (!preparing.value &&
+          pageData.value.data?.local?.state !== 'downloading' &&
+          pageData.value.data?.localInput?.state !== 'downloading')
+      )
+        return;
+      const timer = window.setTimeout(() => void pageData.value.refresh(), 1000);
+      return () => window.clearTimeout(timer);
+    },
+  );
   async function prepare() {
-    if (prepareRequest.current) return;
+    if (prepareRequest.value) return;
     const controller = new AbortController();
-    prepareRequest.current = controller;
-    setPreparing(true);
-    setPreparationError('');
+    prepareRequest.value = controller;
+    preparing.value = true;
+    preparationError.value = '';
     try {
       await api('/api/speech/prepare', {
         method: 'POST',
-        body: JSON.stringify({ locale: navigator.language }),
+        body: JSON.stringify({
+          locale: navigator.language,
+        }),
         signal: controller.signal,
       });
-      const next = await api<SpeechSettings>('/api/speech', { signal: controller.signal });
+      const next = await api<SpeechSettings>('/api/speech', {
+        signal: controller.signal,
+      });
       controller.signal.throwIfAborted();
-      update(() => next);
+      pageData.value.update(() => next);
     } catch (cause) {
-      if (!controller.signal.aborted) setPreparationError(errorMessage(cause));
+      if (!controller.signal.aborted) preparationError.value = errorMessage(cause);
     } finally {
-      if (prepareRequest.current === controller) {
-        prepareRequest.current = null;
-        if (mounted.current) {
-          setPreparing(false);
-          void refresh();
+      if (prepareRequest.value === controller) {
+        prepareRequest.value = null;
+        if (mounted.value) {
+          preparing.value = false;
+          void pageData.value.refresh();
         }
       }
     }
   }
   function refreshVoices(fresh = false): Promise<SpeechSettings | undefined> {
-    if (catalogResult.current)
+    if (catalogResult.value)
       return fresh
-        ? catalogResult.current.then(() => (mounted.current ? refreshVoices() : undefined))
-        : catalogResult.current;
-    if (!mounted.current) return Promise.resolve(undefined);
+        ? catalogResult.value.then(() => (mounted.value ? refreshVoices() : undefined))
+        : catalogResult.value;
+    if (!mounted.value) return Promise.resolve(undefined);
     const controller = new AbortController();
-    catalogRequest.current = controller;
-    setCatalogRefreshing(true);
-    setCatalogError('');
+    catalogRequest.value = controller;
+    catalogRefreshing.value = true;
+    catalogError.value = '';
     const pending = (async () => {
       try {
         const result = await api<SpeechSettings>('/api/speech/voices/refresh', {
@@ -193,37 +240,41 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
           signal: controller.signal,
         });
         controller.signal.throwIfAborted();
-        update((current) =>
+        pageData.value.update((current) =>
           current
-            ? { ...result, speechVoice: current.speechVoice, speechReply: current.speechReply }
+            ? {
+                ...result,
+                speechVoice: current.speechVoice,
+                speechReply: current.speechReply,
+              }
             : result,
         );
         return result;
       } catch (cause) {
-        if (!controller.signal.aborted) setCatalogError(errorMessage(cause));
+        if (!controller.signal.aborted) catalogError.value = errorMessage(cause);
       } finally {
-        if (catalogRequest.current === controller) {
-          catalogRequest.current = null;
-          catalogResult.current = null;
-          if (mounted.current) setCatalogRefreshing(false);
+        if (catalogRequest.value === controller) {
+          catalogRequest.value = null;
+          catalogResult.value = null;
+          if (mounted.value) catalogRefreshing.value = false;
         }
       }
     })();
-    catalogResult.current = pending;
+    catalogResult.value = pending;
     return pending;
   }
   async function save(change: Partial<AccountPreferences>) {
-    if (saveRequest.current) return false;
+    if (saveRequest.value) return false;
     const controller = new AbortController();
-    saveRequest.current = controller;
-    setSaving(true);
-    setError('');
-    if (change.speechReply) setPendingReply(change.speechReply);
+    saveRequest.value = controller;
+    saving.value = true;
+    error.value = '';
+    if (change.speechReply) pendingReply.value = change.speechReply;
     stop();
     try {
       const saved = await savePreferences(change, controller.signal);
       controller.signal.throwIfAborted();
-      update(
+      pageData.value.update(
         (current) =>
           current && {
             ...current,
@@ -231,346 +282,395 @@ export function VoiceSettings({ onBusyChange }: { onBusyChange(busy: boolean): v
             speechReply: saved.speechReply ?? 'auto',
           },
       );
-      void refresh();
+      void pageData.value.refresh();
       return true;
     } catch (cause) {
-      if (!controller.signal.aborted) setError(errorMessage(cause));
+      if (!controller.signal.aborted) error.value = errorMessage(cause);
       return false;
     } finally {
-      if (saveRequest.current === controller) {
-        saveRequest.current = null;
-        if (mounted.current) {
-          setSaving(false);
-          setPendingReply(null);
+      if (saveRequest.value === controller) {
+        saveRequest.value = null;
+        if (mounted.value) {
+          saving.value = false;
+          pendingReply.value = null;
         }
       }
     }
   }
-  const voices =
-    data?.voices.filter(
-      (voice) => voiceProvider(voice) !== 'local' || data.local?.state === 'ready',
-    ) ?? [];
-  const selected = data?.speechVoice ?? data?.defaultVoice;
-  const selectedVoice = voices.find((voice) => voice.id === selected);
-  useEffect(() => {
-    stop();
-  }, [selected, data?.speechVoice, Boolean(selectedVoice)]);
-  async function preview(voiceId: string) {
-    if (!data?.synthesis || !voices.some((voice) => voice.id === voiceId)) return;
-    if (previewing === voiceId || playing === voiceId) {
+  const voices = computed(
+    () =>
+      pageData.value.data?.voices.filter(
+        (voice) =>
+          voiceProvider(voice) !== 'local' || pageData.value.data?.local?.state === 'ready',
+      ) ?? [],
+  );
+  const selected = computed(
+    () => pageData.value.data?.speechVoice ?? pageData.value.data?.defaultVoice,
+  );
+  const selectedVoice = computed(() => voices.value.find((voice) => voice.id === selected.value));
+  onChanges(
+    () => [selected.value, pageData.value.data?.speechVoice, Boolean(selectedVoice.value)],
+    () => {
       stop();
-      return;
-    }
-    stop();
-    const controller = new AbortController();
-    previewRequest.current = controller;
-    setPreviewing(voiceId);
-    setError('');
-    try {
-      const response = await apiResponse('/api/speech/preview', {
-        method: 'POST',
-        body: JSON.stringify({ voice: voiceId, locale: navigator.language }),
-        signal: controller.signal,
-      });
-      if (!response.ok) throw await responseError(response);
-      const blob = await response.blob();
-      controller.signal.throwIfAborted();
-      const url = URL.createObjectURL(blob);
-      previewUrl.current = url;
-      const player = new Audio(url);
-      player.hidden = true;
-      player.setAttribute('aria-hidden', 'true');
-      document.body.append(player);
-      audio.current = player;
-      player.onended = stop;
-      player.onerror = () => {
+    },
+  );
+  return () => {
+    const activePageData = pageData.value;
+    async function preview(voiceId: string) {
+      if (!activePageData.data?.synthesis || !voices.value.some((voice) => voice.id === voiceId))
+        return;
+      if (previewing.value === voiceId || playing.value === voiceId) {
         stop();
-        setError('The voice preview could not play. Try again.');
-      };
-      document.querySelectorAll('audio').forEach((element) => element.pause());
-      await player.play();
-      controller.signal.throwIfAborted();
-      setPreviewing(null);
-      setPlaying(voiceId);
-    } catch (cause) {
-      if (!controller.signal.aborted) {
-        stop();
-        setError(errorMessage(cause));
+        return;
+      }
+      stop();
+      const controller = new AbortController();
+      previewRequest.value = controller;
+      previewing.value = voiceId;
+      error.value = '';
+      try {
+        const response = await apiResponse('/api/speech/preview', {
+          method: 'POST',
+          body: JSON.stringify({
+            voice: voiceId,
+            locale: navigator.language,
+          }),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw await responseError(response);
+        const blob = await response.blob();
+        controller.signal.throwIfAborted();
+        const url = URL.createObjectURL(blob);
+        previewUrl.value = url;
+        const player = new Audio(url);
+        player.hidden = true;
+        player.setAttribute('aria-hidden', 'true');
+        document.body.append(player);
+        audio.value = player;
+        player.onended = stop;
+        player.onerror = () => {
+          stop();
+          error.value = settingsText.theVoicePreviewCouldNotPlayTry;
+        };
+        document.querySelectorAll('audio').forEach((element) => element.pause());
+        await player.play();
+        controller.signal.throwIfAborted();
+        previewing.value = null;
+        playing.value = voiceId;
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          stop();
+          error.value = errorMessage(cause);
+        }
       }
     }
-  }
-  const providerOptions = (['elevenlabs', 'openrouter', 'openai'] as const).map((provider) => {
-    const connections =
-      models.data?.connections.filter(
-        (item) => item.provider === provider && item.method !== 'subscription',
-      ) ?? [];
-    return {
-      id: provider,
-      action: voices.some((voice) => voiceProvider(voice) === provider)
-        ? 'Manage'
-        : connections.some((item) => item.status === 'reconnect')
-          ? 'Reconnect'
-          : connections.length
-            ? 'Review'
-            : 'Connect',
-    };
-  });
-  const access = recorder.microphoneAccess && permission !== 'denied';
-  const microphoneHelp = !recorder.supported
-    ? 'Microphone recording is unavailable in this browser.'
-    : permission === 'denied'
-      ? 'Allow access in your browser or device settings.'
-      : recorder.microphoneFailure;
-  return (
-    <section className="account-region voice-settings">
-      <div className="account-preference-row">
-        <span id={`${id}-microphone`}>Microphone</span>
-        <div className="voice-microphone-control">
-          {access ? (
-            <SearchPicker
-              className="voice-microphone-picker"
-              labelledBy={`${id}-microphone`}
-              value={recorder.microphoneId}
-              onChange={recorder.selectMicrophone}
-              options={[
-                { value: '', label: 'System default' },
-                ...recorder.microphones.map((device, index) => ({
-                  value: device.deviceId,
-                  label: device.label || `Microphone ${index + 1}`,
-                })),
-              ]}
-              labels={{
-                choose: 'Choose microphone',
-                search: 'Search microphones',
-                placeholder: 'Search microphones',
-                clear: 'Clear microphone search',
-                list: 'Microphones',
-                empty: 'No microphones found.',
-              }}
-            />
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="voice-access-button"
-              aria-label="Allow microphone access"
-              disabled={!recorder.supported || recorder.discovering}
-              onClick={() =>
-                permission === 'denied'
-                  ? setPermissionHelp(true)
-                  : void recorder.discoverMicrophones()
-              }
-            >
-              {recorder.discovering ? 'Waiting for permission…' : 'Allow access'}
-            </Button>
-          )}
-        </div>
-      </div>
-      {microphoneHelp && (
-        <p className="field-hint" role={recorder.microphoneFailure ? 'alert' : undefined}>
-          {microphoneHelp}
-        </p>
-      )}
-      {data ? (
-        <>
-          <div ref={voiceRow} className="account-preference-row">
-            <span id={`${id}-voice`}>Voice</span>
-            <div className="voice-settings-choice">
-              <VoicePicker
-                voices={voices}
-                value={data.speechVoice}
-                defaultVoice={data.defaultVoice}
-                open={pickerOpen}
-                disabled={saving || connectionBusy}
-                labelledBy={`${id}-voice`}
-                loading={previewing}
-                playing={playing}
-                error={error || catalogError || data.voicesError || ''}
-                local={data.local}
-                preparing={preparing}
-                preparationError={preparationError}
-                refreshing={catalogRefreshing}
-                providers={providerOptions}
-                onOpenChange={(open) => {
-                  stop();
-                  setPickerOpen(open);
-                }}
-                onChange={(speechVoice) => {
-                  if (speechVoice && !voices.some((voice) => voice.id === speechVoice)) return;
-                  void save({ speechVoice }).then((saved) => {
-                    if (saved && mounted.current) setPickerOpen(false);
-                  });
-                }}
-                onPreview={(voice) => void preview(voice)}
-                onStop={stop}
-                onPrepare={() => void prepare()}
-                onCancelPreparation={() => prepareRequest.current?.abort()}
-                onConnect={(provider) => {
-                  stop();
-                  setConnection(provider);
-                }}
-                onRefresh={() => void refreshVoices()}
-              />
-              <VoiceSample
-                voice={selectedVoice}
-                loading={Boolean(selectedVoice && previewing === selectedVoice.id)}
-                playing={Boolean(selectedVoice && playing === selectedVoice.id)}
-                disabled={saving || !selectedVoice || !data.synthesis}
-                onPlay={() => {
-                  if (selectedVoice) void preview(selectedVoice.id);
+    const providerOptions = (['elevenlabs', 'openrouter', 'openai'] as const).map((provider) => {
+      const connections =
+        models.value.data?.connections.filter(
+          (item) => item.provider === provider && item.method !== 'subscription',
+        ) ?? [];
+      return {
+        id: provider,
+        action: voices.value.some((voice) => voiceProvider(voice) === provider)
+          ? commonText.manage
+          : connections.some((item) => item.status === 'reconnect')
+            ? commonText.reconnect
+            : connections.length
+              ? commonText.review
+              : commonText.connect,
+      };
+    });
+    const access = recorder.value.microphoneAccess && permission.value !== 'denied';
+    const microphoneHelp = !recorder.value.supported
+      ? settingsText.microphoneRecordingIsUnavailableInThisBrowser
+      : permission.value === 'denied'
+        ? settingsText.allowAccessInYourBrowserOrDeviceSettings
+        : recorder.value.microphoneFailure;
+    return (
+      <section class="account-region voice-settings">
+        <div class="account-preference-row">
+          <span id={`${id}-microphone`}>{commonText.microphone}</span>
+          <div class="voice-microphone-control">
+            {access ? (
+              <SearchPicker
+                className="voice-microphone-picker"
+                labelledBy={`${id}-microphone`}
+                value={recorder.value.microphoneId}
+                onChange={recorder.value.selectMicrophone}
+                options={[
+                  {
+                    value: '',
+                    label: commonText.systemDefault,
+                  },
+                  ...recorder.value.microphones.map((device, index) => ({
+                    value: device.deviceId,
+                    label: device.label || `Microphone ${index + 1}`,
+                  })),
+                ]}
+                labels={{
+                  choose: settingsText.chooseMicrophone,
+                  search: settingsText.searchMicrophones,
+                  placeholder: settingsText.searchMicrophones,
+                  clear: settingsText.clearMicrophoneSearch,
+                  list: settingsText.microphones,
+                  empty: settingsText.noMicrophonesFound,
                 }}
               />
-            </div>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="voice-access-button"
+                aria-label={commonText.allowMicrophoneAccess}
+                disabled={!recorder.value.supported || recorder.value.discovering}
+                onClick={() =>
+                  permission.value === 'denied'
+                    ? setPermissionHelp(true)
+                    : void recorder.value.discoverMicrophones()
+                }
+              >
+                {recorder.value.discovering
+                  ? commonText.waitingForPermission
+                  : settingsText.allowAccess}
+              </Button>
+            )}
           </div>
-          {data.speechVoice && !selectedVoice && (
-            <p className="field-hint" role="status">
-              Your saved voice is unavailable. Check its connection or choose another voice.
-            </p>
-          )}
-          {!pickerOpen && (preparing || data.local?.state === 'downloading') && (
-            <p className="field-hint" role="status">
-              {(data.local?.progress ?? 0) >= 100
-                ? 'Preparing free voices…'
-                : `Downloading free voices · ${Math.round(data.local?.progress ?? 0)}%`}
-              {preparing && (
+        </div>
+        {microphoneHelp && (
+          <p class="field-hint" role={recorder.value.microphoneFailure ? 'alert' : undefined}>
+            {microphoneHelp}
+          </p>
+        )}
+        {activePageData.data ? (
+          <>
+            <div ref={voiceRow} class="account-preference-row">
+              <span id={`${id}-voice`}>{settingsText.voice}</span>
+              <div class="voice-settings-choice">
+                <VoicePicker
+                  voices={voices.value}
+                  value={activePageData.data.speechVoice}
+                  defaultVoice={activePageData.data.defaultVoice}
+                  open={pickerOpen.value}
+                  disabled={saving.value || connectionBusy.value}
+                  labelledBy={`${id}-voice`}
+                  loading={previewing.value}
+                  playing={playing.value}
+                  error={error.value || catalogError.value || activePageData.data.voicesError || ''}
+                  local={activePageData.data.local}
+                  preparing={preparing.value}
+                  preparationError={preparationError.value}
+                  refreshing={catalogRefreshing.value}
+                  providers={providerOptions}
+                  onOpenChange={(open) => {
+                    stop();
+                    pickerOpen.value = open;
+                  }}
+                  onChange={(speechVoice) => {
+                    if (speechVoice && !voices.value.some((voice) => voice.id === speechVoice))
+                      return;
+                    void save({
+                      speechVoice,
+                    }).then((saved) => {
+                      if (saved && mounted.value) pickerOpen.value = false;
+                    });
+                  }}
+                  onPreview={(voice) => void preview(voice)}
+                  onStop={stop}
+                  onPrepare={() => void prepare()}
+                  onCancelPreparation={() => prepareRequest.value?.abort()}
+                  onConnect={(provider) => {
+                    stop();
+                    connection.value = provider;
+                  }}
+                  onRefresh={() => void refreshVoices()}
+                />
+                <VoiceSample
+                  voice={selectedVoice.value}
+                  loading={Boolean(
+                    selectedVoice.value && previewing.value === selectedVoice.value.id,
+                  )}
+                  playing={Boolean(selectedVoice.value && playing.value === selectedVoice.value.id)}
+                  disabled={saving.value || !selectedVoice.value || !activePageData.data.synthesis}
+                  onPlay={() => {
+                    if (selectedVoice.value) void preview(selectedVoice.value.id);
+                  }}
+                />
+              </div>
+            </div>
+            {activePageData.data.speechVoice && !selectedVoice.value && (
+              <p class="field-hint" role="status">
+                {settingsText.yourSavedVoiceIsUnavailableCheckIts}
+              </p>
+            )}
+            {!pickerOpen.value &&
+              (preparing.value || activePageData.data.local?.state === 'downloading') && (
+                <p class="field-hint" role="status">
+                  {(activePageData.data.local?.progress ?? 0) >= 100
+                    ? settingsText.preparingFreeVoices
+                    : settingsText.downloadingFreeVoicesValue(
+                        String(Math.round(activePageData.data.local?.progress ?? 0)),
+                      )}
+                  {preparing.value && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => prepareRequest.value?.abort()}
+                    >
+                      {commonText.cancel}
+                    </Button>
+                  )}
+                </p>
+              )}
+            <div class="account-preference-row voice-spoken-row">
+              <span id={`${id}-replies`}>{settingsText.spokenReplies}</span>
+              <ToggleGroup
+                className="voice-reply-options"
+                aria-labelledby={`${id}-replies`}
+                value={[pendingReply.value ?? activePageData.data.speechReply]}
+                disabled={saving.value}
+                onValueChange={([value]) => {
+                  if (value && value !== activePageData.data?.speechReply)
+                    void save({
+                      speechReply: value,
+                    });
+                }}
+              >
+                {(
+                  [
+                    ['auto', settingsText.auto],
+                    ['voice', settingsText.afterAudio],
+                    ['always', settingsText.always],
+                    ['never', settingsText.off],
+                  ] as const
+                ).map(([value, label]) => (
+                  <Toggle key={value} value={value}>
+                    {label}
+                  </Toggle>
+                ))}
+              </ToggleGroup>
+            </div>
+          </>
+        ) : (
+          !activePageData.error && <p class="field-hint">{settingsText.loadingVoices}</p>
+        )}
+        {!pickerOpen.value &&
+          (activePageData.error ||
+            error.value ||
+            catalogError.value ||
+            activePageData.data?.voicesError ||
+            preparationError.value) && (
+            <Notice>
+              {activePageData.error ||
+                error.value ||
+                catalogError.value ||
+                activePageData.data?.voicesError ||
+                preparationError.value}
+              {(activePageData.error || catalogError.value || activePageData.data?.voicesError) && (
                 <Button
                   type="button"
                   variant="ghost"
                   size="sm"
-                  onClick={() => prepareRequest.current?.abort()}
+                  disabled={activePageData.refreshing || catalogRefreshing.value}
+                  onClick={() =>
+                    void (activePageData.error ? activePageData.refresh() : refreshVoices())
+                  }
                 >
-                  Cancel
+                  {commonText.tryAgain}
                 </Button>
               )}
-            </p>
+            </Notice>
           )}
-          <div className="account-preference-row voice-spoken-row">
-            <span id={`${id}-replies`}>Spoken replies</span>
-            <ToggleGroup
-              className="voice-reply-options"
-              aria-labelledby={`${id}-replies`}
-              value={[pendingReply ?? data.speechReply]}
-              disabled={saving}
-              onValueChange={([value]) => {
-                if (value && value !== data.speechReply) void save({ speechReply: value });
-              }}
-            >
-              {(
-                [
-                  ['auto', 'Auto'],
-                  ['voice', 'After audio'],
-                  ['always', 'Always'],
-                  ['never', 'Off'],
-                ] as const
-              ).map(([value, label]) => (
-                <Toggle key={value} value={value}>
-                  {label}
-                </Toggle>
-              ))}
-            </ToggleGroup>
-          </div>
-        </>
-      ) : (
-        !loadError && <p className="field-hint">Loading voices…</p>
-      )}
-      {!pickerOpen &&
-        (loadError || error || catalogError || data?.voicesError || preparationError) && (
-          <Notice>
-            {loadError || error || catalogError || data?.voicesError || preparationError}
-            {(loadError || catalogError || data?.voicesError) && (
+        <Dialog
+          open={connection.value !== null}
+          onOpenChange={(open) => {
+            if (open || connectionBusy.value) return;
+            if (connectionDirty.value) setDiscardConnection(true);
+            else connection.value = null;
+          }}
+          onOpenChangeComplete={(open) => {
+            if (open) return;
+            if (returnToChooser.value) {
+              returnToChooser.value = false;
+              pickerOpen.value = true;
+            } else
+              voiceRow.value?.querySelector<HTMLButtonElement>('.voice-picker-trigger')?.focus({
+                preventScroll: true,
+              });
+          }}
+        >
+          <DialogContent
+            aria-describedby={undefined}
+            className="voice-connection-dialog"
+            finalFocus={false}
+          >
+            <DialogTitle>
+              {connection.value
+                ? voiceProviderNames[connection.value]
+                : settingsText.voiceConnection}
+            </DialogTitle>
+            {connection.value && (
+              <VoiceConnections
+                key={connection.value}
+                provider={connection.value}
+                voices={voices.value}
+                disabled={saving.value}
+                onBusyChange={setConnectionBusy}
+                onDirtyChange={setConnectionDirty}
+                onRefresh={async () => {
+                  await refreshVoices();
+                }}
+                onConnected={() => {
+                  void refreshVoices(true).then(() => {
+                    if (!mounted.value) return;
+                    returnToChooser.value = true;
+                    setConnectionBusy(false);
+                    connection.value = null;
+                  });
+                }}
+              />
+            )}
+          </DialogContent>
+        </Dialog>
+        <AlertDialog open={discardConnection.value} onOpenChange={setDiscardConnection}>
+          <DialogContent>
+            <DialogTitle>{settingsText.discardConnectionDetails}</DialogTitle>
+            <DialogDescription className="field-hint">
+              {settingsText.theseDetailsHaventBeenSaved}
+            </DialogDescription>
+            <div class="dialog-actions">
+              <Button type="button" variant="secondary" onClick={() => setDiscardConnection(false)}>
+                {commonText.keepEditing}
+              </Button>
               <Button
                 type="button"
-                variant="ghost"
-                size="sm"
-                disabled={refreshing || catalogRefreshing}
-                onClick={() => void (loadError ? refresh() : refreshVoices())}
+                onClick={() => {
+                  setDiscardConnection(false);
+                  connection.value = null;
+                }}
               >
-                Try again
+                {settingsText.discard}
               </Button>
-            )}
-          </Notice>
-        )}
-      <Dialog
-        open={connection !== null}
-        onOpenChange={(open) => {
-          if (open || connectionBusy) return;
-          if (connectionDirty) setDiscardConnection(true);
-          else setConnection(null);
-        }}
-        onOpenChangeComplete={(open) => {
-          if (open) return;
-          if (returnToChooser.current) {
-            returnToChooser.current = false;
-            setPickerOpen(true);
-          } else
-            voiceRow.current
-              ?.querySelector<HTMLButtonElement>('.voice-picker-trigger')
-              ?.focus({ preventScroll: true });
-        }}
-      >
-        <DialogContent className="voice-connection-dialog" finalFocus={false}>
-          <DialogTitle>
-            {connection ? voiceProviderNames[connection] : 'Voice connection'}
-          </DialogTitle>
-          {connection && (
-            <VoiceConnections
-              key={connection}
-              provider={connection}
-              voices={voices}
-              disabled={saving}
-              onBusyChange={setConnectionBusy}
-              onDirtyChange={setConnectionDirty}
-              onRefresh={async () => {
-                await refreshVoices();
-              }}
-              onConnected={() => {
-                void refreshVoices(true).then(() => {
-                  if (!mounted.current) return;
-                  returnToChooser.current = true;
-                  setConnectionBusy(false);
-                  setConnection(null);
-                });
-              }}
-            />
-          )}
-        </DialogContent>
-      </Dialog>
-      <AlertDialog open={discardConnection} onOpenChange={setDiscardConnection}>
-        <DialogContent>
-          <DialogTitle>Discard connection details?</DialogTitle>
-          <p className="field-hint">These details haven’t been saved.</p>
-          <div className="dialog-actions">
-            <Button type="button" variant="secondary" onClick={() => setDiscardConnection(false)}>
-              Keep editing
-            </Button>
-            <Button
-              type="button"
-              onClick={() => {
-                setDiscardConnection(false);
-                setConnection(null);
-              }}
-            >
-              Discard
-            </Button>
-          </div>
-        </DialogContent>
-      </AlertDialog>
-      <Dialog open={permissionHelp} onOpenChange={setPermissionHelp}>
-        <DialogContent aria-describedby={`${id}-permission-help`}>
-          <DialogTitle>Microphone access</DialogTitle>
-          <p id={`${id}-permission-help`} className="field-hint">
-            {desktopSettingsAvailable()
-              ? /Mac/.test(navigator.platform)
-                ? 'Allow Nod in System Settings → Privacy & Security → Microphone.'
-                : 'Allow microphone access for Nod in your device’s privacy settings.'
-              : 'Allow Microphone in this site’s browser permissions, then return here.'}
-          </p>
-          <div className="dialog-actions">
-            <Button onClick={() => setPermissionHelp(false)}>Done</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-    </section>
-  );
-}
+            </div>
+          </DialogContent>
+        </AlertDialog>
+        <Dialog open={permissionHelp.value} onOpenChange={setPermissionHelp}>
+          <DialogContent aria-describedby={`${id}-permission-help`}>
+            <DialogTitle>{settingsText.microphoneAccess}</DialogTitle>
+            <p id={`${id}-permission-help`} class="field-hint">
+              {desktopSettingsAvailable()
+                ? /Mac/.test(navigator.platform)
+                  ? settingsText.allowNodInSystemSettingsPrivacySecurity
+                  : settingsText.allowMicrophoneAccessForNodInYour
+                : settingsText.allowMicrophoneInThisSitesBrowserPermissions}
+            </p>
+            <div class="dialog-actions">
+              <Button onClick={() => setPermissionHelp(false)}>{commonText.done}</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </section>
+    );
+  };
+});

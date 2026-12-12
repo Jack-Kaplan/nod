@@ -149,7 +149,7 @@
 .feedback-image-tools [data-pressed] {
   background: var(--surface-overlay);
   color: var(--foreground);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 9%);
+  box-shadow: 0 1px 3px var(--shadow-swatch);
 }
 .feedback-image-colors {
   display: flex;
@@ -212,7 +212,7 @@
   touch-action: none;
   user-select: none;
   cursor: crosshair;
-  box-shadow: 0 1px 6px rgb(0 0 0 / 12%);
+  box-shadow: 0 1px 6px var(--shadow-selected);
 }
 .feedback-image-area canvas[data-ready='false'] {
   visibility: hidden;
@@ -245,7 +245,7 @@
   min-width: 2px;
   min-height: 2px;
   border: 1px dashed var(--foreground);
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 65%);
+  box-shadow: 0 0 0 1px var(--swatch-edge);
   pointer-events: none;
 }
 .feedback-image-resize {

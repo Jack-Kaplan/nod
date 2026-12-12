@@ -1,29 +1,27 @@
-import { useId, useMemo, useState } from 'react';
-import { ChevronDown, Code, Download } from './icons';
+import { commonText } from '../strings/common';
+import { feedbackText } from '../strings/feedback';
+import { setter, defineView } from '../lib/view';
+import { useId, shallowRef, computed } from 'vue';
+import { ChevronDown, Code, Download } from '../design/icons';
 import type { FeedbackReport } from '../../shared/feedback';
 import { parseFeedbackActivity } from '../../shared/feedback-activity';
 import { integrationMetadata } from '../../shared/integrations';
-import { Button, Checkbox } from './ui';
-import { Tabs } from './tabs';
-
+import { Button, Checkbox } from '../design/ui';
+import { Tabs } from '../design/tabs';
 type ReportRecord = Record<string, unknown>;
-
 function record(value: unknown): ReportRecord | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as ReportRecord)
     : null;
 }
-
 function rows(value: unknown) {
   return Array.isArray(value) ? value.map(record).filter((row) => row !== null) : [];
 }
-
 function label(value: unknown, fallback: string) {
   if (typeof value !== 'string' || !value.trim()) return fallback;
   const words = value.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2');
   return words[0].toUpperCase() + words.slice(1).toLowerCase();
 }
-
 export function feedbackReportData(content: string) {
   try {
     const data = record(JSON.parse(content));
@@ -37,28 +35,28 @@ export function feedbackReportData(content: string) {
     return null;
   }
 }
-
 function Status({ value }: { value: unknown }) {
   const status = typeof value === 'string' || typeof value === 'number' ? String(value) : 'unknown';
   return (
-    <span className="feedback-diagnostics-status" data-status={status}>
-      {status === 'succeeded' ? 'Completed' : label(status, 'Unknown')}
+    <span class="feedback-diagnostics-status" data-status={status}>
+      {status === 'succeeded' ? feedbackText.completed : label(status, feedbackText.unknown)}
     </span>
   );
 }
-
 function ReportValue({ value, depth = 0 }: { value: unknown; depth?: number }) {
-  if (value === null || value === undefined) return <span>Not recorded</span>;
-  if (typeof value === 'boolean') return <span>{value ? 'Yes' : 'No'}</span>;
+  if (value === null || value === undefined) return <span>{feedbackText.notRecorded}</span>;
+  if (typeof value === 'boolean') return <span>{value ? feedbackText.yes : feedbackText.no}</span>;
   if (typeof value !== 'object')
-    return <span className="feedback-diagnostics-value">{String(value)}</span>;
+    return <span class="feedback-diagnostics-value">{String(value)}</span>;
   if (depth >= 6)
     return (
-      <span className="feedback-diagnostics-empty">See the full report for nested details.</span>
+      <span class="feedback-diagnostics-empty">
+        {feedbackText.seeTheFullReportForNestedDetails}
+      </span>
     );
   if (Array.isArray(value))
     return value.length ? (
-      <ul className="feedback-diagnostics-values">
+      <ul class="feedback-diagnostics-values">
         {value.map((item, index) => (
           <li key={index}>
             <ReportValue value={item} depth={depth + 1} />
@@ -66,14 +64,14 @@ function ReportValue({ value, depth = 0 }: { value: unknown; depth?: number }) {
         ))}
       </ul>
     ) : (
-      <span>None</span>
+      <span>{commonText.none}</span>
     );
   const fields = Object.entries(value);
   return fields.length ? (
-    <dl className="feedback-diagnostics-fields">
+    <dl class="feedback-diagnostics-fields">
       {fields.map(([name, item]) => (
         <div key={name}>
-          <dt>{label(name, 'Detail')}</dt>
+          <dt>{label(name, feedbackText.detail)}</dt>
           <dd>
             <ReportValue value={item} depth={depth + 1} />
           </dd>
@@ -81,10 +79,9 @@ function ReportValue({ value, depth = 0 }: { value: unknown; depth?: number }) {
       ))}
     </dl>
   ) : (
-    <span>No details</span>
+    <span>{feedbackText.noDetails}</span>
   );
 }
-
 function reportDetails(entry: unknown) {
   const data = record(entry);
   return Object.entries(record(data?.data) ?? data ?? {}).filter(
@@ -111,7 +108,6 @@ function reportDetails(entry: unknown) {
       ].includes(name),
   );
 }
-
 function reportLogs(data: ReportRecord | null) {
   const entries: ReportRecord[] = [];
   const starts = new Map<string, number>();
@@ -126,7 +122,10 @@ function reportLogs(data: ReportRecord | null) {
       entries[index] = {
         ...entries[index],
         ...entry,
-        data: { ...record(entries[index]?.data), ...record(entry.data) },
+        data: {
+          ...record(entries[index]?.data),
+          ...record(entry.data),
+        },
       };
       starts.delete(key!);
     } else {
@@ -136,7 +135,6 @@ function reportLogs(data: ReportRecord | null) {
   }
   return entries.reverse();
 }
-
 function ReportEntry({
   title,
   description,
@@ -152,8 +150,8 @@ function ReportEntry({
   const Container = details.length ? 'details' : 'div';
   const Heading = details.length ? 'summary' : 'div';
   return (
-    <Container className="feedback-diagnostics-entry">
-      <Heading className="feedback-diagnostics-entry-heading">
+    <Container class="feedback-diagnostics-entry">
+      <Heading class="feedback-diagnostics-entry-heading">
         <span>
           <strong>{title}</strong>
           {typeof description === 'string' && description && <span>{description}</span>}
@@ -162,17 +160,17 @@ function ReportEntry({
         {!!details.length && <ChevronDown size={14} />}
       </Heading>
       {!!details.length && (
-        <div className="feedback-diagnostics-details">
+        <div class="feedback-diagnostics-details">
           {details.map(([name, value]) => (
             <section key={name}>
               <h4>
                 {name === 'output' || name === 'result'
-                  ? 'Result'
+                  ? feedbackText.result
                   : name === 'prompt'
-                    ? 'Request'
+                    ? feedbackText.request
                     : name === 'durationMs'
-                      ? 'Duration'
-                      : label(name, 'Details')}
+                      ? feedbackText.duration
+                      : label(name, feedbackText.details)}
               </h4>
               <ReportValue
                 value={
@@ -188,20 +186,8 @@ function ReportEntry({
     </Container>
   );
 }
-
-const reportTabs = ['Chat', 'Activity', 'Connections'] as const;
-
-export function FeedbackDiagnostics({
-  included,
-  report,
-  preview,
-  loading,
-  error,
-  frozen,
-  onToggleIncluded,
-  onReview,
-  onRefresh,
-}: {
+const reportTabs = [feedbackText.chat, feedbackText.activity, feedbackText.connections] as const;
+export const FeedbackDiagnostics = defineView(function FeedbackDiagnostics(props: {
   included: boolean;
   report: FeedbackReport | null;
   preview: boolean;
@@ -213,288 +199,316 @@ export function FeedbackDiagnostics({
   onRefresh(): void;
 }) {
   const previewId = useId();
-  const [tab, setTab] = useState<(typeof reportTabs)[number]>('Chat');
-  const data = useMemo(() => (report ? feedbackReportData(report.content) : null), [report]);
-  const messages = rows(data?.messages);
-  const turns = rows(data?.turns).reverse();
-  const execution = rows(data?.execution).reverse();
-  const logs = reportLogs(data);
-  const connections: ReportRecord[] = [
-    ...rows(data?.connections),
-    ...rows(data?.directConnections).map((connection) => ({
-      ...connection,
-      method: 'direct',
-      status: connection.reconnectRequired
-        ? 'reconnect'
-        : connection.replaced
-          ? 'replaced'
-          : 'configured',
-    })),
-    ...rows(data?.modelConnections),
-  ];
-  const activity = parseFeedbackActivity(record(data?.appActivity)?.entries).reverse();
-  const coverage = record(data?.coverage);
-  const sections = record(coverage?.sections);
-  const unavailable = Object.values(sections ?? {}).some(
-    (section) => record(section)?.status === 'unavailable',
-  );
-  function download() {
-    if (!report || !data) return;
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }),
+  const tab = shallowRef<(typeof reportTabs)[number]>(feedbackText.chat);
+  const setTab = setter(tab);
+  const data = computed(() => (props.report ? feedbackReportData(props.report.content) : null));
+  return () => {
+    const messages = rows(data.value?.messages);
+    const turns = rows(data.value?.turns).reverse();
+    const execution = rows(data.value?.execution).reverse();
+    const logs = reportLogs(data.value);
+    const connections: ReportRecord[] = [
+      ...rows(data.value?.connections),
+      ...rows(data.value?.directConnections).map((connection) => ({
+        ...connection,
+        method: 'direct',
+        status: connection.reconnectRequired
+          ? 'reconnect'
+          : connection.replaced
+            ? 'replaced'
+            : 'configured',
+      })),
+      ...rows(data.value?.modelConnections),
+    ];
+    const activity = parseFeedbackActivity(record(data.value?.appActivity)?.entries).reverse();
+    const coverage = record(data.value?.coverage);
+    const sections = record(coverage?.sections);
+    const unavailable = Object.values(sections ?? {}).some(
+      (section) => record(section)?.status === 'unavailable',
     );
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'nod-diagnostic-report.json';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  return (
-    <section className="feedback-diagnostics" aria-label="Diagnostic report" data-analytics-private>
-      <div className="feedback-diagnostics-heading">
-        <label>
-          <Checkbox checked={included} disabled={frozen} onCheckedChange={onToggleIncluded} />
-          <span>Include diagnostic report</span>
-        </label>
-        {included && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="feedback-diagnostics-review"
-            disabled={!report && (loading || frozen)}
-            onClick={onReview}
-            aria-expanded={!!(preview && data)}
-            aria-controls={preview && data ? previewId : undefined}
-          >
-            {loading ? 'Preparing…' : preview ? 'Hide' : 'Review'}
-            <ChevronDown size={14} aria-hidden="true" />
-          </Button>
-        )}
-      </div>
-      <p className="feedback-diagnostics-disclosure">Data is anonymized before sending.</p>
-      {included && error && (
-        <div className="feedback-diagnostics-error" role="alert">
-          <span>{error}</span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={loading || frozen}
-            onClick={onRefresh}
-          >
-            Try again
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={frozen}
-            onClick={onToggleIncluded}
-          >
-            Continue without report
-          </Button>
-        </div>
-      )}
-      {included && preview && report && (
-        <div id={previewId} className="feedback-diagnostics-preview">
-          {data ? (
-            <>
-              <Tabs
-                id={previewId}
-                panelId={`${previewId}-content`}
-                className="feedback-diagnostics-tabs"
-                variant="underline"
-                label="Report sections"
-                value={tab}
-                items={reportTabs.map((value) => ({ value, label: value }))}
-                onValueChange={setTab}
-              />
-              {(unavailable || coverage?.redaction === 'unavailable') && (
-                <p className="feedback-diagnostics-snapshot">
-                  {coverage?.redaction === 'unavailable'
-                    ? 'Message content and logs were omitted because redaction was unavailable.'
-                    : 'Some diagnostics are unavailable.'}
-                </p>
-              )}
-              <div
-                key={tab}
-                id={`${previewId}-content`}
-                className="feedback-diagnostics-content"
-                role="tabpanel"
-                aria-labelledby={`${previewId}-${tab}`}
-                tabIndex={0}
-              >
-                {tab === 'Chat' && (
-                  <div className="feedback-diagnostics-messages">
-                    {messages.map((message, index) => (
-                      <div
-                        className="feedback-diagnostics-message"
-                        key={index}
-                        data-role={message.role}
-                      >
-                        <strong>
-                          {message.role === 'assistant'
-                            ? 'Nod'
-                            : message.role === 'user'
-                              ? 'You'
-                              : label(message.role, 'Message')}
-                        </strong>
-                        <p>
-                          {typeof message.text === 'string' ? message.text : '[content omitted]'}
-                        </p>
-                      </div>
-                    ))}
-                    {!messages.length && (
-                      <p className="feedback-diagnostics-empty">
-                        No message content in this report.
-                      </p>
-                    )}
-                  </div>
-                )}
-                {tab === 'Activity' && (
-                  <div className="feedback-diagnostics-groups">
-                    {!!turns.length && (
-                      <section>
-                        <h3>Requests</h3>
-                        {turns.map((turn, index) => (
-                          <ReportEntry
-                            key={index}
-                            title={label(turn.source ?? turn.channel, 'Request')}
-                            description={turn.error}
-                            status={turn.status}
-                            entry={turn}
-                          />
-                        ))}
-                      </section>
-                    )}
-                    {!!logs.length && (
-                      <section>
-                        <h3>Tools and logs</h3>
-                        {logs.map((entry, index) => {
-                          const details = record(entry.data) ?? entry;
-                          return (
-                            <ReportEntry
-                              key={index}
-                              title={label(
-                                details.tool,
-                                label(details.event, label(entry.event, 'App error')),
-                              )}
-                              description={details.message ?? record(details.error)?.message}
-                              status={
-                                entry.event === 'tool_start'
-                                  ? 'input'
-                                  : entry.event === 'failure'
-                                    ? 'failed'
-                                    : (details.status ??
-                                      (entry.event === 'tool_end' ? 'result' : undefined))
-                              }
-                              entry={entry}
-                            />
-                          );
-                        })}
-                      </section>
-                    )}
-                    {!!execution.length && (
-                      <section>
-                        <h3>Agent activity</h3>
-                        {execution.map((entry, index) => (
-                          <ReportEntry
-                            key={index}
-                            title={label(entry.tool, 'Agent')}
-                            description={label(entry.type ?? entry.event, 'Activity')}
-                            entry={entry}
-                          />
-                        ))}
-                      </section>
-                    )}
-                    {!!activity.length && (
-                      <section>
-                        <h3>App activity</h3>
-                        {activity.map((entry, index) => {
-                          const properties = entry.properties;
-                          const context = label(
-                            properties.app,
-                            label(properties.area, label(properties.provider, 'App')),
-                          );
-                          const title =
-                            entry.event === 'screen'
-                              ? `Opened ${label(String(properties.screen ?? '').slice(1), 'Chat')}`
-                              : entry.event === 'request_failed'
-                                ? `${context} request failed`
-                                : entry.event === 'ui_error'
-                                  ? `${context} error`
-                                  : entry.event === 'service_used'
-                                    ? `${context} action`
-                                    : `${context} connection`;
-                          return (
-                            <ReportEntry
-                              key={index}
-                              title={title}
-                              status={properties.status ?? properties.outcome}
-                              entry={entry}
-                            />
-                          );
-                        })}
-                      </section>
-                    )}
-                    {!turns.length && !logs.length && !execution.length && !activity.length && (
-                      <p className="feedback-diagnostics-empty">
-                        No recent activity in this report.
-                      </p>
-                    )}
-                  </div>
-                )}
-                {tab === 'Connections' && (
-                  <div className="feedback-diagnostics-connections">
-                    {connections.map((connection, index) => (
-                      <ReportEntry
-                        key={index}
-                        title={
-                          typeof connection.app === 'string'
-                            ? integrationMetadata(connection.app).name
-                            : label(connection.provider, label(connection.method, 'Connection'))
-                        }
-                        status={connection.status}
-                        entry={connection}
-                      />
-                    ))}
-                    {!connections.length && (
-                      <p className="feedback-diagnostics-empty">No connections in this report.</p>
-                    )}
-                  </div>
-                )}
-              </div>
-              <div className="feedback-diagnostics-footer">
-                <details className="feedback-diagnostics-full">
-                  <summary>
-                    <Code size={16} />
-                    <span>Full report</span>
-                    <ChevronDown size={14} />
-                  </summary>
-                  <pre aria-label="Full diagnostic report">{JSON.stringify(data, null, 2)}</pre>
-                </details>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="feedback-diagnostics-download"
-                  aria-label="Download report"
-                  title="Download report"
-                  onClick={download}
-                >
-                  <Download size={16} /> <span>Download</span>
-                </Button>
-              </div>
-            </>
-          ) : (
-            <p className="feedback-diagnostics-snapshot" role="alert">
-              This report cannot be shared safely. Refresh it or continue without a report.
-            </p>
+    function download() {
+      if (!props.report || !data.value) return;
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(data.value, null, 2)], {
+          type: 'application/json',
+        }),
+      );
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'nod-diagnostic-report.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    return (
+      <section
+        class="feedback-diagnostics"
+        aria-label={feedbackText.diagnosticReport}
+        data-analytics-private
+      >
+        <div class="feedback-diagnostics-heading">
+          <label>
+            <Checkbox
+              checked={props.included}
+              disabled={props.frozen}
+              onCheckedChange={props.onToggleIncluded}
+            />
+            <span>{feedbackText.includeDiagnosticReport}</span>
+          </label>
+          {props.included && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="feedback-diagnostics-review"
+              disabled={!props.report && (props.loading || props.frozen)}
+              onClick={props.onReview}
+              aria-expanded={!!(props.preview && data.value)}
+              aria-controls={props.preview && data.value ? previewId : undefined}
+            >
+              {props.loading
+                ? commonText.preparing
+                : props.preview
+                  ? commonText.hide
+                  : commonText.review}
+              <ChevronDown size={14} aria-hidden="true" />
+            </Button>
           )}
         </div>
-      )}
-    </section>
-  );
-}
+        <p class="feedback-diagnostics-disclosure">{feedbackText.dataIsAnonymizedBeforeSending}</p>
+        {props.included && props.error && (
+          <div class="feedback-diagnostics-error" role="alert">
+            <span>{props.error}</span>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={props.loading || props.frozen}
+              onClick={props.onRefresh}
+            >
+              {commonText.tryAgain}
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={props.frozen}
+              onClick={props.onToggleIncluded}
+            >
+              {feedbackText.continueWithoutReport}
+            </Button>
+          </div>
+        )}
+        {props.included && props.preview && props.report && (
+          <div id={previewId} class="feedback-diagnostics-preview">
+            {data.value ? (
+              <>
+                <Tabs
+                  id={previewId}
+                  panelId={`${previewId}-content`}
+                  className="feedback-diagnostics-tabs"
+                  variant="underline"
+                  label={feedbackText.reportSections}
+                  value={tab.value}
+                  items={reportTabs.map((value) => ({
+                    value,
+                    label: value,
+                  }))}
+                  onValueChange={setTab}
+                />
+                {(unavailable || coverage?.redaction === 'unavailable') && (
+                  <p class="feedback-diagnostics-snapshot">
+                    {coverage?.redaction === 'unavailable'
+                      ? feedbackText.messageContentAndLogsWereOmittedBecause
+                      : feedbackText.someDiagnosticsAreUnavailable}
+                  </p>
+                )}
+                <div
+                  key={tab.value}
+                  id={`${previewId}-content`}
+                  class="feedback-diagnostics-content"
+                  role="tabpanel"
+                  aria-labelledby={`${previewId}-${tab.value}`}
+                  tabindex={0}
+                >
+                  {tab.value === 'Chat' && (
+                    <div class="feedback-diagnostics-messages">
+                      {messages.map((message, index) => (
+                        <div
+                          class="feedback-diagnostics-message"
+                          key={index}
+                          data-role={message.role}
+                        >
+                          <strong>
+                            {message.role === 'assistant'
+                              ? commonText.nod
+                              : message.role === 'user'
+                                ? commonText.you
+                                : label(message.role, feedbackText.message)}
+                          </strong>
+                          <p>
+                            {typeof message.text === 'string'
+                              ? message.text
+                              : feedbackText.contentOmitted}
+                          </p>
+                        </div>
+                      ))}
+                      {!messages.length && (
+                        <p class="feedback-diagnostics-empty">
+                          {feedbackText.noMessageContentInThisReport}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {tab.value === 'Activity' && (
+                    <div class="feedback-diagnostics-groups">
+                      {!!turns.length && (
+                        <section>
+                          <h3>{feedbackText.requests}</h3>
+                          {turns.map((turn, index) => (
+                            <ReportEntry
+                              key={index}
+                              title={label(turn.source ?? turn.channel, feedbackText.request)}
+                              description={turn.error}
+                              status={turn.status}
+                              entry={turn}
+                            />
+                          ))}
+                        </section>
+                      )}
+                      {!!logs.length && (
+                        <section>
+                          <h3>{feedbackText.toolsAndLogs}</h3>
+                          {logs.map((entry, index) => {
+                            const details = record(entry.data) ?? entry;
+                            return (
+                              <ReportEntry
+                                key={index}
+                                title={label(
+                                  details.tool,
+                                  label(details.event, label(entry.event, feedbackText.appError)),
+                                )}
+                                description={details.message ?? record(details.error)?.message}
+                                status={
+                                  entry.event === 'tool_start'
+                                    ? 'input'
+                                    : entry.event === 'failure'
+                                      ? 'failed'
+                                      : (details.status ??
+                                        (entry.event === 'tool_end' ? 'result' : undefined))
+                                }
+                                entry={entry}
+                              />
+                            );
+                          })}
+                        </section>
+                      )}
+                      {!!execution.length && (
+                        <section>
+                          <h3>{feedbackText.agentActivity}</h3>
+                          {execution.map((entry, index) => (
+                            <ReportEntry
+                              key={index}
+                              title={label(entry.tool, feedbackText.agent)}
+                              description={label(entry.type ?? entry.event, feedbackText.activity)}
+                              entry={entry}
+                            />
+                          ))}
+                        </section>
+                      )}
+                      {!!activity.length && (
+                        <section>
+                          <h3>{feedbackText.appActivity}</h3>
+                          {activity.map((entry, index) => {
+                            const properties = entry.properties;
+                            const context = label(
+                              properties.app,
+                              label(properties.area, label(properties.provider, 'App')),
+                            );
+                            const title =
+                              entry.event === 'screen'
+                                ? `Opened ${label(String(properties.screen ?? '').slice(1), feedbackText.chat)}`
+                                : entry.event === 'request_failed'
+                                  ? `${context} request failed`
+                                  : entry.event === 'ui_error'
+                                    ? `${context} error`
+                                    : entry.event === 'service_used'
+                                      ? `${context} action`
+                                      : `${context} connection`;
+                            return (
+                              <ReportEntry
+                                key={index}
+                                title={title}
+                                status={properties.status ?? properties.outcome}
+                                entry={entry}
+                              />
+                            );
+                          })}
+                        </section>
+                      )}
+                      {!turns.length && !logs.length && !execution.length && !activity.length && (
+                        <p class="feedback-diagnostics-empty">
+                          {feedbackText.noRecentActivityInThisReport}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {tab.value === 'Connections' && (
+                    <div class="feedback-diagnostics-connections">
+                      {connections.map((connection, index) => (
+                        <ReportEntry
+                          key={index}
+                          title={
+                            typeof connection.app === 'string'
+                              ? integrationMetadata(connection.app).name
+                              : label(
+                                  connection.provider,
+                                  label(connection.method, feedbackText.connection),
+                                )
+                          }
+                          status={connection.status}
+                          entry={connection}
+                        />
+                      ))}
+                      {!connections.length && (
+                        <p class="feedback-diagnostics-empty">
+                          {feedbackText.noConnectionsInThisReport}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div class="feedback-diagnostics-footer">
+                  <details class="feedback-diagnostics-full">
+                    <summary>
+                      <Code size={16} />
+                      <span>{feedbackText.fullReport}</span>
+                      <ChevronDown size={14} />
+                    </summary>
+                    <pre aria-label={feedbackText.fullDiagnosticReport}>
+                      {JSON.stringify(data.value, null, 2)}
+                    </pre>
+                  </details>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="feedback-diagnostics-download"
+                    aria-label={feedbackText.downloadReport}
+                    title={feedbackText.downloadReport}
+                    onClick={download}
+                  >
+                    <Download size={16} /> <span>{commonText.download}</span>
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <p class="feedback-diagnostics-snapshot" role="alert">
+                {feedbackText.thisReportCannotBeSharedSafelyRefresh}
+              </p>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  };
+});

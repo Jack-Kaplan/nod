@@ -201,7 +201,7 @@
   cursor: pointer;
 }
 .statement-value:hover,
-.statement-value[data-popup-open] {
+.statement-value[aria-expanded='true'] {
   border-bottom-style: solid;
 }
 .statement-value:focus-visible {

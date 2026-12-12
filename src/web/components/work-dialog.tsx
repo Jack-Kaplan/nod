@@ -1,4 +1,7 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { chatText } from '../strings/chat';
+import { commonText } from '../strings/common';
+import { defineView, onChanges } from '../lib/view';
+import { shallowRef, type VNodeChild } from 'vue';
 import type { Activity, Schedule, Task } from '../../shared/contracts';
 import { taskHeadline } from '../../shared/task-status';
 import { usePageData } from '../hooks/use-page-data';
@@ -7,8 +10,15 @@ import { ScheduleDetail, ScheduleRow } from '../pages/schedule';
 import { TaskCard } from '../pages/tasks';
 import { NewPlan } from './plan-controls';
 import { ScheduleIdeas } from './schedule-ideas';
-import { ChevronDown, ChevronLeft } from './icons';
-import { Dialog, DialogContent, DialogDescription, DialogTitle, Loading, Notice } from './ui';
+import { ChevronDown, ChevronLeft } from '../design/icons';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  Loading,
+  Notice,
+} from '../design/ui';
 import {
   StatusPill,
   WorkRow,
@@ -18,26 +28,21 @@ import {
   type WorkView,
 } from './bot-work';
 import { useDateFormat } from '../lib/date-format';
-
-function Group({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <section className="work-group" aria-label={label}>
-      <h3>{label}</h3>
-      <div className="work-card">{children}</div>
+const Group = defineView(function Group(
+  props: {
+    label: string;
+    children: VNodeChild;
+  },
+  renderSlotContent,
+) {
+  return () => (
+    <section class="work-group" aria-label={props.label}>
+      <h3>{props.label}</h3>
+      <div class="work-card">{renderSlotContent()}</div>
     </section>
   );
-}
-
-export default function WorkDialog({
-  view,
-  name,
-  botId,
-  tasks,
-  activity,
-  onView,
-  onAsk,
-  onClose,
-}: {
+});
+const WorkDialog = defineView(function WorkDialog(props: {
   view: WorkView;
   name: string;
   botId?: string;
@@ -49,184 +54,233 @@ export default function WorkDialog({
 }) {
   const dateFormat = useDateFormat();
   const schedules = usePageData<Schedule[]>(schedulesPath);
-  const [finishedOpen, setFinishedOpen] = useState(false);
-  useEffect(() => {
-    window.addEventListener('nod:focus-message', onClose);
-    return () => window.removeEventListener('nod:focus-message', onClose);
-  }, [onClose]);
-  const work = sortWork(tasks, botId);
-  const plans = sortSchedules(schedules.data ?? [], botId);
-  const ask = (text: string) => {
-    onClose();
-    onAsk(text);
-  };
-  const owner = botId ? `${name}’s` : 'Your';
-  const task = view.kind === 'task' ? tasks.find((item) => item.id === view.id) : undefined;
-  const schedule =
-    view.kind === 'schedule' ? schedules.data?.find((item) => item.id === view.id) : undefined;
-  const back = (view.kind === 'task' || view.kind === 'schedule') && view.back;
-  const head = (title: string, description: string, end?: ReactNode) => (
-    <header className="work-dialog-head">
-      {back && (
-        <button
-          type="button"
-          className="button button-ghost button-icon"
-          aria-label="Back"
-          onClick={() => onView(back)}
-        >
-          <ChevronLeft size={16} aria-hidden="true" />
-        </button>
-      )}
-      <div className="work-dialog-title">
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription>{description}</DialogDescription>
-      </div>
-      {end}
-    </header>
+  const finishedOpen = shallowRef(false);
+
+  onChanges(
+    () => [props.onClose],
+    () => {
+      window.addEventListener('nod:focus-message', props.onClose);
+      return () => window.removeEventListener('nod:focus-message', props.onClose);
+    },
   );
-  const openTask = (id: string) => onView({ kind: 'task', id, back: view });
-  let body: ReactNode;
-  if (view.kind === 'tasks') {
-    body = (
-      <>
-        {head(`${owner} tasks`, `${work.open.length} open · ${work.doneToday.length} done today`)}
-        <div className="work-dialog-body">
-          {work.open.length > 0 && (
-            <Group label="Open">
-              {work.open.map((item) => (
-                <WorkRow
-                  key={item.id}
-                  title={item.title}
-                  line={taskHeadline(item)}
-                  end={<StatusPill task={item} />}
-                  onOpen={() => openTask(item.id)}
-                />
-              ))}
-            </Group>
-          )}
-          {work.done.length > 0 && (
-            <Group label="Finished">
-              {(finishedOpen ? work.done : work.done.slice(0, 5)).map((item) => (
-                <WorkRow
-                  key={item.id}
-                  title={item.title}
-                  line={taskHeadline(item)}
-                  onOpen={() => openTask(item.id)}
-                />
-              ))}
-              {work.done.length > 5 && (
-                <button
-                  type="button"
-                  className="work-more"
-                  onClick={() => setFinishedOpen(!finishedOpen)}
-                >
-                  {finishedOpen ? 'Show less' : `Show all ${work.done.length}`}
-                  <ChevronDown size={14} aria-hidden="true" data-open={finishedOpen} />
-                </button>
-              )}
-            </Group>
-          )}
-          {!work.open.length && !work.done.length && <p className="panel-note">No tasks yet.</p>}
-        </div>
-      </>
-    );
-  } else if (view.kind === 'task') {
-    body = task ? (
-      <>
-        {head(task.title, botId ? `${name}’s task` : 'Task', <StatusPill task={task} />)}
-        <div className="work-dialog-body work-dialog-task">
-          <TaskCard key={task.id} task={task} open />
-        </div>
-      </>
-    ) : (
-      <>
-        {head('Task', 'This task is no longer here.')}
-        <div className="work-dialog-body">
-          <p className="panel-note">It may have been removed.</p>
-        </div>
-      </>
-    );
-  } else if (view.kind === 'schedules') {
-    body = (
-      <>
-        {head(
-          `${owner} schedules`,
-          'They run only while your computer is on.',
-          <NewPlan onAsk={ask} />,
+  return () => {
+    const activeView = props.view;
+    const work = sortWork(props.tasks, props.botId);
+    const plans = sortSchedules(schedules.value.data ?? [], props.botId);
+    const ask = (text: string) => {
+      props.onClose();
+      props.onAsk(text);
+    };
+    const owner = props.botId ? `${props.name}’s` : chatText.your;
+    const task =
+      activeView.kind === 'task'
+        ? props.tasks.find((item) => item.id === activeView.id)
+        : undefined;
+    const schedule =
+      activeView.kind === 'schedule'
+        ? schedules.value.data?.find((item) => item.id === activeView.id)
+        : undefined;
+    const back = (activeView.kind === 'task' || activeView.kind === 'schedule') && activeView.back;
+    const head = (title: string, description: string, end?: VNodeChild) => (
+      <header class="work-dialog-head">
+        {back && (
+          <button
+            type="button"
+            class="button button-ghost button-icon"
+            aria-label={commonText.back}
+            onClick={() => props.onView(back)}
+          >
+            <ChevronLeft size={16} aria-hidden="true" />
+          </button>
         )}
-        <div className="work-dialog-body">
-          {schedules.error && !schedules.data ? (
-            <Notice kind="error">{schedules.error}</Notice>
-          ) : !schedules.data ? (
-            <Loading label="Loading schedules…" />
-          ) : (
-            <>
-              {plans.upcoming.length > 0 && (
-                <div className="schedule-list">
-                  {plans.upcoming.map((item) => (
-                    <ScheduleRow
-                      key={item.id}
-                      schedule={item}
-                      activity={activity}
-                      onAsk={ask}
-                      onOpen={() => onView({ kind: 'schedule', id: item.id, back: view })}
-                    />
-                  ))}
-                </div>
-              )}
-              {plans.inactive.length > 0 && (
-                <details className="schedule-inactive" open={!plans.upcoming.length}>
-                  <summary>
-                    Inactive <span>{plans.inactive.length}</span>
-                    <ChevronDown size={16} aria-hidden="true" />
-                  </summary>
-                  <div className="schedule-list">
-                    {plans.inactive.map((item) => (
+        <div class="work-dialog-title">
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </div>
+        {end}
+      </header>
+    );
+    const openTask = (id: string) =>
+      props.onView({
+        kind: 'task',
+        id,
+        back: activeView,
+      });
+    let body: VNodeChild;
+    if (activeView.kind === 'tasks') {
+      body = (
+        <>
+          {head(`${owner} tasks`, `${work.open.length} open · ${work.doneToday.length} done today`)}
+          <div class="work-dialog-body">
+            {work.open.length > 0 && (
+              <Group label={commonText.open}>
+                {work.open.map((item) => (
+                  <WorkRow
+                    key={item.id}
+                    title={item.title}
+                    line={taskHeadline(item)}
+                    end={<StatusPill task={item} />}
+                    onOpen={() => openTask(item.id)}
+                  />
+                ))}
+              </Group>
+            )}
+            {work.done.length > 0 && (
+              <Group label={chatText.finished}>
+                {(finishedOpen.value ? work.done : work.done.slice(0, 5)).map((item) => (
+                  <WorkRow
+                    key={item.id}
+                    title={item.title}
+                    line={taskHeadline(item)}
+                    onOpen={() => openTask(item.id)}
+                  />
+                ))}
+                {work.done.length > 5 && (
+                  <button
+                    type="button"
+                    class="work-more"
+                    onClick={() => {
+                      finishedOpen.value = !finishedOpen.value;
+                    }}
+                  >
+                    {finishedOpen.value
+                      ? commonText.showLess
+                      : chatText.showAllLength(String(work.done.length))}
+                    <ChevronDown size={14} aria-hidden="true" data-open={finishedOpen.value} />
+                  </button>
+                )}
+              </Group>
+            )}
+            {!work.open.length && !work.done.length && (
+              <p class="panel-note">{chatText.noTasksYet2}</p>
+            )}
+          </div>
+        </>
+      );
+    } else if (activeView.kind === 'task') {
+      body = task ? (
+        <>
+          {head(
+            task.title,
+            props.botId ? `${props.name}’s task` : chatText.task,
+            <StatusPill task={task} />,
+          )}
+          <div class="work-dialog-body work-dialog-task">
+            <TaskCard key={task.id} task={task} open />
+          </div>
+        </>
+      ) : (
+        <>
+          {head(chatText.task, chatText.thisTaskIsNoLongerHere)}
+          <div class="work-dialog-body">
+            <p class="panel-note">{chatText.itMayHaveBeenRemoved}</p>
+          </div>
+        </>
+      );
+    } else if (activeView.kind === 'schedules') {
+      body = (
+        <>
+          {head(
+            `${owner} schedules`,
+            chatText.theyRunOnlyWhileYourComputerIsOn,
+            <NewPlan onAsk={ask} />,
+          )}
+          <div class="work-dialog-body">
+            {schedules.value.error && !schedules.value.data ? (
+              <Notice kind="error">{schedules.value.error}</Notice>
+            ) : !schedules.value.data ? (
+              <Loading label={commonText.loadingSchedules} />
+            ) : (
+              <>
+                {plans.upcoming.length > 0 && (
+                  <div class="schedule-list">
+                    {plans.upcoming.map((item) => (
                       <ScheduleRow
                         key={item.id}
                         schedule={item}
-                        activity={activity}
+                        activity={props.activity}
                         onAsk={ask}
-                        onOpen={() => onView({ kind: 'schedule', id: item.id, back: view })}
+                        onOpen={() =>
+                          props.onView({
+                            kind: 'schedule',
+                            id: item.id,
+                            back: activeView,
+                          })
+                        }
                       />
                     ))}
                   </div>
-                </details>
-              )}
-              <ScheduleIdeas first={!plans.upcoming.length && !plans.inactive.length} onAsk={ask} />
-            </>
-          )}
-        </div>
-      </>
-    );
-  } else {
-    body = schedule ? (
-      <>
-        {head(schedule.title, scheduleWhen(schedule, dateFormat))}
-        <div className="work-dialog-body">
-          <div className="schedule-list">
-            <ScheduleDetail
-              key={schedule.id}
-              schedule={schedule}
-              activity={activity}
-              onAsk={ask}
-              askLabel={`Ask ${name}`}
-            />
+                )}
+                {plans.inactive.length > 0 && (
+                  <details class="schedule-inactive" open={!plans.upcoming.length}>
+                    <summary>
+                      {commonText.inactive}
+                      <span>{plans.inactive.length}</span>
+                      <ChevronDown size={16} aria-hidden="true" />
+                    </summary>
+                    <div class="schedule-list">
+                      {plans.inactive.map((item) => (
+                        <ScheduleRow
+                          key={item.id}
+                          schedule={item}
+                          activity={props.activity}
+                          onAsk={ask}
+                          onOpen={() =>
+                            props.onView({
+                              kind: 'schedule',
+                              id: item.id,
+                              back: activeView,
+                            })
+                          }
+                        />
+                      ))}
+                    </div>
+                  </details>
+                )}
+                <ScheduleIdeas
+                  first={!plans.upcoming.length && !plans.inactive.length}
+                  onAsk={ask}
+                />
+              </>
+            )}
           </div>
-        </div>
-      </>
-    ) : (
-      <>
-        {head('Schedule', schedules.data ? 'This schedule is no longer here.' : 'Loading…')}
-        <div className="work-dialog-body">
-          {!schedules.data && <Loading label="Loading schedule…" />}
-        </div>
-      </>
+        </>
+      );
+    } else {
+      body = schedule ? (
+        <>
+          {head(schedule.title, scheduleWhen(schedule, dateFormat.value))}
+          <div class="work-dialog-body">
+            <div class="schedule-list">
+              <ScheduleDetail
+                key={schedule.id}
+                schedule={schedule}
+                activity={props.activity}
+                onAsk={ask}
+                askLabel={chatText.askByName(props.name)}
+              />
+            </div>
+          </div>
+        </>
+      ) : (
+        <>
+          {head(
+            chatText.schedule,
+            schedules.value.data ? chatText.thisScheduleIsNoLongerHere : commonText.loading,
+          )}
+          <div class="work-dialog-body">
+            {!schedules.value.data && <Loading label={chatText.loadingSchedule} />}
+          </div>
+        </>
+      );
+    }
+    return (
+      <Dialog open onOpenChange={(next) => !next && props.onClose()}>
+        <DialogContent aria-describedby={undefined} className="work-dialog">
+          {body}
+        </DialogContent>
+      </Dialog>
     );
-  }
-  return (
-    <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="work-dialog">{body}</DialogContent>
-    </Dialog>
-  );
-}
+  };
+});
+export default WorkDialog;

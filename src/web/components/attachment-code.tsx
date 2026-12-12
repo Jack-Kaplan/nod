@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { onChanges, defineView } from '../lib/view';
+import { computed, shallowRef, type CSSProperties } from 'vue';
 import type { HighlighterCore, LanguageRegistration, ThemedToken } from 'shiki/core';
-
-type Grammar = () => Promise<{ default: LanguageRegistration[] }>;
-
+type Grammar = () => Promise<{
+  default: LanguageRegistration[];
+}>;
 const grammars: Record<string, Grammar> = {
   javascript: () => import('shiki/langs/javascript.mjs'),
   jsx: () => import('shiki/langs/jsx.mjs'),
@@ -32,7 +33,6 @@ const grammars: Record<string, Grammar> = {
   graphql: () => import('shiki/langs/graphql.mjs'),
   dockerfile: () => import('shiki/langs/dockerfile.mjs'),
 };
-
 const aliases: Record<string, string> = {
   js: 'javascript',
   mjs: 'javascript',
@@ -67,7 +67,6 @@ const aliases: Record<string, string> = {
   gql: 'graphql',
   docker: 'dockerfile',
 };
-
 export function codeLanguage(value: string) {
   const name = value.toLowerCase();
   if (name === 'dockerfile' || name.endsWith('/dockerfile')) return 'dockerfile';
@@ -75,9 +74,7 @@ export function codeLanguage(value: string) {
   const language = aliases[key] ?? key;
   return language in grammars ? language : null;
 }
-
 let highlighter: Promise<HighlighterCore> | undefined;
-
 async function tokenize(code: string, language: string) {
   highlighter ??= (async () => {
     const [{ createHighlighterCore }, { createJavaScriptRegexEngine }, light, dark] =
@@ -90,7 +87,9 @@ async function tokenize(code: string, language: string) {
     return createHighlighterCore({
       themes: [light.default, dark.default],
       langs: [],
-      engine: createJavaScriptRegexEngine({ forgiving: true }),
+      engine: createJavaScriptRegexEngine({
+        forgiving: true,
+      }),
     });
   })();
   const core = await highlighter;
@@ -98,11 +97,13 @@ async function tokenize(code: string, language: string) {
     await core.loadLanguage((await grammars[language]()).default);
   return core.codeToTokens(code, {
     lang: language,
-    themes: { light: 'github-light-default', dark: 'github-dark-default' },
+    themes: {
+      light: 'github-light-default',
+      dark: 'github-dark-default',
+    },
     defaultColor: false,
   }).tokens;
 }
-
 export function formatJson(text: string) {
   const value = text.trim();
   if (value.length < 120 || value.length > 1_000_000 || value.includes('\n')) return text;
@@ -137,61 +138,69 @@ export function formatJson(text: string) {
   }
   return output.replace(/([[{])\n\s*([\]}])/g, '$1$2');
 }
-
-export function CodeView({
-  text,
-  language,
-  wrap = false,
-  numbers = true,
-}: {
+export const CodeView = defineView(function CodeView(props: {
   text: string;
   language: string | null;
   wrap?: boolean;
   numbers?: boolean;
 }) {
-  const lines = useMemo(() => text.replace(/\r?\n$/, '').split(/\r?\n/), [text]);
-  const [tokens, setTokens] = useState<ThemedToken[][] | null>(null);
-  const highlight = Boolean(language) && text.length <= 300_000 && lines.length <= 8_000;
-  useEffect(() => {
-    setTokens(null);
-    if (!highlight || !language) return;
-    let active = true;
-    void tokenize(text, language)
-      .then((value) => {
-        if (active) setTokens(value);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [text, language, highlight]);
-  if (lines.length > 20_000)
+  const wrap = computed(() => props.wrap ?? false);
+  const numbers = computed(() => props.numbers ?? true);
+  const lines = computed(() => props.text.replace(/\r?\n$/, '').split(/\r?\n/));
+  const tokens = shallowRef<ThemedToken[][] | null>(null);
+
+  const highlight = computed(
+    () => Boolean(props.language) && props.text.length <= 300_000 && lines.value.length <= 8_000,
+  );
+  onChanges(
+    () => [props.text, props.language, highlight.value],
+    () => {
+      tokens.value = null;
+      if (!highlight.value || !props.language) return;
+      let active = true;
+      void tokenize(props.text, props.language)
+        .then((value) => {
+          if (active) tokens.value = value;
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    },
+  );
+  return () => {
+    if (lines.value.length > 20_000)
+      return (
+        <pre class="artifact-code is-plain" tabindex={0} data-artifact-scroll="">
+          {props.text}
+        </pre>
+      );
     return (
-      <pre className="artifact-code is-plain" tabIndex={0} data-artifact-scroll="">
-        {text}
+      <pre
+        class={`artifact-code${wrap.value ? ' is-wrapped' : ''}${numbers.value ? ' has-numbers' : ''}`}
+        style={
+          {
+            '--artifact-gutter': `${String(lines.value.length).length}ch`,
+          } as CSSProperties
+        }
+        tabindex={0}
+        data-artifact-scroll=""
+      >
+        <code>
+          {lines.value.map((line, index) => (
+            <span class="artifact-code-line" key={index}>
+              {tokens.value?.[index]
+                ? tokens.value[index].map((token, position) => (
+                    <span key={position} style={token.htmlStyle as CSSProperties}>
+                      {token.content}
+                    </span>
+                  ))
+                : line}
+              {'\n'}
+            </span>
+          ))}
+        </code>
       </pre>
     );
-  return (
-    <pre
-      className={`artifact-code${wrap ? ' is-wrapped' : ''}${numbers ? ' has-numbers' : ''}`}
-      style={{ '--artifact-gutter': `${String(lines.length).length}ch` } as CSSProperties}
-      tabIndex={0}
-      data-artifact-scroll=""
-    >
-      <code>
-        {lines.map((line, index) => (
-          <span className="artifact-code-line" key={index}>
-            {tokens?.[index]
-              ? tokens[index].map((token, position) => (
-                  <span key={position} style={token.htmlStyle as CSSProperties}>
-                    {token.content}
-                  </span>
-                ))
-              : line}
-            {'\n'}
-          </span>
-        ))}
-      </code>
-    </pre>
-  );
-}
+  };
+});

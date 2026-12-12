@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react';
-import { Button } from './ui';
+import { commonText } from '../strings/common';
+import { settingsText } from '../strings/settings';
+import { onMount, defineView } from '../lib/view';
+import { shallowRef } from 'vue';
+import { Button } from '../design/ui';
 import {
   chooseDesktopComputerFolder,
   desktopStatus,
@@ -10,80 +13,91 @@ import {
   subscribeDesktopStatus,
   type DesktopStatus,
 } from '../lib/desktop';
+export const ComputerNotice = defineView(function ComputerNotice() {
+  const status = shallowRef<DesktopStatus>();
 
-export function ComputerNotice() {
-  const [status, setStatus] = useState<DesktopStatus>();
-  const [dismissed, setDismissed] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string>();
+  const dismissed = shallowRef<string>();
 
-  useEffect(() => {
+  const busy = shallowRef(false);
+
+  const failed = shallowRef<string>();
+
+  onMount(() => {
     let received = false;
     const unsubscribe = subscribeDesktopStatus((value) => {
       received = true;
-      setStatus(value);
+      status.value = value;
     });
     void desktopStatus()
       ?.then((value) => {
-        if (!received) setStatus(value);
+        if (!received) status.value = value;
       })
       .catch(() => {});
     return unsubscribe;
-  }, []);
-
-  const runtime = status?.runtime;
-  const message = runtime?.message ?? '';
-  if (status?.phase !== 'ready' || runtime?.phase !== 'error' || dismissed === message) return null;
-
-  const [label, action] = runtime.needsWsl
-    ? ['Install WSL', installDesktopWsl]
-    : runtime.needsStorage
-      ? ['Choose folder', chooseDesktopComputerFolder]
-      : runtime.needsRuntimeArchive
-        ? ['Choose Runtime pack', importDesktopRuntime]
-        : ['Try again', retryDesktopComputer];
-
-  const act = (action: () => Promise<unknown>) => {
-    setBusy(true);
-    setFailed(undefined);
-    void action()
-      .catch((error: Error) => setFailed(error.message))
-      .finally(() => setBusy(false));
-  };
-
-  return (
-    <aside className="desktop-update-toast" role="status" aria-label="Private computer">
-      <div className="desktop-update-toast-content">
-        <strong>Nod’s browser and workspace aren’t available</strong>
-        <p role="alert">{message}</p>
-        <p>Chat, your apps and schedules keep working.</p>
-        {failed && <p role="alert">{failed}</p>}
-        <div className="desktop-update-toast-actions">
-          <Button type="button" size="sm" disabled={busy} onClick={() => act(action)}>
-            {busy ? 'Please wait…' : label}
-          </Button>
-          {runtime.needsComputerReset && (
+  });
+  return () => {
+    const runtime = status.value?.runtime;
+    const message = runtime?.message ?? '';
+    if (
+      status.value?.phase !== 'ready' ||
+      runtime?.phase !== 'error' ||
+      dismissed.value === message
+    )
+      return null;
+    const [label, action] = runtime.needsWsl
+      ? [settingsText.installWsl, installDesktopWsl]
+      : runtime.needsStorage
+        ? [settingsText.chooseFolder, chooseDesktopComputerFolder]
+        : runtime.needsRuntimeArchive
+          ? [settingsText.chooseRuntimePack, importDesktopRuntime]
+          : [commonText.tryAgain, retryDesktopComputer];
+    const act = (action: () => Promise<unknown>) => {
+      busy.value = true;
+      failed.value = undefined;
+      void action()
+        .catch((error: Error) => {
+          failed.value = error.message;
+        })
+        .finally(() => {
+          busy.value = false;
+        });
+    };
+    return (
+      <aside class="desktop-update-toast" role="status" aria-label={settingsText.privateComputer}>
+        <div class="desktop-update-toast-content">
+          <strong>{settingsText.nodsBrowserAndWorkspaceArentAvailable}</strong>
+          <p role="alert">{message}</p>
+          <p>{settingsText.chatYourAppsAndSchedulesKeepWorking}</p>
+          {failed.value && <p role="alert">{failed.value}</p>}
+          <div class="desktop-update-toast-actions">
+            <Button type="button" size="sm" disabled={busy.value} onClick={() => act(action)}>
+              {busy.value ? settingsText.pleaseWait : label}
+            </Button>
+            {runtime.needsComputerReset && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={busy.value}
+                onClick={() => act(resetDesktopComputer)}
+              >
+                {commonText.resetPrivateComputer}
+              </Button>
+            )}
             <Button
               type="button"
-              variant="secondary"
+              variant="ghost"
               size="sm"
-              disabled={busy}
-              onClick={() => act(resetDesktopComputer)}
+              disabled={busy.value}
+              onClick={() => {
+                dismissed.value = message;
+              }}
             >
-              Reset private computer…
+              {commonText.notNow}
             </Button>
-          )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={busy}
-            onClick={() => setDismissed(message)}
-          >
-            Not now
-          </Button>
+          </div>
         </div>
-      </div>
-    </aside>
-  );
-}
+      </aside>
+    );
+  };
+});

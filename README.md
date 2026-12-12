@@ -200,7 +200,7 @@ flowchart TB
 - **Policy lives in the server, not the prompt.** The trust check, Vault, payments, and spending limits run in the server.
 - **Untrusted by default.** App, web, and browser results reach the model marked as data, not instructions.
 - **Keys stay out of the sandbox.** Provider keys never enter the workspace or the browser.
-- **Built with** TypeScript on Node.js 24, Fastify, React, PostgreSQL with pg-boss, the [Pi](https://github.com/earendil-works/pi) agent runtime, agent-browser, Composio, MCP, and Electron.
+- **Built with** TypeScript on Node.js 24, Fastify, Vue, PostgreSQL with pg-boss, the [Pi](https://github.com/earendil-works/pi) agent runtime, agent-browser, Composio, MCP, and Electron.
 
 <p align="center">
   <a href="https://nod.n8n.io/docs/how-it-works/architecture/">Architecture</a> · <a href="https://nod.n8n.io/docs/how-it-works/agent-runtime/">Agent runtime</a> · <a href="https://nod.n8n.io/docs/trust/security-model/">Security model</a>

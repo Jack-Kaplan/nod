@@ -1,6 +1,9 @@
+import { commonText } from '../strings/common';
+import { settingsText } from '../strings/settings';
+import { setter, onMount, onChanges, defineView } from '../lib/view';
+import { useId, computed, shallowRef } from 'vue';
 import { focusMessage } from '../lib/bots';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUpRight } from './icons';
+import { ArrowUpRight } from '../design/icons';
 import type { AccountControls, AccountTab } from './account-menu';
 import {
   Button,
@@ -10,7 +13,7 @@ import {
   DialogTitle,
   Notice,
   Switch,
-} from './ui';
+} from '../design/ui';
 import { DataSharing } from './data-sharing';
 import { LocalFilesSettings } from './local-files-settings';
 import { ComputerUseSettings } from './computer-use-settings';
@@ -29,19 +32,9 @@ import {
 import { guardNavigation } from '../lib/navigation';
 import { captureAnalytics, type AnalyticsProperties } from '../lib/analytics';
 import { errorMessage } from '../lib/api';
-
 import { isSettingsPage, settingsSections } from '../lib/settings-sections';
-export { isSettingsPage, settingsSections };
 
-export function AccountSettings({
-  account,
-  open,
-  initialTab,
-  openRequest,
-  onOpenChange,
-  onReplayOnboarding,
-  onOpenSource,
-}: {
+export const AccountSettings = defineView(function AccountSettings(props: {
   account: AccountControls;
   open: boolean;
   initialTab: AccountTab;
@@ -51,123 +44,151 @@ export function AccountSettings({
   onOpenSource?(messageId: string, botId?: string): void;
 }) {
   const id = useId();
-  const desktop = desktopSettingsAvailable();
-  const native = useDesktopSettings(desktop && open);
-  const { drafts, register } = useSettingsDrafts();
-  const selected =
-    settingsSections.find((section) => section.label === initialTab) ?? settingsSections[0];
-  const [section, setSection] = useState<string>(selected.id);
-  const [voiceBusy, setVoiceBusy] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [review, setReview] = useState(false);
-  const [error, setError] = useState('');
-  const [privacyError, setPrivacyError] = useState('');
-  const [removing, setRemoving] = useState(false);
-  const [skillImport, setSkillImport] = useState(0);
-  const content = useRef<HTMLDivElement>(null);
-  const jumped = useRef<{ target: string; top: number } | null>(null);
-  const reviewTitle = useRef<HTMLHeadingElement>(null);
-  const exitAction = useRef<(() => void) | null>(null);
-  const memorySourceView = useRef<{ ownerId: string; view: MemoryNavigationState } | null>(null);
-  const allowExit = useRef(false);
-  const active = useRef(true);
-  const current = useRef({ drafts, busy: false });
-  const busy =
-    saving ||
-    voiceBusy ||
-    native.busy ||
-    account.saving ||
-    removing ||
-    drafts.some((draft) => draft.busy);
-  current.current = { drafts, busy };
-  const changed = drafts.filter((draft) => draft.changes.length);
-  const changes = changed.flatMap((draft) => draft.changes);
-  const recorded = useRef('');
-  const runExit = useCallback((action: () => void) => {
-    allowExit.current = true;
+  const desktop = computed(() => desktopSettingsAvailable());
+  const native = useDesktopSettings(() => desktop.value && props.open);
+  const settingsDrafts = useSettingsDrafts();
+  const selected = computed(
+    () =>
+      settingsSections.find((section) => section.id === props.initialTab) ?? settingsSections[0],
+  );
+  const section = shallowRef<string>(selected.value.id);
+  const setSection = setter(section);
+  const voiceBusy = shallowRef(false);
+  const setVoiceBusy = setter(voiceBusy);
+  const saving = shallowRef(false);
+
+  const review = shallowRef(false);
+
+  const error = shallowRef('');
+
+  const privacyError = shallowRef('');
+
+  const removing = shallowRef(false);
+
+  const skillImport = shallowRef(0);
+  const setSkillImport = setter(skillImport);
+  const content = shallowRef<HTMLDivElement | null>(null);
+  const jumped = shallowRef<{
+    target: string;
+    top: number;
+  } | null>(null);
+  const reviewTitle = shallowRef<HTMLHeadingElement | null>(null);
+  const exitAction = shallowRef<(() => void) | null>(null);
+  const memorySourceView = shallowRef<{
+    ownerId: string;
+    view: MemoryNavigationState;
+  } | null>(null);
+  const allowExit = shallowRef(false);
+  const active = shallowRef(true);
+  const current = shallowRef({
+    drafts: settingsDrafts.value.drafts,
+    busy: false,
+  });
+  const busy = computed(
+    () =>
+      saving.value ||
+      voiceBusy.value ||
+      native.value.busy ||
+      props.account.saving ||
+      removing.value ||
+      settingsDrafts.value.drafts.some((draft) => draft.busy),
+  );
+  const changed = computed(() =>
+    settingsDrafts.value.drafts.filter((draft) => draft.changes.length),
+  );
+  const changes = computed(() => changed.value.flatMap((draft) => draft.changes));
+  const recorded = shallowRef('');
+  const runExit = (action: () => void) => {
+    allowExit.value = true;
     action();
     queueMicrotask(() => {
-      allowExit.current = false;
+      allowExit.value = false;
     });
-  }, []);
-  const requestExit = useCallback(
-    (action: () => void) => {
-      if (current.current.busy) {
-        setError('Wait for the current change to finish.');
-        return false;
-      }
-      if (current.current.drafts.some((draft) => draft.changes.length)) {
-        exitAction.current = action;
-        setReview(true);
-        return false;
-      }
-      runExit(action);
-      return true;
-    },
-    [runExit],
-  );
-  useEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-    };
-  }, []);
-  useEffect(() => {
-    if (!open) return;
-    return guardNavigation((path, proceed) => {
-      if (allowExit.current || isSettingsPage(path.split(/[?#]/, 1)[0])) return true;
-      if (!current.current.busy && !current.current.drafts.some((draft) => draft.changes.length))
-        return true;
-      requestExit(proceed);
+  };
+  const requestExit = (action: () => void) => {
+    if (current.value.busy) {
+      error.value = settingsText.waitForTheCurrentChangeToFinish;
       return false;
-    });
-  }, [open, requestExit]);
-  useEffect(() => {
-    const unload = (event: BeforeUnloadEvent) => {
-      if (
-        open &&
-        (current.current.busy || current.current.drafts.some((draft) => draft.changes.length))
-      )
-        event.preventDefault();
+    }
+    if (current.value.drafts.some((draft) => draft.changes.length)) {
+      exitAction.value = action;
+      review.value = true;
+      return false;
+    }
+    runExit(action);
+    return true;
+  };
+  onMount(() => {
+    active.value = true;
+    return () => {
+      active.value = false;
     };
-    window.addEventListener('beforeunload', unload);
-    return () => window.removeEventListener('beforeunload', unload);
-  }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    const escape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.metaKey ||
-        event.shiftKey
-      )
-        return;
-      const overlays = document.querySelectorAll<HTMLElement>(
-        '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"][aria-expanded="true"], dialog[open]',
-      );
-      if (
-        [...overlays].some(
-          (overlay) =>
-            !overlay.closest('[hidden], [inert]') &&
-            !overlay.hasAttribute('data-closed') &&
-            overlay.getClientRects().length &&
-            getComputedStyle(overlay).visibility !== 'hidden',
+  });
+  onChanges(
+    () => [props.open, requestExit],
+    () => {
+      if (!props.open) return;
+      return guardNavigation((path, proceed) => {
+        if (allowExit.value || isSettingsPage(path.split(/[?#]/, 1)[0])) return true;
+        if (!current.value.busy && !current.value.drafts.some((draft) => draft.changes.length))
+          return true;
+        requestExit(proceed);
+        return false;
+      });
+    },
+  );
+  onChanges(
+    () => [props.open],
+    () => {
+      const unload = (event: BeforeUnloadEvent) => {
+        if (
+          props.open &&
+          (current.value.busy || current.value.drafts.some((draft) => draft.changes.length))
         )
-      )
-        return;
-      event.preventDefault();
-      requestExit(() => onOpenChange(false));
-    };
-    window.addEventListener('keydown', escape);
-    return () => window.removeEventListener('keydown', escape);
-  }, [open, onOpenChange, requestExit]);
+          event.preventDefault();
+      };
+      window.addEventListener('beforeunload', unload);
+      return () => window.removeEventListener('beforeunload', unload);
+    },
+  );
+  onChanges(
+    () => [props.open, props.onOpenChange, requestExit],
+    () => {
+      if (!props.open) return;
+      const escape = (event: KeyboardEvent) => {
+        if (
+          event.key !== 'Escape' ||
+          event.defaultPrevented ||
+          event.isComposing ||
+          event.repeat ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey
+        )
+          return;
+        const overlays = document.querySelectorAll<HTMLElement>(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="combobox"][aria-expanded="true"], dialog[open]',
+        );
+        if (
+          [...overlays].some(
+            (overlay) =>
+              !overlay.closest('[hidden], [inert]') &&
+              !overlay.hasAttribute('data-closed') &&
+              overlay.getClientRects().length &&
+              getComputedStyle(overlay).visibility !== 'hidden',
+          )
+        )
+          return;
+        event.preventDefault();
+        requestExit(() => props.onOpenChange(false));
+      };
+      window.addEventListener('keydown', escape);
+      return () => window.removeEventListener('keydown', escape);
+    },
+  );
   function jump(target: string, smooth = false, focus = true) {
-    const scroller = content.current;
+    const scroller = content.value;
     const heading = document.getElementById(`${id}-${target}`);
     if (!scroller || !heading) return;
     const top = Math.max(
@@ -180,8 +201,11 @@ export function AccountSettings({
         scroller.scrollHeight - scroller.clientHeight,
       ),
     );
-    jumped.current = { target, top };
-    scroller.scrollTo({
+    jumped.value = {
+      target,
+      top,
+    };
+    scroller.scrollTo?.({
       top,
       behavior:
         smooth && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -189,423 +213,479 @@ export function AccountSettings({
           : 'instant',
     });
     setSection(target);
-    if (focus) heading.focus({ preventScroll: true });
+    if (focus)
+      heading.focus({
+        preventScroll: true,
+      });
   }
-  useLayoutEffect(() => {
-    if (!open) {
-      setReview(false);
-      exitAction.current = null;
-      return;
-    }
-    setError('');
-    memorySourceView.current = null;
-    const frame = requestAnimationFrame(() => jump(selected.id));
-    return () => cancelAnimationFrame(frame);
-  }, [open, selected.id, openRequest]);
-  useEffect(() => {
-    const scroller = content.current;
-    if (!open || !scroller) return;
-    const release = () => {
-      jumped.current = null;
-    };
-    const resized =
-      typeof ResizeObserver === 'undefined'
-        ? undefined
-        : new ResizeObserver(() => {
-            if (jumped.current) jump(jumped.current.target, false, false);
+  onChanges(
+    () => [props.open, selected.value.id, props.openRequest],
+    () => {
+      if (!props.open) {
+        review.value = false;
+        exitAction.value = null;
+        return;
+      }
+      error.value = '';
+      memorySourceView.value = null;
+      const frame = requestAnimationFrame(() => jump(selected.value.id));
+      return () => cancelAnimationFrame(frame);
+    },
+  );
+  onChanges(
+    () => [props.open],
+    () => {
+      const scroller = content.value;
+      if (!props.open || !scroller) return;
+      const release = () => {
+        jumped.value = null;
+      };
+      const resized =
+        typeof ResizeObserver === 'undefined'
+          ? undefined
+          : new ResizeObserver(() => {
+              if (jumped.value) jump(jumped.value.target, false, false);
+            });
+      for (const child of scroller.children) resized?.observe(child);
+      const settings = scroller.closest('.account-settings') ?? scroller;
+      const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+      for (const name of events)
+        settings.addEventListener(name, release, {
+          passive: true,
+          capture: true,
+        });
+      return () => {
+        resized?.disconnect();
+        for (const name of events)
+          settings.removeEventListener(name, release, {
+            capture: true,
           });
-    for (const child of scroller.children) resized?.observe(child);
-    const settings = scroller.closest('.account-settings') ?? scroller;
-    const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
-    for (const name of events)
-      settings.addEventListener(name, release, { passive: true, capture: true });
-    return () => {
-      resized?.disconnect();
-      for (const name of events) settings.removeEventListener(name, release, { capture: true });
+      };
+    },
+  );
+  onChanges(
+    () => [props.open, props.openRequest, section.value, selected.value.id],
+    () => {
+      if (!props.open) return;
+      const key = `${props.openRequest}:${section.value}`;
+      if (recorded.value === key) return;
+      if (
+        !recorded.value?.startsWith(`${props.openRequest}:`) &&
+        section.value !== selected.value.id
+      )
+        return;
+      recorded.value = key;
+      captureAnalytics('settings_viewed', {
+        tab: section.value as AnalyticsProperties<'settings_viewed'>['tab'],
+      });
+    },
+  );
+  return () => {
+    const activeOnReplayOnboarding = props.onReplayOnboarding;
+    current.value = {
+      drafts: settingsDrafts.value.drafts,
+      busy: busy.value,
     };
-  }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    const key = `${openRequest}:${section}`;
-    if (recorded.current === key) return;
-    if (!recorded.current?.startsWith(`${openRequest}:`) && section !== selected.id) return;
-    recorded.current = key;
-    captureAnalytics('settings_viewed', {
-      tab: section as AnalyticsProperties<'settings_viewed'>['tab'],
-    });
-  }, [open, openRequest, section, selected.id]);
-  function trackScroll() {
-    const scroller = content.current;
-    if (!scroller) return;
-    if (jumped.current && Math.abs(scroller.scrollTop - jumped.current.top) < 2)
-      return setSection(jumped.current.target);
-    const top = scroller.getBoundingClientRect().top;
-    const reached = settingsSections.filter((candidate) => {
-      const heading = document.getElementById(`${id}-${candidate.id}`);
-      return heading && heading.getBoundingClientRect().top <= top + 108;
-    });
-    const atEnd = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 4;
-    setSection(atEnd ? 'privacy' : (reached.at(-1)?.id ?? 'general'));
-  }
-  async function saveAll(leave: boolean) {
-    if (current.current.busy) return;
-    const pending = current.current.drafts.filter((draft) => draft.changes.length);
-    setSaving(true);
-    setError('');
-    let success = true;
-    for (const draft of pending) {
-      const latest = current.current.drafts.find((entry) => entry.id === draft.id);
-      if (!latest || latest.revision !== draft.revision) {
-        if (latest?.changes.length) success = false;
-        continue;
+    function trackScroll() {
+      const scroller = content.value;
+      if (!scroller) return;
+      if (jumped.value && Math.abs(scroller.scrollTop - jumped.value.top) < 2)
+        return setSection(jumped.value.target);
+      const top = scroller.getBoundingClientRect().top;
+      const reached = settingsSections.filter((candidate) => {
+        const heading = document.getElementById(`${id}-${candidate.id}`);
+        return heading && heading.getBoundingClientRect().top <= top + 108;
+      });
+      const atEnd = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop < 4;
+      setSection(atEnd ? 'privacy' : (reached.at(-1)?.id ?? 'general'));
+    }
+    async function saveAll(leave: boolean) {
+      if (current.value.busy) return;
+      const pending = current.value.drafts.filter((draft) => draft.changes.length);
+      saving.value = true;
+      error.value = '';
+      let success = true;
+      for (const draft of pending) {
+        const latest = current.value.drafts.find((entry) => entry.id === draft.id);
+        if (!latest || latest.revision !== draft.revision) {
+          if (latest?.changes.length) success = false;
+          continue;
+        }
+        try {
+          if (!(await draft.save())) success = false;
+        } catch (cause) {
+          success = false;
+          if (active.value) error.value = errorMessage(cause);
+        }
       }
-      try {
-        if (!(await draft.save())) success = false;
-      } catch (cause) {
-        success = false;
-        if (active.current) setError(errorMessage(cause));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      if (!active.value) return;
+      saving.value = false;
+      if (!success || current.value.drafts.some((draft) => draft.changes.length)) {
+        error.value = settingsText.someChangesStillNeedAttentionYourEdits;
+        return;
+      }
+      review.value = false;
+      if (leave && exitAction.value) {
+        const action = exitAction.value;
+        exitAction.value = null;
+        runExit(action);
       }
     }
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    if (!active.current) return;
-    setSaving(false);
-    if (!success || current.current.drafts.some((draft) => draft.changes.length)) {
-      setError('Some changes still need attention. Your edits are kept.');
-      return;
+    function discardAll(leave: boolean) {
+      if (current.value.busy) return;
+      for (const draft of current.value.drafts) draft.discard();
+      error.value = '';
+      review.value = false;
+      if (leave && exitAction.value) {
+        const action = exitAction.value;
+        exitAction.value = null;
+        runExit(action);
+      }
     }
-    setReview(false);
-    if (leave && exitAction.current) {
-      const action = exitAction.current;
-      exitAction.current = null;
-      runExit(action);
-    }
-  }
-  function discardAll(leave: boolean) {
-    if (current.current.busy) return;
-    for (const draft of current.current.drafts) draft.discard();
-    setError('');
-    setReview(false);
-    if (leave && exitAction.current) {
-      const action = exitAction.current;
-      exitAction.current = null;
-      runExit(action);
-    }
-  }
-  const source = (messageId: string, view: MemoryNavigationState, botId?: string) =>
-    requestExit(() => {
-      memorySourceView.current = { ownerId: account.user.id, view };
-      if (onOpenSource) onOpenSource(messageId, botId);
-      else focusMessage(messageId, botId);
-    });
-  return (
-    <SettingsDraftContext.Provider value={register}>
-      <section className="account-settings settings-page" hidden={!open} aria-label="Settings">
-        {open && (
-          <>
-            <div className="settings-main">
-              <div className="settings-scroll" ref={content} onScroll={trackScroll}>
-                <div className="account-settings-body">
-                  {native.error && (
-                    <Notice>
-                      {native.error}
-                      {!native.settings && (
-                        <Button variant="ghost" size="sm" onClick={() => void native.refresh()}>
-                          Try again
-                        </Button>
-                      )}
-                    </Notice>
-                  )}
-                  <section className="settings-category" aria-labelledby={`${id}-general`}>
-                    <h2 id={`${id}-general`} tabIndex={-1}>
-                      General
-                    </h2>
-                    <GeneralPreferences account={account} native={native} desktop={desktop} />
-                    {onReplayOnboarding && (
-                      <section className="account-region">
-                        <div className="account-preference-row">
-                          <span>Onboarding</span>
+    const source = (messageId: string, view: MemoryNavigationState, botId?: string) =>
+      requestExit(() => {
+        memorySourceView.value = {
+          ownerId: props.account.user.id,
+          view,
+        };
+        if (props.onOpenSource) props.onOpenSource(messageId, botId);
+        else focusMessage(messageId, botId);
+      });
+    return (
+      <SettingsDraftContext.Provider value={settingsDrafts.value.register}>
+        <section
+          class="account-settings settings-page"
+          hidden={!props.open}
+          aria-label={commonText.settings}
+        >
+          {props.open && (
+            <>
+              <div class="settings-main">
+                <div class="settings-scroll" ref={content} onScroll={trackScroll}>
+                  <div class="account-settings-body">
+                    {native.value.error && (
+                      <Notice>
+                        {native.value.error}
+                        {!native.value.settings && (
                           <Button
-                            variant="secondary"
+                            variant="ghost"
                             size="sm"
-                            onClick={() => requestExit(onReplayOnboarding)}
+                            onClick={() => void native.value.refresh()}
                           >
-                            Replay onboarding
+                            {commonText.tryAgain}
                           </Button>
-                        </div>
-                      </section>
+                        )}
+                      </Notice>
                     )}
-                  </section>
-                  <section className="settings-category" aria-labelledby={`${id}-notifications`}>
-                    <h2 id={`${id}-notifications`} tabIndex={-1}>
-                      Notifications
-                    </h2>
-                    {desktop ? (
-                      <section className="account-region">
-                        <div className="account-preference-row">
-                          <span>Notifications</span>
-                          <Switch
-                            checked={native.settings?.notifications ?? false}
-                            disabled={native.busy || !native.settings}
-                            aria-label="Notifications"
-                            onCheckedChange={(notifications) =>
-                              void native.save({ notifications }).catch(() => {})
-                            }
-                          />
-                        </div>
-                        <div className="account-preference-row">
-                          <span>Play a sound</span>
-                          <Switch
-                            checked={native.settings?.notificationSound ?? false}
-                            disabled={
-                              native.busy || !native.settings || !native.settings.notifications
-                            }
-                            aria-label="Play a sound"
-                            onCheckedChange={(notificationSound) =>
-                              void native.save({ notificationSound }).catch(() => {})
-                            }
-                          />
-                        </div>
-                        <p className="field-hint">
-                          If they don’t appear, check your computer’s notification and Focus
-                          settings.
-                        </p>
-                      </section>
-                    ) : (
-                      <BrowserNotificationSettings ownerId={account.user.id} />
-                    )}
-                    <QuietHours />
-                  </section>
-                  <section className="settings-category" aria-labelledby={`${id}-models`}>
-                    <h2 id={`${id}-models`} tabIndex={-1}>
-                      Models
-                    </h2>
-                    <ModelSettings />
-                  </section>
-                  <section className="settings-category" aria-labelledby={`${id}-voice`}>
-                    <h2 id={`${id}-voice`} tabIndex={-1}>
-                      Voice & audio
-                    </h2>
-                    <VoiceSettings onBusyChange={setVoiceBusy} />
-                  </section>
-                  <section
-                    className="settings-category settings-memory"
-                    aria-labelledby={`${id}-memory`}
-                  >
-                    <h2 id={`${id}-memory`} tabIndex={-1}>
-                      Memory
-                    </h2>
-                    <Memory
-                      onDone={() => requestExit(() => onOpenChange(false))}
-                      onOpenSource={source}
-                      initialView={
-                        memorySourceView.current?.ownerId === account.user.id
-                          ? memorySourceView.current.view
-                          : undefined
-                      }
-                      onOpenSkills={() => {
-                        jump('skills', true);
-                        setSkillImport((count) => count + 1);
-                      }}
-                    />
-                  </section>
-                  <section
-                    className="settings-category settings-memory"
-                    aria-labelledby={`${id}-skills`}
-                  >
-                    <h2 id={`${id}-skills`} tabIndex={-1}>
-                      Skills
-                    </h2>
-                    <Memory
-                      section="skills"
-                      importRequest={skillImport}
-                      onDone={() => requestExit(() => onOpenChange(false))}
-                    />
-                  </section>
-                  <section className="settings-category" aria-labelledby={`${id}-computer`}>
-                    <h2 id={`${id}-computer`} tabIndex={-1}>
-                      Computer use
-                    </h2>
-                    <ComputerUseSettings />
-                  </section>
-                  <section
-                    className="settings-category settings-privacy"
-                    aria-labelledby={`${id}-privacy`}
-                  >
-                    <h2 id={`${id}-privacy`} tabIndex={-1}>
-                      Privacy & data
-                    </h2>
-                    <DataSharing
-                      className="settings-data-sharing"
-                      usage={account.usageData}
-                      traces={account.traces}
-                    />
-                    <section className="account-region">
-                      <div className="account-preference-row">
-                        <span>Share usage data</span>
-                        <Switch
-                          checked={account.usageData}
-                          disabled={account.saving}
-                          aria-label="Share usage data"
-                          onCheckedChange={(usageData) => {
-                            setPrivacyError('');
-                            void account.onUsageData(usageData).catch((cause) => {
-                              if (active.current) setPrivacyError(errorMessage(cause));
-                            });
-                          }}
-                        />
-                      </div>
-                      <p className="field-hint">
-                        Share how you use Nod, including your onboarding answers and your email if
-                        you gave it, without your messages or screen recordings.
-                      </p>
+                    <section class="settings-category" aria-labelledby={`${id}-general`}>
+                      <h2 id={`${id}-general`} tabindex={-1}>
+                        {settingsText.general}
+                      </h2>
+                      <GeneralPreferences
+                        account={props.account}
+                        native={native.value}
+                        desktop={desktop.value}
+                      />
+                      {activeOnReplayOnboarding && (
+                        <section class="account-region">
+                          <div class="account-preference-row">
+                            <span>{settingsText.onboarding}</span>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => requestExit(activeOnReplayOnboarding)}
+                            >
+                              {settingsText.replayOnboarding}
+                            </Button>
+                          </div>
+                        </section>
+                      )}
                     </section>
-                    {account.traces !== undefined && (
-                      <section className="account-region">
-                        <div className="account-preference-row">
-                          <span>Share conversation traces</span>
+                    <section class="settings-category" aria-labelledby={`${id}-notifications`}>
+                      <h2 id={`${id}-notifications`} tabindex={-1}>
+                        {settingsText.notifications}
+                      </h2>
+                      {desktop.value ? (
+                        <section class="account-region">
+                          <div class="account-preference-row">
+                            <span>{settingsText.notifications}</span>
+                            <Switch
+                              checked={native.value.settings?.notifications ?? false}
+                              disabled={native.value.busy || !native.value.settings}
+                              aria-label={settingsText.notifications}
+                              onCheckedChange={(notifications) =>
+                                void native.value
+                                  .save({
+                                    notifications,
+                                  })
+                                  .catch(() => {})
+                              }
+                            />
+                          </div>
+                          <div class="account-preference-row">
+                            <span>{settingsText.playASound}</span>
+                            <Switch
+                              checked={native.value.settings?.notificationSound ?? false}
+                              disabled={
+                                native.value.busy ||
+                                !native.value.settings ||
+                                !native.value.settings.notifications
+                              }
+                              aria-label={settingsText.playASound}
+                              onCheckedChange={(notificationSound) =>
+                                void native.value
+                                  .save({
+                                    notificationSound,
+                                  })
+                                  .catch(() => {})
+                              }
+                            />
+                          </div>
+                          <p class="field-hint">
+                            {settingsText.ifTheyDontAppearCheckYourComputers}
+                          </p>
+                        </section>
+                      ) : (
+                        <BrowserNotificationSettings ownerId={props.account.user.id} />
+                      )}
+                      <QuietHours />
+                    </section>
+                    <section class="settings-category" aria-labelledby={`${id}-models`}>
+                      <h2 id={`${id}-models`} tabindex={-1}>
+                        {commonText.models}
+                      </h2>
+                      <ModelSettings />
+                    </section>
+                    <section class="settings-category" aria-labelledby={`${id}-voice`}>
+                      <h2 id={`${id}-voice`} tabindex={-1}>
+                        {settingsText.voiceAudio}
+                      </h2>
+                      <VoiceSettings onBusyChange={setVoiceBusy} />
+                    </section>
+                    <section
+                      class="settings-category settings-memory"
+                      aria-labelledby={`${id}-memory`}
+                    >
+                      <h2 id={`${id}-memory`} tabindex={-1}>
+                        {commonText.memory}
+                      </h2>
+                      <Memory
+                        onDone={() => requestExit(() => props.onOpenChange(false))}
+                        onOpenSource={source}
+                        initialView={
+                          memorySourceView.value?.ownerId === props.account.user.id
+                            ? memorySourceView.value.view
+                            : undefined
+                        }
+                        onOpenSkills={() => {
+                          jump('skills', true);
+                          setSkillImport((count) => count + 1);
+                        }}
+                      />
+                    </section>
+                    <section
+                      class="settings-category settings-memory"
+                      aria-labelledby={`${id}-skills`}
+                    >
+                      <h2 id={`${id}-skills`} tabindex={-1}>
+                        {commonText.skills}
+                      </h2>
+                      <Memory
+                        section="skills"
+                        importRequest={skillImport.value}
+                        onDone={() => requestExit(() => props.onOpenChange(false))}
+                      />
+                    </section>
+                    <section class="settings-category" aria-labelledby={`${id}-computer`}>
+                      <h2 id={`${id}-computer`} tabindex={-1}>
+                        {settingsText.computerUse}
+                      </h2>
+                      <ComputerUseSettings />
+                    </section>
+                    <section
+                      class="settings-category settings-privacy"
+                      aria-labelledby={`${id}-privacy`}
+                    >
+                      <h2 id={`${id}-privacy`} tabindex={-1}>
+                        {settingsText.privacyData}
+                      </h2>
+                      <DataSharing
+                        className="settings-data-sharing"
+                        usage={props.account.usageData}
+                        traces={props.account.traces}
+                      />
+                      <section class="account-region">
+                        <div class="account-preference-row">
+                          <span>{settingsText.shareUsageData}</span>
                           <Switch
-                            checked={account.traces}
-                            disabled={account.saving}
-                            aria-label="Share conversation traces"
-                            onCheckedChange={(traces) => {
-                              setPrivacyError('');
-                              void account.onTraces(traces).catch((cause) => {
-                                if (active.current) setPrivacyError(errorMessage(cause));
+                            checked={props.account.usageData}
+                            disabled={props.account.saving}
+                            aria-label={settingsText.shareUsageData}
+                            onCheckedChange={(usageData) => {
+                              privacyError.value = '';
+                              void props.account.onUsageData(usageData).catch((cause) => {
+                                if (active.value) privacyError.value = errorMessage(cause);
                               });
                             }}
                           />
                         </div>
-                        <p className="field-hint">Help improve replies.</p>
-                        <p className="field-hint">
-                          Kept for 14 days. Never used to train AI models.
-                        </p>
+                        <p class="field-hint">{settingsText.shareHowYouUseNodIncludingYour}</p>
                       </section>
-                    )}
-                    <LocalFilesSettings />
-                    {desktopRuntimeAvailable() && (
-                      <section className="account-region">
-                        <div className="account-preference-row">
-                          <span>Remove all data</span>
-                          <Button
-                            variant="destructive"
-                            disabled={busy}
-                            onClick={() =>
-                              requestExit(() => {
-                                setRemoving(true);
-                                setPrivacyError('');
-                                void removeDesktopData()
-                                  .catch((cause) => {
-                                    if (active.current) setPrivacyError(errorMessage(cause));
-                                  })
-                                  .finally(() => {
-                                    if (active.current) setRemoving(false);
-                                  });
-                              })
-                            }
-                          >
-                            Remove all data
-                          </Button>
-                        </div>
-                        <p className="field-hint">
-                          Erase the data on this computer and start setup again.
-                        </p>
-                      </section>
-                    )}
-                    {privacyError && <Notice>{privacyError}</Notice>}
-                  </section>
-                </div>
-              </div>
-              {(changes.length > 0 || error) && (
-                <footer className="settings-save-bar">
-                  <div>
-                    {error ? (
-                      <p className="settings-save-error" role="alert">
-                        {error}
-                      </p>
-                    ) : (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => {
-                          exitAction.current = null;
-                          setReview(true);
-                        }}
-                      >
-                        {changes.length} unsaved {changes.length === 1 ? 'change' : 'changes'}
-                      </Button>
-                    )}
+                      {props.account.traces !== undefined && (
+                        <section class="account-region">
+                          <div class="account-preference-row">
+                            <span>{settingsText.shareConversationTraces}</span>
+                            <Switch
+                              checked={props.account.traces}
+                              disabled={props.account.saving}
+                              aria-label={settingsText.shareConversationTraces}
+                              onCheckedChange={(traces) => {
+                                privacyError.value = '';
+                                void props.account.onTraces(traces).catch((cause) => {
+                                  if (active.value) privacyError.value = errorMessage(cause);
+                                });
+                              }}
+                            />
+                          </div>
+                          <p class="field-hint">{settingsText.helpImproveReplies}</p>
+                          <p class="field-hint">{settingsText.keptFor14DaysNeverUsedTo}</p>
+                        </section>
+                      )}
+                      <LocalFilesSettings />
+                      {desktopRuntimeAvailable() && (
+                        <section class="account-region">
+                          <div class="account-preference-row">
+                            <span>{settingsText.removeAllData}</span>
+                            <Button
+                              variant="destructive"
+                              disabled={busy.value}
+                              onClick={() =>
+                                requestExit(() => {
+                                  removing.value = true;
+                                  privacyError.value = '';
+                                  void removeDesktopData()
+                                    .catch((cause) => {
+                                      if (active.value) privacyError.value = errorMessage(cause);
+                                    })
+                                    .finally(() => {
+                                      if (active.value) removing.value = false;
+                                    });
+                                })
+                              }
+                            >
+                              {settingsText.removeAllData}
+                            </Button>
+                          </div>
+                          <p class="field-hint">{settingsText.eraseTheDataOnThisComputerAnd}</p>
+                        </section>
+                      )}
+                      {privacyError.value && <Notice>{privacyError.value}</Notice>}
+                    </section>
                   </div>
-                  {changes.length > 0 && (
-                    <div className="settings-save-actions">
-                      <Button variant="ghost" disabled={busy} onClick={() => discardAll(false)}>
-                        Discard
-                      </Button>
-                      <Button disabled={busy} onClick={() => void saveAll(false)}>
-                        {saving ? 'Saving…' : 'Save changes'}
-                      </Button>
+                </div>
+                {(changes.value.length > 0 || error.value) && (
+                  <footer class="settings-save-bar">
+                    <div>
+                      {error.value ? (
+                        <p class="settings-save-error" role="alert">
+                          {error.value}
+                        </p>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            exitAction.value = null;
+                            review.value = true;
+                          }}
+                        >
+                          {changes.value.length}
+                          {settingsText.unsaved}
+                          {changes.value.length === 1 ? settingsText.change : settingsText.changes}
+                        </Button>
+                      )}
                     </div>
-                  )}
-                </footer>
-              )}
-            </div>
-          </>
-        )}
-      </section>
-      <Dialog
-        open={open && review}
-        onOpenChange={(next) => {
-          if (!saving) {
-            setReview(next);
-            if (!next) exitAction.current = null;
-          }
-        }}
-      >
-        <DialogContent className="settings-review-dialog" initialFocus={reviewTitle}>
-          <DialogTitle ref={reviewTitle} tabIndex={-1}>
-            {exitAction.current ? 'Save your changes?' : 'Unsaved changes'}
-          </DialogTitle>
-          <DialogDescription>
-            {exitAction.current
-              ? 'Review your edits before leaving Settings.'
-              : 'These changes haven’t been saved.'}
-          </DialogDescription>
-          <dl className="settings-change-list">
-            {changes.map((change, index) => (
-              <div key={`${change.label}-${index}`}>
-                <dt>{change.label}</dt>
-                <dd>
-                  <span>{change.before || 'Not set'}</span>
-                  <ArrowUpRight size={14} aria-hidden="true" />
-                  <strong>{change.after || 'Not set'}</strong>
-                </dd>
+                    {changes.value.length > 0 && (
+                      <div class="settings-save-actions">
+                        <Button
+                          variant="ghost"
+                          disabled={busy.value}
+                          onClick={() => discardAll(false)}
+                        >
+                          {settingsText.discard}
+                        </Button>
+                        <Button disabled={busy.value} onClick={() => void saveAll(false)}>
+                          {saving.value ? commonText.saving : commonText.saveChanges}
+                        </Button>
+                      </div>
+                    )}
+                  </footer>
+                )}
               </div>
-            ))}
-          </dl>
-          {error && <Notice>{error}</Notice>}
-          <div className="dialog-actions">
-            <Button
-              variant="ghost"
-              disabled={busy}
-              onClick={() => {
-                setReview(false);
-                exitAction.current = null;
-              }}
-            >
-              Keep editing
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={busy}
-              onClick={() => discardAll(Boolean(exitAction.current))}
-            >
-              Discard
-            </Button>
-            <Button disabled={busy} onClick={() => void saveAll(Boolean(exitAction.current))}>
-              {saving ? 'Saving…' : exitAction.current ? 'Save and continue' : 'Save changes'}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-    </SettingsDraftContext.Provider>
-  );
-}
+            </>
+          )}
+        </section>
+        <Dialog
+          open={props.open && review.value}
+          onOpenChange={(next) => {
+            if (!saving.value) {
+              review.value = next;
+              if (!next) exitAction.value = null;
+            }
+          }}
+        >
+          <DialogContent className="settings-review-dialog" initialFocus={reviewTitle}>
+            <DialogTitle elementRef={reviewTitle} tabindex={-1}>
+              {exitAction.value ? settingsText.saveYourChanges : settingsText.unsavedChanges}
+            </DialogTitle>
+            <DialogDescription>
+              {exitAction.value
+                ? settingsText.reviewYourEditsBeforeLeavingSettings
+                : settingsText.theseChangesHaventBeenSaved}
+            </DialogDescription>
+            <dl class="settings-change-list">
+              {changes.value.map((change, index) => (
+                <div key={`${change.label}-${index}`}>
+                  <dt>{change.label}</dt>
+                  <dd>
+                    <span>{change.before || settingsText.notSet}</span>
+                    <ArrowUpRight size={14} aria-hidden="true" />
+                    <strong>{change.after || settingsText.notSet}</strong>
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            {error.value && <Notice>{error.value}</Notice>}
+            <div class="dialog-actions">
+              <Button
+                variant="ghost"
+                disabled={busy.value}
+                onClick={() => {
+                  review.value = false;
+                  exitAction.value = null;
+                }}
+              >
+                {commonText.keepEditing}
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={busy.value}
+                onClick={() => discardAll(Boolean(exitAction.value))}
+              >
+                {settingsText.discard}
+              </Button>
+              <Button disabled={busy.value} onClick={() => void saveAll(Boolean(exitAction.value))}>
+                {saving.value
+                  ? commonText.saving
+                  : exitAction.value
+                    ? settingsText.saveAndContinue
+                    : commonText.saveChanges}
+              </Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </SettingsDraftContext.Provider>
+    );
+  };
+});

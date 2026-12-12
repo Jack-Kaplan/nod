@@ -1,82 +1,139 @@
-import { useEffect, useRef, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { commonText } from '../../strings/common';
+import { onboardingText } from '../../strings/onboarding';
+import { setter, onChanges, defineView } from '../../lib/view';
+import { computed, shallowRef, type VNodeChild, type HTMLAttributes } from 'vue';
 import { NodGlyph, prefersReducedMotion } from '../../components/motion';
-import { Button } from '../../components/ui';
-import { cn } from '../../lib/utils';
-
-export type RevealStep = { wait?: number; typing?: number };
-
+import { Button } from '../../design/ui';
+import { clsx as cn } from 'clsx';
+export type RevealStep = {
+  wait?: number;
+  typing?: number;
+};
 export function useReveal(
-  sequence: readonly RevealStep[],
-  { enabled = true, open = false }: { enabled?: boolean; open?: boolean } = {},
-) {
-  const total = sequence.length;
-  const opening = open && Boolean(sequence[0]?.typing && !sequence[0]?.wait);
-  const [state, setState] = useState(() => ({
-    revealed: enabled && !prefersReducedMotion() ? 0 : total,
-    typing: enabled && opening && !prefersReducedMotion(),
-    played: false,
-  }));
-  const [run, setRun] = useState(0);
-  const pending = useRef<number[]>([]);
-  const signature = sequence.map((step) => `${step.wait ?? 0}:${step.typing ?? 0}`).join();
-  useEffect(() => {
-    if (prefersReducedMotion() || (!enabled && !run)) {
-      setState({ revealed: total, typing: false, played: false });
-      return;
-    }
-    setState({ revealed: 0, typing: opening, played: true });
-    const timers: number[] = (pending.current = []);
-    let at = 0;
-    sequence.forEach((step, index) => {
-      at += step.wait ?? 0;
-      if (step.typing) {
-        timers.push(
-          window.setTimeout(() => setState({ revealed: index, typing: true, played: true }), at),
-        );
-        at += step.typing;
-      }
-      timers.push(
-        window.setTimeout(() => setState({ revealed: index + 1, typing: false, played: true }), at),
-      );
-    });
-    return () => timers.forEach(clearTimeout);
-  }, [enabled, run, signature]);
-  const done = state.revealed >= total;
-  const skip = () => {
-    pending.current.forEach(clearTimeout);
-    setState((current) => ({ ...current, revealed: total, typing: false }));
-  };
-  useEffect(() => {
-    if (done) return;
-    const press = (event: KeyboardEvent) => {
-      const surface =
-        event.target === document.body || event.target === document.querySelector('.ob-main');
-      if (event.key === 'Enter' && surface && !event.repeat) skip();
+  source: () => {
+    steps: readonly RevealStep[];
+    options?: {
+      enabled?: boolean;
+      open?: boolean;
     };
-    window.addEventListener('keydown', press);
-    return () => window.removeEventListener('keydown', press);
-  }, [done]);
-  return {
-    revealed: state.revealed,
-    typing: state.typing,
-    done,
-    played: state.played,
+  },
+) {
+  const inputs = computed(source);
+  const enabled = computed(() => inputs.value.options?.enabled ?? true);
+  const open = computed(() => inputs.value.options?.open ?? false);
+  const total = computed(() => inputs.value.steps.length);
+  const opening = computed(
+    () => open.value && Boolean(inputs.value.steps[0]?.typing && !inputs.value.steps[0]?.wait),
+  );
+  const state = shallowRef({
+    revealed: enabled.value && !prefersReducedMotion() ? 0 : total.value,
+    typing: enabled.value && opening.value && !prefersReducedMotion(),
+    played: false,
+  });
+  const setState = setter(state);
+  const run = shallowRef(0);
+  const setRun = setter(run);
+  const pending = shallowRef<number[]>([]);
+  const signature = computed(() =>
+    inputs.value.steps.map((step) => `${step.wait ?? 0}:${step.typing ?? 0}`).join(),
+  );
+  onChanges(
+    () => [enabled.value, run.value, signature.value],
+    () => {
+      if (prefersReducedMotion() || (!enabled.value && !run.value)) {
+        setState({
+          revealed: total.value,
+          typing: false,
+          played: false,
+        });
+        return;
+      }
+      setState({
+        revealed: 0,
+        typing: opening.value,
+        played: true,
+      });
+      const timers: number[] = (pending.value = []);
+      let at = 0;
+      inputs.value.steps.forEach((step, index) => {
+        at += step.wait ?? 0;
+        if (step.typing) {
+          timers.push(
+            window.setTimeout(
+              () =>
+                setState({
+                  revealed: index,
+                  typing: true,
+                  played: true,
+                }),
+              at,
+            ),
+          );
+          at += step.typing;
+        }
+        timers.push(
+          window.setTimeout(
+            () =>
+              setState({
+                revealed: index + 1,
+                typing: false,
+                played: true,
+              }),
+            at,
+          ),
+        );
+      });
+      return () => timers.forEach(clearTimeout);
+    },
+  );
+  const done = computed(() => state.value.revealed >= total.value);
+  const skip = () => {
+    pending.value.forEach(clearTimeout);
+    setState((current) => ({
+      ...current,
+      revealed: total.value,
+      typing: false,
+    }));
+  };
+  onChanges(
+    () => [done.value],
+    () => {
+      if (done.value) return;
+      const press = (event: KeyboardEvent) => {
+        const surface =
+          event.target === document.body || event.target === document.querySelector('.ob-main');
+        if (event.key === 'Enter' && surface && !event.repeat) skip();
+      };
+      window.addEventListener('keydown', press);
+      return () => window.removeEventListener('keydown', press);
+    },
+  );
+  return computed(() => ({
+    revealed: state.value.revealed,
+    typing: state.value.typing,
+    done: done.value,
+    played: state.value.played,
     replay: () => setRun((value) => value + 1),
     skip,
-  };
+  }));
 }
-
-export function Bubble({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn('ob-bubble', className)} {...props} />;
+export function Bubble(
+  { className, ...props }: HTMLAttributes & { className?: string },
+  { slots }: import('vue').SetupContext,
+) {
+  return (
+    <div class={cn('ob-bubble', className)} {...props}>
+      {slots.default?.()}
+    </div>
+  );
 }
-
 function Typing({ on = true }: { on?: boolean }) {
   return (
     <div
-      className="ob-bubble ob-typing"
+      class="ob-bubble ob-typing"
       data-on={on}
       role={on ? 'status' : undefined}
-      aria-label={on ? 'Nod is typing' : undefined}
+      aria-label={on ? onboardingText.nodIsTyping : undefined}
       aria-hidden={!on}
     >
       <span />
@@ -85,38 +142,40 @@ function Typing({ on = true }: { on?: boolean }) {
     </div>
   );
 }
-
-function Grow({ open, children }: { open: boolean; children: ReactNode }) {
-  return (
-    <div className="ob-grow" data-open={open} aria-hidden={!open} inert={!open}>
-      <div>{children}</div>
+const Grow = defineView(function Grow(
+  props: {
+    open: boolean;
+    children: VNodeChild;
+  },
+  renderSlotContent,
+) {
+  return () => (
+    <div class="ob-grow" data-open={props.open} aria-hidden={!props.open} inert={!props.open}>
+      <div>{renderSlotContent()}</div>
     </div>
   );
-}
-
-function NodRow({
-  thinking = false,
-  avatar,
-  children,
-  className,
-}: {
-  thinking?: boolean;
-  avatar?: ReactNode;
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <div className={cn('ob-row', className)}>
-      {avatar ?? (
-        <span className="ob-avatar">
-          <NodGlyph mode={thinking ? 'thinking' : 'idle'} />
+});
+const NodRow = defineView(function NodRow(
+  props: {
+    thinking?: boolean;
+    avatar?: VNodeChild;
+    children: VNodeChild;
+    className?: string;
+  },
+  renderSlotContent,
+) {
+  const thinking = computed(() => props.thinking ?? false);
+  return () => (
+    <div class={cn('ob-row', props.className)}>
+      {props.avatar ?? (
+        <span class="ob-avatar">
+          <NodGlyph mode={thinking.value ? 'thinking' : 'idle'} />
         </span>
       )}
-      <div className="ob-stack">{children}</div>
+      <div class="ob-stack">{renderSlotContent()}</div>
     </div>
   );
-}
-
+});
 export function Messages({
   items,
   revealed = items.length,
@@ -125,10 +184,10 @@ export function Messages({
   className,
   conversation = false,
 }: {
-  items: ReactNode[];
+  items: VNodeChild[];
   revealed?: number;
   typing?: boolean;
-  avatar?: ReactNode;
+  avatar?: VNodeChild;
   className?: string;
   conversation?: boolean;
 }) {
@@ -144,9 +203,9 @@ export function Messages({
             {item}
           </Grow>
         ) : (
-          <div key={index} className="ob-message">
+          <div key={index} class="ob-message">
             <div
-              className="ob-message-content"
+              class="ob-message-content"
               data-show={index < revealed}
               aria-hidden={index >= revealed}
               inert={index >= revealed}
@@ -167,15 +226,14 @@ export function Messages({
     </NodRow>
   );
 }
-
 export function Footer({
   show = true,
   onBack,
-  backLabel = 'Back',
+  backLabel = commonText.back,
   onSkip,
-  skipLabel = 'Skip for now',
+  skipLabel = onboardingText.skipForNow,
   onNext,
-  nextLabel = 'Continue',
+  nextLabel = commonText.continue,
   nextDisabled = false,
   busy = false,
   summary,
@@ -186,20 +244,20 @@ export function Footer({
   onSkip?(): void;
   skipLabel?: string;
   onNext?(): void;
-  nextLabel?: ReactNode;
+  nextLabel?: VNodeChild;
   nextDisabled?: boolean;
   busy?: boolean;
-  summary?: ReactNode;
+  summary?: VNodeChild;
 }) {
   return (
-    <div className="ob-footer">
+    <div class="ob-footer">
       {onBack && (
         <Button variant="ghost" onClick={onBack} disabled={busy}>
           {backLabel}
         </Button>
       )}
-      <div className="ob-footer-end">
-        {summary && <div className="ob-footer-summary">{summary}</div>}
+      <div class="ob-footer-end">
+        {summary && <div class="ob-footer-summary">{summary}</div>}
         {onSkip && (
           <Button variant="ghost" onClick={onSkip} disabled={!show || busy}>
             {skipLabel}

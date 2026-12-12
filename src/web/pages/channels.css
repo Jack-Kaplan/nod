@@ -318,7 +318,7 @@
   flex: none;
   overflow: hidden;
   border-radius: var(--input-radius);
-  background: #fff;
+  background: var(--paper);
   line-height: 0;
 }
 

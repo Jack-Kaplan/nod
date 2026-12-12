@@ -1,60 +1,61 @@
-import { useEffect, useRef } from 'react';
-
+import { onChanges, defineView } from '../lib/view';
+import { computed, shallowRef } from 'vue';
 const framePolicy =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:";
-
 export const escapeForwarder =
   "<script>addEventListener('keydown',function(e){if(e.key==='Escape')parent.postMessage('nod:close','*')},true)</script>";
-
 export function sandboxedDocument(content: string, head = '') {
   return `<!doctype html><meta http-equiv="Content-Security-Policy" content="${framePolicy}"><meta name="referrer" content="no-referrer"><base target="_blank">${head}${content}`;
 }
-
-export function SandboxedFrame({
-  html,
-  title,
-  scripts = false,
-  onLeave,
-}: {
+export const SandboxedFrame = defineView(function SandboxedFrame(props: {
   html: string;
   title: string;
   scripts?: boolean;
   onLeave(): void;
 }) {
-  const loads = useRef(0);
-  const frame = useRef<HTMLIFrameElement>(null);
-  useEffect(() => {
-    const leave = (event: MessageEvent) => {
-      if (event.source === frame.current?.contentWindow && event.data === 'nod:leave') onLeave();
-    };
-    window.addEventListener('message', leave);
-    return () => window.removeEventListener('message', leave);
-  }, [onLeave]);
-  const permissions = scripts ? 'allow-scripts' : 'allow-popups allow-popups-to-escape-sandbox';
-  const source = html.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
-  const page = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${framePolicy}; frame-src 'none'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><style>html,body{margin:0;width:100%;height:100%}iframe{display:block;width:100%;height:100%;border:0}</style><iframe title="File content" sandbox="${permissions}" referrerpolicy="no-referrer" srcdoc="${source}" onload="if(this.dataset.loaded)parent.postMessage('nod:leave','*');this.dataset.loaded='yes'"></iframe><script>addEventListener('securitypolicyviolation',function(e){if(e.effectiveDirective==='frame-src')parent.postMessage('nod:leave','*')});addEventListener('message',function(e){if(e.source===document.querySelector('iframe').contentWindow&&e.data==='nod:close')parent.postMessage(e.data,'*')})</script>`;
-  return (
-    <iframe
-      ref={frame}
-      className="artifact-frame"
-      title={title}
-      sandbox={scripts ? permissions : `allow-scripts ${permissions}`}
-      referrerPolicy="no-referrer"
-      srcDoc={page}
-      onLoad={() => {
-        loads.current += 1;
-        if (loads.current > 1) onLeave();
-      }}
-    />
+  const scripts = computed(() => props.scripts ?? false);
+  const loads = shallowRef(0);
+  const frame = shallowRef<HTMLIFrameElement | null>(null);
+  onChanges(
+    () => [props.onLeave],
+    () => {
+      const leave = (event: MessageEvent) => {
+        if (event.source === frame.value?.contentWindow && event.data === 'nod:leave')
+          props.onLeave();
+      };
+      window.addEventListener('message', leave);
+      return () => window.removeEventListener('message', leave);
+    },
   );
-}
-
+  return () => {
+    const permissions = scripts.value
+      ? 'allow-scripts'
+      : 'allow-popups allow-popups-to-escape-sandbox';
+    const source = props.html.replaceAll('&', '&amp;').replaceAll('"', '&quot;');
+    const page = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${framePolicy}; frame-src 'none'; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><style>html,body{margin:0;width:100%;height:100%}iframe{display:block;width:100%;height:100%;border:0}</style><iframe title="File content" sandbox="${permissions}" referrerpolicy="no-referrer" srcdoc="${source}" onload="if(this.dataset.loaded)parent.postMessage('nod:leave','*');this.dataset.loaded='yes'"></iframe><script>addEventListener('securitypolicyviolation',function(e){if(e.effectiveDirective==='frame-src')parent.postMessage('nod:leave','*')});addEventListener('message',function(e){if(e.source===document.querySelector('iframe').contentWindow&&e.data==='nod:close')parent.postMessage(e.data,'*')})</script>`;
+    return (
+      <iframe
+        ref={frame}
+        class="artifact-frame"
+        title={props.title}
+        sandbox={scripts.value ? permissions : `allow-scripts ${permissions}`}
+        referrerpolicy="no-referrer"
+        srcdoc={page}
+        onLoad={() => {
+          loads.value += 1;
+          if (loads.value > 1) props.onLeave();
+        }}
+      />
+    );
+  };
+});
 const rasterImage = /^data:image\/(?:png|jpeg|gif|webp|bmp);/i;
-
 export async function documentHtml(buffer: ArrayBuffer) {
   const { convertToHtml } = await import('mammoth');
   const { value } = await convertToHtml(
-    { arrayBuffer: buffer },
+    {
+      arrayBuffer: buffer,
+    },
     {
       styleMap: [
         "p[style-name='Title'] => h1.title:fresh",
@@ -77,7 +78,6 @@ export async function documentHtml(buffer: ArrayBuffer) {
     words: (page.body.textContent ?? '').split(/\s+/).filter(Boolean).length,
   };
 }
-
 export function documentFrame(body: string, stage: string) {
   return sandboxedDocument(
     `<main>${body}</main>`,

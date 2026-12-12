@@ -1,0 +1,26 @@
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -9,3 +9,4 @@
+ import { truncate as Hr, truncateBeforeLast as Ur } from "@n8n/utils/string/truncate";
+-import Wr, { defaults as Gr } from "sanitize-html";
++import Wr from "sanitize-html";
++const Gr = Wr.defaults;
+ import Kr from "markdown-it";
+@@ -5397,9 +5398,4 @@
+ 			return n && (e.color = n), t.strokeWidth && (e["--icon--stroke-width"] = `${t.strokeWidth}px`), e;
+-		}), c = oe(null), p = (e) => c.value?.[e] ?? hD[e] ?? mD[e] ?? null, m = R(null), h = l(() => t.fallbackIcon && m.value === t.icon && !p(t.icon) ? t.fallbackIcon : t.icon), g = l(() => p(h.value));
+-		K(() => t.icon, async (e) => {
+-			if (m.value = null, typeof e == "string" && e.startsWith("node:") && !c.value) {
+-				let { nodeIconSet: e } = await import("./node-icons-BJg9V4My.js");
+-				c.value = e;
+-			}
+-		}, { immediate: !0 });
++		}), p = (e) => e === "check" ? Gd : e === "minus" ? Lv : e === "spinner" ? ks : null, m = R(null), h = l(() => t.fallbackIcon && m.value === t.icon && !p(t.icon) ? t.fallbackIcon : t.icon), g = l(() => p(h.value));
++		K(() => t.icon, () => { m.value = null; });
+ 		let _ = i(), v = R(null), y = 0;
+@@ -13255,3 +13251,3 @@
+ 		},
+-		name: { default: Cj("color-picker") }
++		name: { default: () => Cj("color-picker") }
+ 	},

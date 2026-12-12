@@ -545,7 +545,7 @@ test('OpenAI decision failures keep the region and provider reason without expos
 
 test('About accepts multiple choices and records only confirmed sharing', async (t) => {
   const { JSDOM } = await import('jsdom');
-  const { act, createElement } = await import('react');
+  const { act, h, mountView, defineComponent } = await import('./vue.ts');
   const dom = new JSDOM('<!doctype html><div id="root"></div>', {
     url: 'https://nod.example.test/onboarding',
   });
@@ -558,15 +558,14 @@ test('About accepts multiple choices and records only confirmed sharing', async 
     Element: dom.window.Element,
     Node: dom.window.Node,
     Event: dom.window.Event,
-    IS_REACT_ACT_ENVIRONMENT: true,
   };
   const originals = new Map(
     Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
   );
   for (const [key, value] of Object.entries(globals))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const { createRoot } = await import('react-dom/client');
-  let root = createRoot(dom.window.document.getElementById('root')!);
+
+  let root = mountView(dom.window.document.getElementById('root')!);
   t.after(async () => {
     await act(async () => root.unmount());
     dom.window.close();
@@ -592,7 +591,7 @@ test('About accepts multiple choices and records only confirmed sharing', async 
   let completed = 0;
   await act(async () =>
     root.render(
-      createElement(About, {
+      h(About, {
         ownerId: 'synthetic-owner',
         arrived: 'forward',
         quiet: true,
@@ -618,10 +617,10 @@ test('About accepts multiple choices and records only confirmed sharing', async 
   };
   const remount = async () => {
     await act(async () => root.unmount());
-    root = createRoot(dom.window.document.getElementById('root')!);
+    root = mountView(dom.window.document.getElementById('root')!);
     await act(async () =>
       root.render(
-        createElement(About, {
+        h(About, {
           ownerId: 'synthetic-owner',
           arrived: 'back',
           quiet: true,
@@ -691,7 +690,7 @@ test('About accepts multiple choices and records only confirmed sharing', async 
 
 test('Join sends fixed answers only with a matching confirmed share', async (t) => {
   const { JSDOM } = await import('jsdom');
-  const { act, createElement } = await import('react');
+  const { act, h, mountView, defineComponent } = await import('./vue.ts');
   const dom = new JSDOM('<!doctype html><div id="root"></div>', {
     url: 'https://nod.example.test/onboarding',
     pretendToBeVisual: true,
@@ -706,15 +705,14 @@ test('Join sends fixed answers only with a matching confirmed share', async (t) 
     Event: dom.window.Event,
     requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
     cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
-    IS_REACT_ACT_ENVIRONMENT: true,
   };
   const originals = new Map(
     Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
   );
   for (const [key, value] of Object.entries(globals))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const { createRoot } = await import('react-dom/client');
-  const root = createRoot(dom.window.document.getElementById('root')!);
+
+  const root = mountView(dom.window.document.getElementById('root')!);
   t.after(async () => {
     await act(async () => root.unmount());
     dom.window.close();
@@ -752,7 +750,7 @@ test('Join sends fixed answers only with a matching confirmed share', async (t) 
   const render = (usageShared: boolean) =>
     act(async () =>
       root.render(
-        createElement(Join, {
+        h(Join, {
           ownerId: 'synthetic-owner',
           arrived: 'forward',
           onNext: () => completed++,
@@ -766,7 +764,9 @@ test('Join sends fixed answers only with a matching confirmed share', async (t) 
   assert.equal(dom.window.document.querySelector('#ob-join-email'), null);
   await render(true);
   const email = dom.window.document.querySelector<HTMLInputElement>('#ob-join-email');
-  const consent = dom.window.document.querySelector<HTMLInputElement>('.ob-join-consent input');
+  const consent = dom.window.document.querySelector<HTMLButtonElement>(
+    '.ob-join-consent [role="checkbox"]',
+  );
   const next = dom.window.document.querySelector<HTMLButtonElement>('.ob-next');
   assert.ok(email);
   assert.ok(consent);
@@ -7496,7 +7496,7 @@ test('unread chat boundary crosses the badge cap and keeps equal-time visual rep
 
 async function notificationPage(t: import('node:test').TestContext) {
   const { JSDOM } = await import('jsdom');
-  const { act, createElement } = await import('react');
+  const { act, h, mountView, defineComponent } = await import('./vue.ts');
   const dom = new JSDOM('<!doctype html><div id="root"></div>', {
     url: 'https://nod.example.test/',
     pretendToBeVisual: true,
@@ -7583,7 +7583,6 @@ async function notificationPage(t: import('node:test').TestContext) {
     Node: dom.window.Node,
     Event: dom.window.Event,
     CustomEvent: dom.window.CustomEvent,
-    IS_REACT_ACT_ENVIRONMENT: true,
   };
   const originals = new Map(
     Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
@@ -7609,8 +7608,8 @@ async function notificationPage(t: import('node:test').TestContext) {
     return preferencesResponse();
   });
   pageDataCache.clear();
-  const { createRoot } = await import('react-dom/client');
-  const root = createRoot(dom.window.document.getElementById('root')!);
+
+  const root = mountView(dom.window.document.getElementById('root')!);
   t.after(async () => {
     await act(async () => root.unmount());
     pageDataCache.clear();
@@ -7621,7 +7620,8 @@ async function notificationPage(t: import('node:test').TestContext) {
   });
   return {
     act,
-    createElement,
+    h,
+    defineComponent,
     window: dom.window,
     document: dom.window.document,
     notifications,
@@ -7639,7 +7639,7 @@ async function notificationPage(t: import('node:test').TestContext) {
     visible: (value: boolean) => (visible = value),
     focusCalls: () => focusCalls,
     native: (bridge: unknown) => Reflect.set(dom.window, 'nodDesktop', bridge),
-    async render(element: import('react').ReactNode) {
+    async render(element: import('vue').VNode | null) {
       await act(async () => root.render(element));
     },
     async click(index: number) {
@@ -7655,7 +7655,7 @@ async function notificationPage(t: import('node:test').TestContext) {
 
 async function notificationStep(f: Awaited<ReturnType<typeof notificationPage>>) {
   const { Notifications } = await import('../src/web/pages/onboarding/steps/notifications.tsx');
-  return f.createElement(Notifications, {
+  return f.h(Notifications, {
     key: f.owner(),
     ownerId: f.owner(),
     arrived: 'back',
@@ -7772,11 +7772,16 @@ test('browser reply alerts skip initial history, replay, user messages, quiet ti
   type AppState = import('../src/shared/contracts.ts').AppState;
   const messages: AppState['messages'] = [];
   let threadId = 'notification-thread-one';
-  function Watch() {
-    useBrowserNotifications(f.owner(), { threadId, messages: [...messages] } as AppState);
-    return null;
-  }
-  const render = () => f.render(f.createElement(Watch));
+  const Watch = f.defineComponent(
+    (props: { owner: string; state: AppState }) => {
+      useBrowserNotifications(() => ({ ownerId: props.owner, state: props.state }));
+      return () => null;
+    },
+    { props: ['owner', 'state'] },
+  );
+  const view = () =>
+    f.h(Watch, { owner: f.owner(), state: { threadId, messages: [...messages] } as AppState });
+  const render = () => f.render(view());
   const add = (role: 'assistant' | 'user' = 'assistant') => {
     const index = messages.length;
     messages.push({
@@ -7868,13 +7873,21 @@ test('browser notification opt-in cannot replay a reply observed before consent 
   const { setBrowserNotifications } = await import('../src/web/lib/browser-notifications.ts');
   type AppState = import('../src/shared/contracts.ts').AppState;
   const messages: AppState['messages'] = [];
-  function Watch() {
-    useBrowserNotifications(f.owner(), {
-      threadId: 'notification-consent-delay',
-      messages: [...messages],
-    } as AppState);
-    return null;
-  }
+  const Watch = f.defineComponent(
+    (props: { owner: string; state: AppState }) => {
+      useBrowserNotifications(() => ({ ownerId: props.owner, state: props.state }));
+      return () => null;
+    },
+    { props: ['owner', 'state'] },
+  );
+  const view = () =>
+    f.h(Watch, {
+      owner: f.owner(),
+      state: {
+        threadId: 'notification-consent-delay',
+        messages: [...messages],
+      } as AppState,
+    });
   const add = () =>
     messages.push({
       id: `message-${messages.length}`,
@@ -7887,9 +7900,9 @@ test('browser notification opt-in cannot replay a reply observed before consent 
   let finishPreferences: (response: Response) => void = () => {};
   f.respondPreferences(() => new Promise((resolve) => (finishPreferences = resolve)));
   add();
-  await f.render(f.createElement(Watch));
+  await f.render(view());
   add();
-  await f.render(f.createElement(Watch));
+  await f.render(view());
   assert.equal(f.notifications.length, 0);
   f.setPermission('granted');
   await f.act(async () => setBrowserNotifications(f.owner(), true));
@@ -7897,7 +7910,7 @@ test('browser notification opt-in cannot replay a reply observed before consent 
   await f.act(async () => finishPreferences(Response.json(f.preferences)));
   assert.equal(f.notifications.length, 1);
   add();
-  await f.render(f.createElement(Watch));
+  await f.render(view());
   assert.equal(f.notifications.length, 2);
 });
 
@@ -7957,11 +7970,16 @@ test('browser notifications close after delayed display when consent or their ow
   type AppState = import('../src/shared/contracts.ts').AppState;
   const messages: AppState['messages'] = [];
   let threadId = 'notification-delayed-thread';
-  function Watch() {
-    useBrowserNotifications(f.owner(), { threadId, messages: [...messages] } as AppState);
-    return null;
-  }
-  const render = () => f.render(f.createElement(Watch));
+  const Watch = f.defineComponent(
+    (props: { owner: string; state: AppState }) => {
+      useBrowserNotifications(() => ({ ownerId: props.owner, state: props.state }));
+      return () => null;
+    },
+    { props: ['owner', 'state'] },
+  );
+  const view = () =>
+    f.h(Watch, { owner: f.owner(), state: { threadId, messages: [...messages] } as AppState });
+  const render = () => f.render(view());
   const add = () =>
     messages.push({
       id: `message-${messages.length}`,
@@ -8037,7 +8055,7 @@ test('browser notification support requires shared locking before asking for per
   const locks = f.window.navigator.locks;
   f.window.localStorage.setItem(`nod.browser-notifications.${f.owner()}`, 'enabled');
   Object.defineProperty(f.window.navigator, 'locks', { configurable: true, value: undefined });
-  await f.render(f.createElement(BrowserNotificationSettings, { ownerId: f.owner() }));
+  await f.render(f.h(BrowserNotificationSettings, { ownerId: f.owner() }));
   assert.equal(browserNotificationStatus(f.owner()).available, false);
   const control = f.document.querySelector<HTMLButtonElement>('[role="switch"]');
   assert.ok(control);
@@ -8069,7 +8087,7 @@ test('browser notification support requires shared locking before asking for per
   assert.equal(f.notifications.length, 1);
   assert.equal(f.permissionRequests(), 0);
   f.native({ getSettings: async () => ({ notifications: true }) });
-  await f.render(f.createElement(BrowserNotificationSettings, { ownerId: f.owner() }));
+  await f.render(f.h(BrowserNotificationSettings, { ownerId: f.owner() }));
   await f.act(async () => f.window.dispatchEvent(new f.window.Event('focus')));
   assert.equal(f.document.querySelector('[role="switch"]'), null);
   assert.equal(browserNotificationStatus(f.owner()).choice, 'enabled');
@@ -8115,7 +8133,7 @@ test('browser notification settings revoke a saved opt-in after browser permissi
   f.setPermission('granted');
   await setBrowserNotifications(f.owner(), true);
   f.setPermission('denied');
-  await f.render(f.createElement(BrowserNotificationSettings, { ownerId: f.owner() }));
+  await f.render(f.h(BrowserNotificationSettings, { ownerId: f.owner() }));
   const control = f.document.querySelector<HTMLButtonElement>('[role="switch"]');
   assert.ok(control);
   assert.equal(control.getAttribute('aria-checked'), 'false');
@@ -8160,7 +8178,7 @@ test('browser notification settings recover a reset permission only after an exp
   f.setPermission('granted');
   await setBrowserNotifications(f.owner(), true);
   f.setPermission('default');
-  await f.render(f.createElement(BrowserNotificationSettings, { ownerId: f.owner() }));
+  await f.render(f.h(BrowserNotificationSettings, { ownerId: f.owner() }));
   const control = f.document.querySelector<HTMLButtonElement>('[role="switch"]');
   assert.ok(control);
   assert.equal(control.getAttribute('aria-checked'), 'false');
@@ -8229,14 +8247,22 @@ test('browser notifications revoke background consent without mounting settings 
     await import('../src/web/lib/browser-notifications.ts');
   type AppState = import('../src/shared/contracts.ts').AppState;
   const messages: AppState['messages'] = [];
-  function Watch() {
-    useBrowserNotifications(f.owner(), {
-      threadId: 'notification-hook-revocation-thread',
-      messages: [...messages],
-    } as AppState);
-    return null;
-  }
-  const render = () => f.render(f.createElement(Watch));
+  const Watch = f.defineComponent(
+    (props: { owner: string; state: AppState }) => {
+      useBrowserNotifications(() => ({ ownerId: props.owner, state: props.state }));
+      return () => null;
+    },
+    { props: ['owner', 'state'] },
+  );
+  const view = () =>
+    f.h(Watch, {
+      owner: f.owner(),
+      state: {
+        threadId: 'notification-hook-revocation-thread',
+        messages: [...messages],
+      } as AppState,
+    });
+  const render = () => f.render(view());
   const add = () =>
     messages.push({
       id: `message-${messages.length}`,
@@ -8279,14 +8305,22 @@ test('browser notifications honor queued cross-tab revocations without cancellin
   const { browserNotificationStatus } = await import('../src/web/lib/browser-notifications.ts');
   type AppState = import('../src/shared/contracts.ts').AppState;
   const messages: AppState['messages'] = [];
-  function Watch() {
-    useBrowserNotifications(f.owner(), {
-      threadId: 'notification-storage-revocation-thread',
-      messages: [...messages],
-    } as AppState);
-    return f.createElement(BrowserNotificationSettings, { ownerId: f.owner() });
-  }
-  const render = () => f.render(f.createElement(Watch));
+  const Watch = f.defineComponent(
+    (props: { owner: string; state: AppState }) => {
+      useBrowserNotifications(() => ({ ownerId: props.owner, state: props.state }));
+      return () => f.h(BrowserNotificationSettings, { ownerId: f.owner() });
+    },
+    { props: ['owner', 'state'] },
+  );
+  const view = () =>
+    f.h(Watch, {
+      owner: f.owner(),
+      state: {
+        threadId: 'notification-storage-revocation-thread',
+        messages: [...messages],
+      } as AppState,
+    });
+  const render = () => f.render(view());
   const add = () =>
     messages.push({
       id: `message-${messages.length}`,
@@ -8368,14 +8402,22 @@ test('browser notifications remain revoked when persisting permission reconcilia
     await import('../src/web/lib/browser-notifications.ts');
   type AppState = import('../src/shared/contracts.ts').AppState;
   const messages: AppState['messages'] = [];
-  function Watch() {
-    useBrowserNotifications(f.owner(), {
-      threadId: 'notification-storage-failure-thread',
-      messages: [...messages],
-    } as AppState);
-    return null;
-  }
-  const render = () => f.render(f.createElement(Watch));
+  const Watch = f.defineComponent(
+    (props: { owner: string; state: AppState }) => {
+      useBrowserNotifications(() => ({ ownerId: props.owner, state: props.state }));
+      return () => null;
+    },
+    { props: ['owner', 'state'] },
+  );
+  const view = () =>
+    f.h(Watch, {
+      owner: f.owner(),
+      state: {
+        threadId: 'notification-storage-failure-thread',
+        messages: [...messages],
+      } as AppState,
+    });
+  const render = () => f.render(view());
   const add = () =>
     messages.push({
       id: `message-${messages.length}`,

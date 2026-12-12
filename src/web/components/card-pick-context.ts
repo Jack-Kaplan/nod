@@ -1,5 +1,4 @@
-import { createContext } from 'react';
-
+import { injection } from '../lib/view';
 export interface CardPick {
   chosen: number[];
   written: string;
@@ -11,5 +10,4 @@ export interface CardPick {
   send(fallback?: string): void;
   skip(): void;
 }
-
-export const CardPickContext = createContext<CardPick | null>(null);
+export const CardPickContext = injection<CardPick | null>(null);

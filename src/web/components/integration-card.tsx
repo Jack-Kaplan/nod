@@ -1,6 +1,5 @@
-import { Tooltip } from './tooltip';
-import type { ReactNode } from 'react';
-
+import { type VNodeChild } from 'vue';
+import { Tooltip } from '../design/tooltip';
 export function IntegrationCard({
   id,
   name,
@@ -13,18 +12,18 @@ export function IntegrationCard({
 }: {
   id: string;
   name: string;
-  logo: ReactNode;
+  logo: VNodeChild;
   description?: string;
-  detail?: ReactNode;
-  badge?: ReactNode;
-  actions?: ReactNode;
+  detail?: VNodeChild;
+  badge?: VNodeChild;
+  actions?: VNodeChild;
   className?: string;
 }) {
   return (
-    <article className={`integration-card ${className}`} aria-labelledby={id}>
-      <div className="integration-card-logo">{logo}</div>
-      <div className="integration-card-copy">
-        <div className="integration-card-heading">
+    <article class={`integration-card ${className}`} aria-labelledby={id}>
+      <div class="integration-card-logo">{logo}</div>
+      <div class="integration-card-copy">
+        <div class="integration-card-heading">
           <Tooltip content={name}>
             <h3 id={id}>{name}</h3>
           </Tooltip>
@@ -32,12 +31,12 @@ export function IntegrationCard({
         </div>
         {description && (
           <Tooltip content={description}>
-            <p className="integration-card-description">{description}</p>
+            <p class="integration-card-description">{description}</p>
           </Tooltip>
         )}
-        {detail && <div className="integration-card-detail">{detail}</div>}
+        {detail && <div class="integration-card-detail">{detail}</div>}
       </div>
-      {actions && <div className="integration-card-actions">{actions}</div>}
+      {actions && <div class="integration-card-actions">{actions}</div>}
     </article>
   );
 }

@@ -1,6 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react';
-import { QRCodeSVG } from 'qrcode.react';
-import { Collapsible } from '@base-ui/react/collapsible';
+import { channelsText } from '../strings/channels';
+import { commonText } from '../strings/common';
+import { defineView, setter, onChanges } from '../lib/view';
+import { useId, shallowRef, computed, type VNodeChild } from 'vue';
+import { QrcodeSvg as QRCodeSVG } from 'qrcode.vue';
+import { Collapsible } from '../design/controls';
 import {
   ArrowLeft,
   ArrowRight,
@@ -10,7 +13,7 @@ import {
   Settings,
   Unlink,
   UserRound,
-} from '../components/icons';
+} from '../design/icons';
 import { IntegrationCard } from '../components/integration-card';
 import { TelegramLink, TelegramSetup } from '../components/telegram-setup';
 import {
@@ -35,73 +38,74 @@ import {
   Input,
   Loading,
   Notice,
-} from '../components/ui';
-
+} from '../design/ui';
 const providers = [
   {
     id: 'telegram' as const,
     name: 'Telegram',
-    description: 'Message Nod in a private chat with your bot.',
+    description: channelsText.messageNodInAPrivateChatWith,
   },
   {
     id: 'whatsapp' as const,
     name: 'WhatsApp',
-    description: 'Chat with Nod in WhatsApp.',
+    description: channelsText.chatWithNodInWhatsapp,
   },
 ];
 const channelStatus = {
-  'needs-setup': 'Needs setup',
-  'coming-soon': 'Coming soon',
-  'connection-failed': 'Connection failed',
-  connecting: 'Connecting',
+  'needs-setup': channelsText.needsSetup,
+  'coming-soon': channelsText.comingSoon,
+  'connection-failed': channelsText.connectionFailed,
+  connecting: channelsText.connecting,
 };
 const whatsappSteps = [
-  'Before you begin',
-  'Choose the numbers',
-  'Verify your business app',
-  'Set up message delivery',
+  channelsText.beforeYouBegin,
+  channelsText.chooseTheNumbers,
+  channelsText.verifyYourBusinessApp,
+  channelsText.setUpMessageDelivery,
 ];
-
-function ExternalLinkText({ href, children }: { href: string; children: React.ReactNode }) {
-  return (
-    <a className="channel-external-link" href={href} target="_blank" rel="noopener noreferrer">
-      {children}
+const ExternalLinkText = defineView(function ExternalLinkText(
+  props: {
+    href: string;
+    children: VNodeChild;
+  },
+  renderSlotContent,
+) {
+  return () => (
+    <a class="channel-external-link" href={props.href} target="_blank" rel="noopener noreferrer">
+      {renderSlotContent()}
       <ExternalLink size={16} />
     </a>
   );
-}
-
-function TelegramChat({ url }: { url: string }) {
+});
+const TelegramChat = defineView(function TelegramChat(props: { url: string }) {
   const id = useId();
-  return (
-    <Collapsible.Root className="channel-chat" render={<section aria-labelledby={`${id}-title`} />}>
-      <h3 id={`${id}-title`}>Chat from Telegram</h3>
-      <div className="channel-chat-actions">
-        <Button render={<a href={url} target="_blank" rel="noopener noreferrer" />}>
-          Open on this computer
+  return () => (
+    <Collapsible.Root class="channel-chat" render={<section aria-labelledby={`${id}-title`} />}>
+      <h3 id={`${id}-title`}>{channelsText.chatFromTelegram}</h3>
+      <div class="channel-chat-actions">
+        <Button render={<a href={props.url} target="_blank" rel="noopener noreferrer" />}>
+          {channelsText.openOnThisComputer}
           <ExternalLink size={16} aria-hidden="true" />
         </Button>
         <Collapsible.Trigger render={<Button variant="outline" />}>
-          Scan on phone
+          {channelsText.scanOnPhone}
         </Collapsible.Trigger>
       </div>
-      <Collapsible.Panel className="channel-chat-phone">
-        <div className="channel-chat-qr" data-analytics-private>
+      <Collapsible.Panel class="channel-chat-phone">
+        <div class="channel-chat-qr" data-analytics-private>
           <QRCodeSVG
-            value={url}
+            value={props.url}
             size={160}
-            marginSize={4}
+            margin={4}
             level="M"
-            role="img"
-            title="Open your Telegram bot on your phone"
+            title={channelsText.openYourTelegramBotOnYourPhone}
           />
         </div>
-        <p>Scan with your phone camera to open this bot in Telegram.</p>
+        <p>{channelsText.scanWithYourPhoneCameraToOpen}</p>
       </Collapsible.Panel>
     </Collapsible.Root>
   );
-}
-
+});
 function ChannelSetupStep({
   step,
   fields,
@@ -117,30 +121,24 @@ function ChannelSetupStep({
 }) {
   const field = (name: string) => ({
     value: fields[name] ?? '',
-    onChange: (event: React.ChangeEvent<HTMLInputElement>) => onField(name, event.target.value),
+    onInput: (event: Event) => onField(name, (event.currentTarget as HTMLInputElement).value),
   });
   if (step === 0)
     return (
       <>
-        <p>
-          Use a business bot number with Meta’s WhatsApp Cloud API. This does not connect your
-          personal WhatsApp inbox.
-        </p>
-        <ul className="channel-requirements">
-          <li>A Meta app with WhatsApp enabled</li>
-          <li>A business sender number and its credentials</li>
-          <li>A public HTTPS callback for messages</li>
+        <p>{channelsText.useABusinessBotNumberWithMetas}</p>
+        <ul class="channel-requirements">
+          <li>{channelsText.aMetaAppWithWhatsappEnabled}</li>
+          <li>{channelsText.aBusinessSenderNumberAndItsCredentials}</li>
+          <li>{channelsText.aPublicHttpsCallbackForMessages}</li>
         </ul>
-        <p>
-          Replies are available for 24 hours after your message. Delayed proactive messages are not
-          supported.
-        </p>
-        <label className="channel-policy">
+        <p>{channelsText.repliesAreAvailableFor24HoursAfter}</p>
+        <label class="channel-policy">
           <Checkbox checked={policy} required onCheckedChange={onPolicy} />
           <span>
-            I have checked that my use is allowed under the{' '}
+            {channelsText.iHaveCheckedThatMyUseIs}{' '}
             <ExternalLinkText href="https://www.whatsapp.com/legal/business-solution-terms">
-              current WhatsApp terms
+              {channelsText.currentWhatsappTerms}
             </ExternalLinkText>
             .
           </span>
@@ -151,23 +149,23 @@ function ChannelSetupStep({
     return (
       <>
         <Field
-          label="Business phone number ID"
-          hint="Find the sender ID in Meta’s WhatsApp API setup. This is not the phone number itself."
+          label={channelsText.businessPhoneNumberId}
+          hint={channelsText.findTheSenderIdInMetasWhatsapp}
         >
           <Input
-            inputMode="numeric"
+            inputmode="numeric"
             pattern="[0-9]+"
             required
-            autoFocus
+            autofocus
             {...field('phoneNumberId')}
           />
         </Field>
         <Field
-          label="Your WhatsApp number"
-          hint="International digits without +. Only messages from this number are accepted."
+          label={channelsText.yourWhatsappNumber}
+          hint={channelsText.internationalDigitsWithoutOnlyMessagesFromThis}
         >
           <Input
-            inputMode="tel"
+            inputmode="tel"
             pattern="[0-9]{7,15}"
             placeholder="351910000000"
             required
@@ -179,42 +177,39 @@ function ChannelSetupStep({
   if (step === 2)
     return (
       <>
-        <p>Copy these from your Meta app. They stay outside chat and are encrypted when saved.</p>
-        <Field label="Business access token">
-          <Input type="password" autoComplete="off" required autoFocus {...field('accessToken')} />
+        <p>{channelsText.copyTheseFromYourMetaAppThey}</p>
+        <Field label={channelsText.businessAccessToken}>
+          <Input type="password" autocomplete="off" required autofocus {...field('accessToken')} />
         </Field>
-        <Field label="Meta app secret">
-          <Input type="password" autoComplete="off" required {...field('appSecret')} />
+        <Field label={channelsText.metaAppSecret}>
+          <Input type="password" autocomplete="off" required {...field('appSecret')} />
         </Field>
       </>
     );
   return (
     <>
-      <p>
-        Use these same callback settings in Meta, then subscribe the app to messages. Expose only
-        this route; keep the rest of Nod private.
-      </p>
+      <p>{channelsText.useTheseSameCallbackSettingsInMeta}</p>
       <Field
-        label="Public HTTPS callback"
-        hint="You can leave this blank and finish delivery setup later."
+        label={channelsText.publicHttpsCallback}
+        hint={channelsText.youCanLeaveThisBlankAndFinish}
       >
         <Input
           type="url"
           pattern="https://.*"
-          placeholder="https://your-domain.example/api/webhooks/whatsapp"
-          autoFocus
+          placeholder={channelsText.webhookExample}
+          autofocus
           {...field('webhookUrl')}
         />
       </Field>
       <Field
-        label="Webhook verification token"
-        hint="Choose 16–256 letters, digits, underscores or hyphens. Use the same token in Meta; it will not be shown again."
+        label={channelsText.webhookVerificationToken}
+        hint={channelsText.choose16256LettersDigitsUnderscoresOr}
       >
         <Input
           type="password"
-          autoComplete="off"
-          minLength={16}
-          maxLength={256}
+          autocomplete="off"
+          minlength={16}
+          maxlength={256}
           pattern="[A-Za-z0-9_-]{16,256}"
           required
           {...field('verifyToken')}
@@ -223,7 +218,6 @@ function ChannelSetupStep({
     </>
   );
 }
-
 function ChannelCard({
   provider,
   setup,
@@ -280,11 +274,11 @@ function ChannelCard({
     <Button
       variant="outline"
       size="sm"
-      aria-label={`Reconnect ${provider.name}`}
+      aria-label={channelsText.reconnectValue(String(provider.name))}
       disabled={busy}
       onClick={onReconnect}
     >
-      Reconnect
+      {commonText.reconnect}
     </Button>
   ) : null;
   return (
@@ -296,12 +290,12 @@ function ChannelCard({
       description={provider.description}
       detail={
         [
-          setup?.managed ? 'Managed by your server.' : '',
+          setup?.managed ? channelsText.managedByYourServer : '',
           error ||
             (connected && !needsDelivery && !needsPairing && lastMessageAt !== undefined
               ? lastMessageAt
                 ? `Last message from you: ${formatDateTime(lastMessageAt)}.`
-                : 'No message from you yet.'
+                : channelsText.noMessageFromYouYet
               : ''),
         ]
           .filter(Boolean)
@@ -309,7 +303,7 @@ function ChannelCard({
       }
       badge={
         status && (
-          <span className="channel-chip" data-status={status}>
+          <span class="channel-chip" data-status={status}>
             {channelStatus[status]}
           </span>
         )
@@ -318,34 +312,38 @@ function ChannelCard({
         setup?.managed ? (
           reconnect
         ) : connected ? (
-          <div className="channel-account-actions">
+          <div class="channel-account-actions">
             {reconnect}
             {provider.id === 'telegram' && (needsDelivery || needsPairing) ? (
               <Button variant="outline" size="sm" disabled={busy} onClick={onPair}>
-                {needsDelivery ? 'Retry connection' : 'Finish setup'}
+                {needsDelivery ? channelsText.retryConnection : channelsText.finishSetup}
                 <ArrowRight size={16} />
               </Button>
             ) : needsDelivery ? (
               <Dialog>
                 <DialogTrigger render={<Button variant="outline" size="sm" disabled={busy} />}>
-                  Finish setup
+                  {channelsText.finishSetup}
                   <ArrowRight size={16} />
                 </DialogTrigger>
                 <DialogContent>
-                  <DialogTitle>Finish {provider.name} setup</DialogTitle>
+                  <DialogTitle>
+                    {channelsText.finish}
+                    {provider.name}
+                    {channelsText.setup}
+                  </DialogTitle>
                   <DialogDescription>
                     {setup?.webhookStatus === 'registration_pending'
-                      ? 'Restart Nod to retry the saved setup.'
-                      : 'Finish the callback in Meta and subscribe to messages.'}
+                      ? channelsText.restartNodToRetryTheSavedSetup
+                      : channelsText.finishTheCallbackInMetaAndSubscribe}
                   </DialogDescription>
                   {setup?.webhookUrl && (
-                    <div className="channel-delivery-address">
-                      <span>Callback URL</span>
+                    <div class="channel-delivery-address">
+                      <span>{commonText.callbackUrl}</span>
                       <code>{setup.webhookUrl}</code>
                     </div>
                   )}
                   {setup?.webhookStatus !== 'registration_pending' && (
-                    <p>Use the verification token you saved when connecting this channel.</p>
+                    <p>{channelsText.useTheVerificationTokenYouSavedWhen}</p>
                   )}
                 </DialogContent>
               </Dialog>
@@ -354,8 +352,8 @@ function ChannelCard({
               variant="ghost"
               size="icon"
               data-manage-channel={provider.id}
-              title={`Manage ${provider.name}`}
-              aria-label={`Manage ${provider.name}`}
+              title={commonText.manageValue(String(provider.name))}
+              aria-label={commonText.manageValue(String(provider.name))}
               disabled={busy}
               onClick={onConnect}
             >
@@ -368,12 +366,12 @@ function ChannelCard({
               variant="outline"
               size="sm"
               className="channel-connect"
-              aria-label={`Connect ${provider.name}`}
+              aria-label={commonText.connectValue(String(provider.name))}
               data-connect-channel={provider.id}
               disabled={busy}
               onClick={onConnect}
             >
-              Connect
+              {commonText.connect}
             </Button>
           )
         )
@@ -381,537 +379,623 @@ function ChannelCard({
     />
   );
 }
+export const Channels = defineView(function Channels() {
+  const editing = shallowRef<ChannelProvider | null>(null);
 
-export function Channels() {
-  const [editing, setEditing] = useState<ChannelProvider | null>(null);
-  const {
-    data,
-    settings,
-    error,
-    setError,
-    loadError,
-    loading,
-    busy,
-    pairingUrl,
-    setPairingUrl,
-    load,
-    save,
-    pairingLink,
-    remove,
-    reconnect,
-  } = useChannelSettings({
-    watchTelegram: editing === 'telegram',
-    watchWhatsApp: editing === 'whatsapp',
-  });
-  const [step, setStep] = useState(0);
-  const [fields, setFields] = useState<Record<string, string>>({});
-  const whatsappCloud = fields.connection === 'cloud';
-  const [policy, setPolicy] = useState(false);
-  const [resuming, setResuming] = useState(false);
-  const [whatsappStep, setWhatsappStep] = useState<WhatsAppSetupStep>('start');
-  const [removing, setRemoving] = useState<ChannelProvider | null>(null);
-  const [removeError, setRemoveError] = useState('');
-  const page = useRef<HTMLDivElement>(null);
-  const removeTrigger = useRef<HTMLButtonElement | null>(null);
-  const setupTrigger = useRef<HTMLButtonElement | null>(null);
-  const manageTitle = useRef<HTMLHeadingElement>(null);
-  const returnToDisconnect = useRef(false);
-  const removeProvider = useRef<ChannelProvider | null>(null);
-  const channels = providers.map((provider) => {
-    const setup = settings?.channels.find((item) => item.provider === provider.id);
-    const live = data?.channels.find((item) => item.provider === provider.id);
-    const configured = Boolean(
-      data?.channels.some((item) => item.provider === provider.id && item.status === 'configured'),
-    );
-    return {
-      provider,
-      setup,
-      configured,
-      connected: Boolean(setup?.enabled || configured),
-      available: live?.available,
-      error: live?.error,
-      lastMessageAt: live?.lastMessageAt,
-    };
-  });
-  const telegramSetup = channels[0].setup;
-  const telegramStatus = telegramState(telegramSetup);
-  const telegramUrl = telegramBotUrl(telegramSetup?.accountHandle);
-  const telegramWaiting = editing === 'telegram' && telegramStatus.waiting;
-  const telegramStage =
-    editing !== 'telegram'
+  const channelSettings = useChannelSettings(() => ({
+    watchTelegram: editing.value === 'telegram',
+    watchWhatsApp: editing.value === 'whatsapp',
+  }));
+  const step = shallowRef(0);
+  const setStep = setter(step);
+  const fields = shallowRef<Record<string, string>>({});
+  const setFields = setter(fields);
+  const whatsappCloud = computed(() => fields.value.connection === 'cloud');
+  const policy = shallowRef(false);
+  const setPolicy = setter(policy);
+  const resuming = shallowRef(false);
+
+  const whatsappStep = shallowRef<WhatsAppSetupStep>('start');
+  const setWhatsappStep = setter(whatsappStep);
+  const removing = shallowRef<ChannelProvider | null>(null);
+
+  const removeError = shallowRef('');
+
+  const page = shallowRef<HTMLDivElement | null>(null);
+  const removeTrigger = shallowRef<HTMLButtonElement | null>(null);
+  const setupTrigger = shallowRef<HTMLButtonElement | null>(null);
+  const manageTitle = shallowRef<HTMLHeadingElement | null>(null);
+  const returnToDisconnect = shallowRef(false);
+  const removeProvider = shallowRef<ChannelProvider | null>(null);
+  const channels = computed(() =>
+    providers.map((provider) => {
+      const setup = channelSettings.value.settings?.channels.find(
+        (item) => item.provider === provider.id,
+      );
+      const live = channelSettings.value.data?.channels.find(
+        (item) => item.provider === provider.id,
+      );
+      const configured = Boolean(
+        channelSettings.value.data?.channels.some(
+          (item) => item.provider === provider.id && item.status === 'configured',
+        ),
+      );
+      return {
+        provider,
+        setup,
+        configured,
+        connected: Boolean(setup?.enabled || configured),
+        available: live?.available,
+        error: live?.error,
+        lastMessageAt: live?.lastMessageAt,
+      };
+    }),
+  );
+  const telegramSetup = computed(() => channels.value[0].setup);
+  const telegramStatus = computed(() => telegramState(telegramSetup.value));
+  const telegramUrl = computed(() => telegramBotUrl(telegramSetup.value?.accountHandle));
+  const telegramWaiting = computed(
+    () => editing.value === 'telegram' && telegramStatus.value.waiting,
+  );
+  const telegramStage = computed(() =>
+    editing.value !== 'telegram'
       ? ''
       : [
-          telegramSetup?.enabled,
-          telegramSetup?.webhookStatus,
-          telegramSetup?.allowedUserId,
-          telegramWaiting,
-          pairingUrl,
-        ].join(':');
-  const connected = channels.filter((channel) => channel.connected);
-  const available = channels.filter((channel) => !channel.connected);
-  useEffect(() => {
-    if (telegramStage)
-      document
-        .querySelector<HTMLElement>('[role="dialog"] [data-telegram-primary]')
-        ?.focus({ preventScroll: true });
-  }, [telegramStage]);
-  function close() {
-    returnToDisconnect.current = false;
-    setEditing(null);
-    setFields({});
-    setPolicy(false);
-    setStep(0);
-    setError('');
-    setPairingUrl(null);
-  }
-  useEffect(() => {
-    if (!settings?.ready) return;
-    const openRequested = () => {
-      const url = new URL(window.location.href);
-      if (!url.searchParams.has('connect')) return;
-      const requested = providers.find(({ id }) => id === url.searchParams.get('connect'))?.id;
-      url.searchParams.delete('connect');
-      window.history.replaceState(
-        window.history.state,
-        '',
-        `${url.pathname}${url.search}${url.hash}`,
-      );
-      if (requested) open(requested);
-    };
-    openRequested();
-    window.addEventListener('popstate', openRequested);
-    return () => window.removeEventListener('popstate', openRequested);
-  }, [settings?.ready]);
-  function open(provider: ChannelProvider) {
-    setupTrigger.current =
-      document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
-    setFields({});
-    setPolicy(false);
-    setError('');
-    setStep(0);
-    setEditing(provider);
-  }
-  async function submit(event: React.FormEvent) {
-    event.preventDefault();
-    if (!editing || busy || !settings?.ready) return;
-    if (editing === 'whatsapp' && whatsappCloud && step < whatsappSteps.length - 1) {
-      setStep((value) => value + 1);
-      return;
-    }
-    const provider = editing;
-    const result = await save(provider, channelSetupBody(provider, fields, policy));
-    if (provider === 'telegram') {
-      if (result.ok && telegramState(result.channel).paired) close();
-      else if (result.ok || result.channel?.enabled) setFields({});
-    } else if (result.ok) close();
-  }
-  async function newTelegramLink() {
-    if (busy || !settings?.ready) return;
-    if (!(await pairingLink('telegram'))) return;
-    setFields({});
-    setEditing('telegram');
-  }
-  async function resumeTelegram() {
-    if (busy || resuming) return;
-    setupTrigger.current =
-      document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
-    setError('');
-    setEditing('telegram');
-    setResuming(true);
-    try {
-      const latest = await load();
-      if (!latest?.ready) return;
-      const state = telegramState(
-        latest.channels.find((channel) => channel.provider === 'telegram'),
-      );
-      if (state.saved && !state.paired && !state.waiting) await newTelegramLink();
-    } finally {
-      setResuming(false);
-    }
-  }
-  async function disconnect() {
-    const provider = removing;
-    if (!provider || busy) return;
-    setRemoveError('');
-    const failure = await remove(provider);
-    if (failure === '') {
-      setRemoving(null);
-      close();
-    } else if (failure) setRemoveError(failure);
-  }
-  function confirmDisconnect(provider: ChannelProvider) {
-    removeTrigger.current =
-      document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
-    removeProvider.current = provider;
-    returnToDisconnect.current = true;
-    setRemoveError('');
-    setRemoving(provider);
-  }
-  const selected = channels.find((channel) => channel.provider.id === editing);
-  const managing = Boolean(
-    selected?.setup?.enabled &&
-    !whatsappCloud &&
-    (editing === 'telegram' ? telegramStatus.paired : selected.setup.mode !== 'linked'),
+          telegramSetup.value?.enabled,
+          telegramSetup.value?.webhookStatus,
+          telegramSetup.value?.allowedUserId,
+          telegramWaiting.value,
+          channelSettings.value.pairingUrl,
+        ].join(':'),
   );
-  function cards(items: typeof channels) {
-    return (
-      <div className="channel-options">
-        {items.map((channel) => (
-          <ChannelCard
-            key={channel.provider.id}
-            {...channel}
-            busy={busy || resuming || (!settings?.ready && !channel.setup?.managed)}
-            onConnect={() => open(channel.provider.id)}
-            onPair={() =>
-              channel.provider.id === 'whatsapp' ? open('whatsapp') : void resumeTelegram()
-            }
-            onReconnect={async () => {
-              if ((await reconnect(channel.provider.id)) && channel.setup?.mode === 'linked')
-                open('whatsapp');
-            }}
-          />
-        ))}
-      </div>
-    );
+  const connected = computed(() => channels.value.filter((channel) => channel.connected));
+  const available = computed(() => channels.value.filter((channel) => !channel.connected));
+  onChanges(
+    () => [telegramStage.value],
+    () => {
+      if (telegramStage.value)
+        document.querySelector<HTMLElement>('[role="dialog"] [data-telegram-primary]')?.focus({
+          preventScroll: true,
+        });
+    },
+  );
+  function close() {
+    returnToDisconnect.value = false;
+    editing.value = null;
+    setFields({});
+    setPolicy(false);
+    setStep(0);
+    channelSettings.value.setError('');
+    channelSettings.value.setPairingUrl(null);
   }
-  return (
-    <div className="content-page secondary-page channels-page" ref={page}>
-      <header className="page-heading secondary-heading">
-        <p className="channel-runtime-note">
-          Nod must be running to receive messages. If Nod runs on this computer, keep the computer
-          awake.
-        </p>
-      </header>
-      {(error || loadError) && !editing && <Notice>{error || loadError}</Notice>}
-      {loadError && !editing && (
-        <Button variant="outline" size="sm" disabled={loading || busy} onClick={() => void load()}>
-          {loading ? 'Retrying…' : 'Retry loading'}
-        </Button>
-      )}
-      {data?.error && !data.channels.some((channel) => channel.error === data.error) && (
-        <Notice>{data.error}</Notice>
-      )}
-      {settings && !settings.ready && (
-        <Notice>The secure key store needs local setup before you can save a channel.</Notice>
-      )}
-      {!data || !settings ? (
-        loading ? (
-          <Loading label="Checking channels…" />
-        ) : null
-      ) : (
-        <>
-          {connected.length > 0 && (
-            <section className="channels-group" aria-labelledby="channels-connected">
-              <h2 id="channels-connected">Your channels</h2>
-              {cards(connected)}
-            </section>
-          )}
-          {available.length > 0 && (
-            <section className="channels-group" aria-labelledby="channels-available">
-              <h2 id="channels-available">{connected.length ? 'More' : 'Available'}</h2>
-              {cards(available)}
-            </section>
-          )}
-        </>
-      )}
-      <AlertDialog
-        open={Boolean(removing)}
-        onOpenChange={(value) => {
-          if (!value && !busy) setRemoving(null);
-        }}
-        onOpenChangeComplete={(open) => {
-          if (open || editing) return;
-          const trigger = removeTrigger.current;
-          if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-          else
-            (
-              document.querySelector<HTMLButtonElement>('[data-channel-disconnect]') ??
-              page.current?.querySelector<HTMLButtonElement>(
-                `[data-connect-channel="${removeProvider.current}"]`,
-              ) ??
-              document.querySelector<HTMLElement>('#workspace')
-            )?.focus({ preventScroll: true });
-        }}
-      >
-        <DialogContent
-          className="channel-remove-dialog"
-          aria-busy={busy}
-          initialFocus={() => document.querySelector<HTMLButtonElement>('[data-keep-channel]')}
-          finalFocus={false}
-        >
-          <DialogTitle>Disconnect {removing === 'whatsapp' ? 'WhatsApp' : 'Telegram'}?</DialogTitle>
-          <DialogDescription>
-            Nod will stop receiving messages here. You can connect again later.
-          </DialogDescription>
-          {removeError && <Notice>{removeError}</Notice>}
-          <div className="channel-remove-actions">
-            <Button
-              data-keep-channel
-              variant="outline"
-              disabled={busy}
-              onClick={() => setRemoving(null)}
-            >
-              Keep connected
-            </Button>
-            <Button variant="destructive" disabled={busy} onClick={() => void disconnect()}>
-              {busy ? 'Disconnecting…' : 'Disconnect'}
-            </Button>
-          </div>
-        </DialogContent>
-      </AlertDialog>
-      <Dialog
-        open={Boolean(editing) && !removing}
-        onOpenChange={(value) => {
-          if (!value && !busy && !resuming) close();
-        }}
-        onOpenChangeComplete={(open) => {
-          if (open || removing) return;
-          const trigger = setupTrigger.current;
-          if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-          else
-            (
-              page.current?.querySelector<HTMLElement>(
-                '[data-manage-channel], [data-connect-channel]',
-              ) ?? document.querySelector<HTMLElement>('#workspace')
-            )?.focus({ preventScroll: true });
-        }}
-      >
-        <DialogContent
-          className={
-            managing ? 'channel-wizard app-manage-dialog channel-manage-dialog' : 'channel-wizard'
-          }
-          initialFocus={() => {
-            const back = returnToDisconnect.current;
-            returnToDisconnect.current = false;
-            const disconnect = back
-              ? document.querySelector<HTMLButtonElement>('[data-channel-disconnect]')
-              : null;
-            return disconnect ?? (managing ? manageTitle.current : true);
+  onChanges(
+    () => [channelSettings.value.settings?.ready],
+    () => {
+      if (!channelSettings.value.settings?.ready) return;
+      const openRequested = () => {
+        const url = new URL(window.location.href);
+        if (!url.searchParams.has('connect')) return;
+        const requested = providers.find(({ id }) => id === url.searchParams.get('connect'))?.id;
+        url.searchParams.delete('connect');
+        window.history.replaceState(
+          window.history.state,
+          '',
+          `${url.pathname}${url.search}${url.hash}`,
+        );
+        if (requested) open(requested);
+      };
+      openRequested();
+      window.addEventListener('popstate', openRequested);
+      return () => window.removeEventListener('popstate', openRequested);
+    },
+  );
+  return () => {
+    const activeChannelSettings = channelSettings.value;
+    function open(provider: ChannelProvider) {
+      setupTrigger.value =
+        document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+      setFields({});
+      setPolicy(false);
+      activeChannelSettings.setError('');
+      setStep(0);
+      editing.value = provider;
+    }
+    async function submit(event: Event) {
+      event.preventDefault();
+      if (!editing.value || activeChannelSettings.busy || !activeChannelSettings.settings?.ready)
+        return;
+      if (
+        editing.value === 'whatsapp' &&
+        whatsappCloud.value &&
+        step.value < whatsappSteps.length - 1
+      ) {
+        setStep((value) => value + 1);
+        return;
+      }
+      const provider = editing.value;
+      const result = await activeChannelSettings.save(
+        provider,
+        channelSetupBody(provider, fields.value, policy.value),
+      );
+      if (provider === 'telegram') {
+        if (result.ok && telegramState(result.channel).paired) close();
+        else if (result.ok || result.channel?.enabled) setFields({});
+      } else if (result.ok) close();
+    }
+    async function newTelegramLink() {
+      if (activeChannelSettings.busy || !activeChannelSettings.settings?.ready) return;
+      if (!(await activeChannelSettings.pairingLink('telegram'))) return;
+      setFields({});
+      editing.value = 'telegram';
+    }
+    async function resumeTelegram() {
+      if (activeChannelSettings.busy || resuming.value) return;
+      setupTrigger.value =
+        document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+      activeChannelSettings.setError('');
+      editing.value = 'telegram';
+      resuming.value = true;
+      try {
+        const latest = await activeChannelSettings.load();
+        if (!latest?.ready) return;
+        const state = telegramState(
+          latest.channels.find((channel) => channel.provider === 'telegram'),
+        );
+        if (state.saved && !state.paired && !state.waiting) await newTelegramLink();
+      } finally {
+        resuming.value = false;
+      }
+    }
+    async function disconnect() {
+      const provider = removing.value;
+      if (!provider || activeChannelSettings.busy) return;
+      removeError.value = '';
+      const failure = await activeChannelSettings.remove(provider);
+      if (failure === '') {
+        removing.value = null;
+        close();
+      } else if (failure) removeError.value = failure;
+    }
+    function confirmDisconnect(provider: ChannelProvider) {
+      removeTrigger.value =
+        document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+      removeProvider.value = provider;
+      returnToDisconnect.value = true;
+      removeError.value = '';
+      removing.value = provider;
+    }
+    const selected = channels.value.find((channel) => channel.provider.id === editing.value);
+    const managing = Boolean(
+      selected?.setup?.enabled &&
+      !whatsappCloud.value &&
+      (editing.value === 'telegram'
+        ? telegramStatus.value.paired
+        : selected.setup.mode !== 'linked'),
+    );
+    function cards(items: typeof channels.value) {
+      return (
+        <div class="channel-options">
+          {items.map((channel) => (
+            <ChannelCard
+              key={channel.provider.id}
+              {...channel}
+              busy={
+                activeChannelSettings.busy ||
+                resuming.value ||
+                (!activeChannelSettings.settings?.ready && !channel.setup?.managed)
+              }
+              onConnect={() => open(channel.provider.id)}
+              onPair={() =>
+                channel.provider.id === 'whatsapp' ? open('whatsapp') : void resumeTelegram()
+              }
+              onReconnect={async () => {
+                if (
+                  (await activeChannelSettings.reconnect(channel.provider.id)) &&
+                  channel.setup?.mode === 'linked'
+                )
+                  open('whatsapp');
+              }}
+            />
+          ))}
+        </div>
+      );
+    }
+    return (
+      <div class="content-page secondary-page channels-page" ref={page}>
+        <header class="page-heading secondary-heading">
+          <p class="channel-runtime-note">{channelsText.nodMustBeRunningToReceiveMessages}</p>
+        </header>
+        {(activeChannelSettings.error || activeChannelSettings.loadError) && !editing.value && (
+          <Notice>{activeChannelSettings.error || activeChannelSettings.loadError}</Notice>
+        )}
+        {activeChannelSettings.loadError && !editing.value && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={activeChannelSettings.loading || activeChannelSettings.busy}
+            onClick={() => void activeChannelSettings.load()}
+          >
+            {activeChannelSettings.loading ? commonText.retrying : channelsText.retryLoading}
+          </Button>
+        )}
+        {activeChannelSettings.data?.error &&
+          !activeChannelSettings.data.channels.some(
+            (channel) => channel.error === activeChannelSettings.data?.error,
+          ) && <Notice>{activeChannelSettings.data.error}</Notice>}
+        {activeChannelSettings.settings && !activeChannelSettings.settings.ready && (
+          <Notice>{channelsText.theSecureKeyStoreNeedsLocalSetup}</Notice>
+        )}
+        {!activeChannelSettings.data || !activeChannelSettings.settings ? (
+          activeChannelSettings.loading ? (
+            <Loading label={channelsText.checkingChannels} />
+          ) : null
+        ) : (
+          <>
+            {connected.value.length > 0 && (
+              <section class="channels-group" aria-labelledby="channels-connected">
+                <h2 id="channels-connected">{channelsText.yourChannels}</h2>
+                {cards(connected.value)}
+              </section>
+            )}
+            {available.value.length > 0 && (
+              <section class="channels-group" aria-labelledby="channels-available">
+                <h2 id="channels-available">
+                  {connected.value.length ? commonText.more : commonText.available}
+                </h2>
+                {cards(available.value)}
+              </section>
+            )}
+          </>
+        )}
+        <AlertDialog
+          open={Boolean(removing.value)}
+          onOpenChange={(value) => {
+            if (!value && !activeChannelSettings.busy) removing.value = null;
           }}
-          finalFocus={false}
+          onOpenChangeComplete={(open) => {
+            if (open || editing.value) return;
+            const trigger = removeTrigger.value;
+            if (trigger?.isConnected)
+              trigger.focus({
+                preventScroll: true,
+              });
+            else
+              (
+                document.querySelector<HTMLButtonElement>('[data-channel-disconnect]') ??
+                page.value?.querySelector<HTMLButtonElement>(
+                  `[data-connect-channel="${removeProvider.value}"]`,
+                ) ??
+                document.querySelector<HTMLElement>('#workspace')
+              )?.focus({
+                preventScroll: true,
+              });
+          }}
         >
-          {managing ? (
-            <>
-              <div className="dialog-heading app-manage-heading">
-                <img src={`/logos/${editing}.svg`} alt="" width={28} height={28} />
-                <DialogTitle ref={manageTitle} tabIndex={-1}>
-                  {selected?.provider.name}
-                </DialogTitle>
-              </div>
-              <div className="compact-account" data-analytics-private>
-                <span className="app-account-avatar" aria-hidden="true">
-                  {editing === 'telegram' ? <Bot size={18} /> : <UserRound size={18} />}
-                </span>
-                <div className="compact-account-details">
-                  <span className="compact-account-name">
-                    {selected?.setup?.accountName ||
-                      selected?.setup?.accountHandle ||
-                      'Your account'}
-                  </span>
-                  {selected?.setup?.accountName && selected.setup.accountHandle && (
-                    <span className="compact-account-email">{selected.setup.accountHandle}</span>
-                  )}
-                  <span className="app-account-status">
-                    <CircleCheck size={12} aria-hidden="true" />
-                    Connected
-                  </span>
+          <DialogContent
+            className="channel-remove-dialog"
+            aria-busy={activeChannelSettings.busy}
+            initialFocus={() => document.querySelector<HTMLButtonElement>('[data-keep-channel]')}
+            finalFocus={false}
+          >
+            <DialogTitle>
+              {commonText.disconnect2}
+              {removing.value === 'whatsapp' ? channelsText.whatsapp : commonText.telegram}?
+            </DialogTitle>
+            <DialogDescription>
+              {channelsText.nodWillStopReceivingMessagesHereYou}
+            </DialogDescription>
+            {removeError.value && <Notice>{removeError.value}</Notice>}
+            <div class="channel-remove-actions">
+              <Button
+                data-keep-channel
+                variant="outline"
+                disabled={activeChannelSettings.busy}
+                onClick={() => {
+                  removing.value = null;
+                }}
+              >
+                {channelsText.keepConnected}
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={activeChannelSettings.busy}
+                onClick={() => void disconnect()}
+              >
+                {activeChannelSettings.busy ? commonText.disconnecting : commonText.disconnect}
+              </Button>
+            </div>
+          </DialogContent>
+        </AlertDialog>
+        <Dialog
+          open={Boolean(editing.value) && !removing.value}
+          onOpenChange={(value) => {
+            if (!value && !activeChannelSettings.busy && !resuming.value) close();
+          }}
+          onOpenChangeComplete={(open) => {
+            if (open || removing.value) return;
+            const trigger = setupTrigger.value;
+            if (trigger?.isConnected)
+              trigger.focus({
+                preventScroll: true,
+              });
+            else
+              (
+                page.value?.querySelector<HTMLElement>(
+                  '[data-manage-channel], [data-connect-channel]',
+                ) ?? document.querySelector<HTMLElement>('#workspace')
+              )?.focus({
+                preventScroll: true,
+              });
+          }}
+        >
+          <DialogContent
+            className={
+              managing ? 'channel-wizard app-manage-dialog channel-manage-dialog' : 'channel-wizard'
+            }
+            initialFocus={() => {
+              const back = returnToDisconnect.value;
+              returnToDisconnect.value = false;
+              const disconnect = back
+                ? document.querySelector<HTMLButtonElement>('[data-channel-disconnect]')
+                : null;
+              return disconnect ?? (managing ? manageTitle.value : true);
+            }}
+            finalFocus={false}
+          >
+            {managing ? (
+              <>
+                <div class="dialog-heading app-manage-heading">
+                  <img src={`/logos/${editing.value}.svg`} alt="" width={28} height={28} />
+                  <DialogTitle elementRef={manageTitle} tabindex={-1}>
+                    {selected?.provider.name}
+                  </DialogTitle>
                 </div>
-                <div className="app-account-actions">
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="account-disconnect"
-                    data-channel-disconnect
-                    aria-label={`Disconnect ${selected?.provider.name}`}
-                    title={`Disconnect ${selected?.provider.name}`}
-                    disabled={busy}
-                    onClick={() => confirmDisconnect(editing!)}
-                  >
-                    <Unlink size={16} aria-hidden="true" />
-                  </Button>
-                </div>
-              </div>
-              {editing === 'telegram' && (
-                <div className="channel-authorized-account" data-analytics-private>
-                  <span className="app-account-avatar" aria-hidden="true">
-                    <UserRound size={18} />
+                <div class="compact-account" data-analytics-private>
+                  <span class="app-account-avatar" aria-hidden="true">
+                    {editing.value === 'telegram' ? <Bot size={18} /> : <UserRound size={18} />}
                   </span>
-                  <div className="compact-account-details">
-                    <span className="channel-identity-label">Allowed account</span>
-                    <span className="compact-account-name">
-                      {telegramSetup?.pairedUser || 'Your Telegram account'}
+                  <div class="compact-account-details">
+                    <span class="compact-account-name">
+                      {selected?.setup?.accountName ||
+                        selected?.setup?.accountHandle ||
+                        channelsText.yourAccount}
                     </span>
-                    {telegramSetup?.pairedUsername && (
-                      <span className="compact-account-email">
-                        @{telegramSetup.pairedUsername.replace(/^@/, '')}
-                      </span>
+                    {selected?.setup?.accountName && selected.setup.accountHandle && (
+                      <span class="compact-account-email">{selected.setup.accountHandle}</span>
                     )}
+                    <span class="app-account-status">
+                      <CircleCheck size={12} aria-hidden="true" />
+                      {commonText.connected}
+                    </span>
+                  </div>
+                  <div class="app-account-actions">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="account-disconnect"
+                      data-channel-disconnect
+                      aria-label={channelsText.disconnectValue(String(selected?.provider.name))}
+                      title={channelsText.disconnectValue(String(selected?.provider.name))}
+                      disabled={activeChannelSettings.busy}
+                      onClick={() => confirmDisconnect(editing.value!)}
+                    >
+                      <Unlink size={16} aria-hidden="true" />
+                    </Button>
                   </div>
                 </div>
-              )}
-              {editing === 'telegram' &&
-                !telegramSetup?.managed &&
-                (telegramStatus.waiting && pairingUrl ? (
-                  <TelegramLink url={pairingUrl} title="Scan to link another Telegram account">
-                    Open the bot from the account you want to use and press <strong>Start</strong>.
-                    It replaces the current account. The code works for 15 minutes.
-                  </TelegramLink>
-                ) : (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => void pairingLink('telegram')}
-                  >
-                    Link another account
-                  </Button>
-                ))}
-              {editing === 'telegram' && telegramUrl ? (
-                <TelegramChat key={telegramUrl} url={telegramUrl} />
-              ) : editing === 'whatsapp' ? (
-                <div className="dialog-actions app-manage-actions">
-                  <Button
-                    variant="outline"
-                    disabled={busy}
-                    onClick={() => {
-                      setFields({ connection: 'cloud' });
-                      setStep(0);
-                      setPolicy(false);
-                    }}
-                  >
-                    Update connection
-                  </Button>
-                </div>
-              ) : null}
-            </>
-          ) : editing === 'telegram' ? (
-            <>
-              <DialogTitle className="channel-wizard-title">
-                <img src="/logos/telegram.svg" alt="" width={24} height={24} />
-                {telegramStatus.paired ? 'Telegram' : 'Connect Telegram'}
-              </DialogTitle>
-              <DialogDescription>
-                Nod replies only in your private chat with the bot, not in groups.
-              </DialogDescription>
-              <TelegramSetup
-                setup={telegramSetup}
-                pairingUrl={pairingUrl}
-                fields={fields}
-                busy={busy || resuming}
-                error={error || loadError}
-                unavailable={!settings?.ready}
-                onField={(name, value) => setFields((current) => ({ ...current, [name]: value }))}
-                onVerify={(event) => void submit(event)}
-                onNewLink={() => void newTelegramLink()}
-              />
-              <div className="channel-wizard-actions">
-                {telegramSetup?.enabled && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy || resuming}
-                    onClick={() => confirmDisconnect('telegram')}
-                  >
-                    Disconnect
-                  </Button>
+                {editing.value === 'telegram' && (
+                  <div class="channel-authorized-account" data-analytics-private>
+                    <span class="app-account-avatar" aria-hidden="true">
+                      <UserRound size={18} />
+                    </span>
+                    <div class="compact-account-details">
+                      <span class="channel-identity-label">{channelsText.allowedAccount}</span>
+                      <span class="compact-account-name">
+                        {telegramSetup.value?.pairedUser || channelsText.yourTelegramAccount}
+                      </span>
+                      {telegramSetup.value?.pairedUsername && (
+                        <span class="compact-account-email">
+                          @{telegramSetup.value.pairedUsername.replace(/^@/, '')}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 )}
-                {loadError && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={loading || busy || resuming}
-                    onClick={() => void load()}
-                  >
-                    {loading ? 'Retrying…' : 'Retry loading'}
-                  </Button>
-                )}
-              </div>
-            </>
-          ) : !whatsappCloud ? (
-            <>
-              <DialogTitle className="channel-wizard-title">
-                <img src="/logos/whatsapp.svg" alt="" width={24} height={24} />
-                {whatsappSetupHeading[whatsappStep].title}
-              </DialogTitle>
-              <DialogDescription>
-                {whatsappSetupHeading[whatsappStep].description}
-              </DialogDescription>
-              <WhatsAppSetup
-                setup={channels.find((item) => item.provider.id === 'whatsapp')?.setup}
-                busy={busy}
-                ready={Boolean(settings?.ready)}
-                error={error}
-                onSave={async (input) => (await save('whatsapp', input)).ok}
-                onRefresh={load}
-                onDisconnect={
-                  selected?.setup?.managed ? undefined : () => confirmDisconnect('whatsapp')
-                }
-                onCloud={() => {
-                  setFields({ connection: 'cloud' });
-                  setPolicy(false);
-                  setStep(0);
-                }}
-                onDone={close}
-                onPhone={selected?.setup?.managed ? undefined : () => pairingLink('whatsapp')}
-                onStep={setWhatsappStep}
-                lastMessageAt={
-                  channels.find((item) => item.provider.id === 'whatsapp')?.lastMessageAt
-                }
-              />
-            </>
-          ) : (
-            <>
-              <div className="channel-wizard-heading">
-                <img src="/logos/whatsapp.svg" alt="" width={24} height={24} />
-                <span>WhatsApp</span>
-                <small>
-                  Step {step + 1} of {whatsappSteps.length}
-                </small>
-              </div>
-              <DialogTitle>{whatsappSteps[step]}</DialogTitle>
-              <DialogDescription>
-                {step === 0
-                  ? 'Connect in a few small steps. Nod checks your credentials before saving.'
-                  : 'Credentials stay in this secure form, outside the conversation.'}
-              </DialogDescription>
-              {error && <Notice>{error}</Notice>}
-              <form onSubmit={(event) => void submit(event)}>
-                <div className="channel-wizard-step" key={`${editing}:${step}`}>
-                  <ChannelSetupStep
-                    step={step}
-                    fields={fields}
-                    onField={(name, value) =>
-                      setFields((current) => ({ ...current, [name]: value }))
-                    }
-                    policy={policy}
-                    onPolicy={setPolicy}
-                  />
+                {editing.value === 'telegram' &&
+                  !telegramSetup.value?.managed &&
+                  (telegramStatus.value.waiting && activeChannelSettings.pairingUrl ? (
+                    <TelegramLink
+                      url={activeChannelSettings.pairingUrl}
+                      title={channelsText.scanToLinkAnotherTelegramAccount}
+                    >
+                      {channelsText.openTheBotFromTheAccountYou}
+                      <strong>{channelsText.start}</strong>
+                      {channelsText.itReplacesTheCurrentAccountTheCode}
+                    </TelegramLink>
+                  ) : (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={activeChannelSettings.busy}
+                      onClick={() => void activeChannelSettings.pairingLink('telegram')}
+                    >
+                      {channelsText.linkAnotherAccount}
+                    </Button>
+                  ))}
+                {editing.value === 'telegram' && telegramUrl.value ? (
+                  <TelegramChat key={telegramUrl.value} url={telegramUrl.value} />
+                ) : editing.value === 'whatsapp' ? (
+                  <div class="dialog-actions app-manage-actions">
+                    <Button
+                      variant="outline"
+                      disabled={activeChannelSettings.busy}
+                      onClick={() => {
+                        setFields({
+                          connection: 'cloud',
+                        });
+                        setStep(0);
+                        setPolicy(false);
+                      }}
+                    >
+                      {channelsText.updateConnection}
+                    </Button>
+                  </div>
+                ) : null}
+              </>
+            ) : editing.value === 'telegram' ? (
+              <>
+                <DialogTitle className="channel-wizard-title">
+                  <img src="/logos/telegram.svg" alt="" width={24} height={24} />
+                  {telegramStatus.value.paired ? commonText.telegram : channelsText.connectTelegram}
+                </DialogTitle>
+                <DialogDescription>
+                  {channelsText.nodRepliesOnlyInYourPrivateChat}
+                </DialogDescription>
+                <TelegramSetup
+                  setup={telegramSetup.value}
+                  pairingUrl={activeChannelSettings.pairingUrl}
+                  fields={fields.value}
+                  busy={activeChannelSettings.busy || resuming.value}
+                  error={activeChannelSettings.error || activeChannelSettings.loadError}
+                  unavailable={!activeChannelSettings.settings?.ready}
+                  onField={(name, value) =>
+                    setFields((current) => ({
+                      ...current,
+                      [name]: value,
+                    }))
+                  }
+                  onVerify={(event) => void submit(event)}
+                  onNewLink={() => void newTelegramLink()}
+                />
+                <div class="channel-wizard-actions">
+                  {telegramSetup.value?.enabled && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={activeChannelSettings.busy || resuming.value}
+                      onClick={() => confirmDisconnect('telegram')}
+                    >
+                      {commonText.disconnect}
+                    </Button>
+                  )}
+                  {activeChannelSettings.loadError && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={
+                        activeChannelSettings.loading ||
+                        activeChannelSettings.busy ||
+                        resuming.value
+                      }
+                      onClick={() => void activeChannelSettings.load()}
+                    >
+                      {activeChannelSettings.loading
+                        ? commonText.retrying
+                        : channelsText.retryLoading}
+                    </Button>
+                  )}
                 </div>
-                <div className="channel-wizard-actions">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => (step ? setStep((value) => value - 1) : close())}
-                  >
-                    {step ? <ArrowLeft size={16} /> : null}
-                    {step ? 'Back' : 'Cancel'}
-                  </Button>
-                  <Button type="submit" disabled={busy}>
-                    {busy
-                      ? 'Verifying…'
-                      : step === whatsappSteps.length - 1
-                        ? 'Verify and save'
-                        : 'Continue'}
-                    {!busy && step < whatsappSteps.length - 1 && <ArrowRight size={16} />}
-                  </Button>
+              </>
+            ) : !whatsappCloud.value ? (
+              <>
+                <DialogTitle className="channel-wizard-title">
+                  <img src="/logos/whatsapp.svg" alt="" width={24} height={24} />
+                  {whatsappSetupHeading[whatsappStep.value].title}
+                </DialogTitle>
+                <DialogDescription>
+                  {whatsappSetupHeading[whatsappStep.value].description}
+                </DialogDescription>
+                <WhatsAppSetup
+                  setup={channels.value.find((item) => item.provider.id === 'whatsapp')?.setup}
+                  busy={activeChannelSettings.busy}
+                  ready={Boolean(activeChannelSettings.settings?.ready)}
+                  error={activeChannelSettings.error}
+                  onSave={async (input) => (await activeChannelSettings.save('whatsapp', input)).ok}
+                  onRefresh={activeChannelSettings.load}
+                  onDisconnect={
+                    selected?.setup?.managed ? undefined : () => confirmDisconnect('whatsapp')
+                  }
+                  onCloud={() => {
+                    setFields({
+                      connection: 'cloud',
+                    });
+                    setPolicy(false);
+                    setStep(0);
+                  }}
+                  onDone={close}
+                  onPhone={
+                    selected?.setup?.managed
+                      ? undefined
+                      : () => activeChannelSettings.pairingLink('whatsapp')
+                  }
+                  onStep={setWhatsappStep}
+                  lastMessageAt={
+                    channels.value.find((item) => item.provider.id === 'whatsapp')?.lastMessageAt
+                  }
+                />
+              </>
+            ) : (
+              <>
+                <div class="channel-wizard-heading">
+                  <img src="/logos/whatsapp.svg" alt="" width={24} height={24} />
+                  <span>{channelsText.whatsapp}</span>
+                  <small>
+                    {channelsText.step}
+                    {step.value + 1}
+                    {channelsText.of}
+                    {whatsappSteps.length}
+                  </small>
                 </div>
-              </form>
-            </>
-          )}
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
-}
+                <DialogTitle>{whatsappSteps[step.value]}</DialogTitle>
+                <DialogDescription>
+                  {step.value === 0
+                    ? channelsText.connectInAFewSmallStepsNod
+                    : channelsText.credentialsStayInThisSecureFormOutside}
+                </DialogDescription>
+                {activeChannelSettings.error && <Notice>{activeChannelSettings.error}</Notice>}
+                <form onSubmit={(event) => void submit(event)}>
+                  <div class="channel-wizard-step" key={`${editing.value}:${step.value}`}>
+                    <ChannelSetupStep
+                      step={step.value}
+                      fields={fields.value}
+                      onField={(name, value) =>
+                        setFields((current) => ({
+                          ...current,
+                          [name]: value,
+                        }))
+                      }
+                      policy={policy.value}
+                      onPolicy={setPolicy}
+                    />
+                  </div>
+                  <div class="channel-wizard-actions">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={activeChannelSettings.busy}
+                      onClick={() => (step.value ? setStep((value) => value - 1) : close())}
+                    >
+                      {step.value ? <ArrowLeft size={16} /> : null}
+                      {step.value ? commonText.back : commonText.cancel}
+                    </Button>
+                    <Button type="submit" disabled={activeChannelSettings.busy}>
+                      {activeChannelSettings.busy
+                        ? channelsText.verifying
+                        : step.value === whatsappSteps.length - 1
+                          ? channelsText.verifyAndSave
+                          : commonText.continue}
+                      {!activeChannelSettings.busy && step.value < whatsappSteps.length - 1 && (
+                        <ArrowRight size={16} />
+                      )}
+                    </Button>
+                  </div>
+                </form>
+              </>
+            )}
+          </DialogContent>
+        </Dialog>
+      </div>
+    );
+  };
+});

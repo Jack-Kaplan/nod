@@ -1,14 +1,6 @@
+import type { settingsSections } from '../lib/settings-sections';
 import type { AccountTheme, AccountUser } from '../../shared/account';
-
-export type AccountTab =
-  | 'General'
-  | 'Notifications'
-  | 'Models'
-  | 'Voice & audio'
-  | 'Memory'
-  | 'Skills'
-  | 'Computer use'
-  | 'Privacy & data';
+export type AccountTab = (typeof settingsSections)[number]['id'];
 export interface AccountControls {
   user: AccountUser;
   theme: AccountTheme;

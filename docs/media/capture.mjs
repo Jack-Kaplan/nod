@@ -11,9 +11,11 @@ const output = resolve(process.argv[2] ?? '.local/nod-media');
 await mkdir(output, { recursive: true });
 await build({
   entryPoints: ['docs/media/trust-tour.tsx'],
+  tsconfig: 'tsconfig.json',
   bundle: true,
   outfile: `${output}/tour.js`,
   jsx: 'automatic',
+  jsxImportSource: '@nod/view',
   loader: { '.woff2': 'file' },
   logLevel: 'warning',
   plugins: [

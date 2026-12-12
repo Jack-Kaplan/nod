@@ -31,8 +31,8 @@ updates:
         patterns: ['@tiptap/*']
       chat-sdk:
         patterns: ['chat', '@chat-adapter/*']
-      react:
-        patterns: ['react', 'react-dom', '@types/react', '@types/react-dom']
+      vue:
+        patterns: ['vue', '@vue/*', 'reka-ui', '@lucide/vue', '@n8n/design-system']
       tailwindcss:
         patterns: ['tailwindcss', '@tailwindcss/*']
       docs:

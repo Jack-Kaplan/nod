@@ -1,18 +1,9 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type FormEvent,
-  type ReactNode,
-} from 'react';
-import {
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  LoaderCircle,
-} from '../../../components/icons';
+import { settingsText } from '../../../strings/settings';
+import { commonText } from '../../../strings/common';
+import { onboardingText } from '../../../strings/onboarding';
+import { setter, onChanges, defineView, onMount } from '../../../lib/view';
+import { shallowRef, computed, type VNodeChild } from 'vue';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, LoaderCircle } from '../../../design/icons';
 import type { ModelConnection, ModelProvider, ModelsResponse } from '../../../../shared/models';
 import { describeModelFailure } from '../../../../shared/model-quota';
 import { modelKeyError } from '../../../../shared/model-keys';
@@ -23,7 +14,7 @@ import {
   modelSource,
   usesServerAddress,
 } from '../../../../shared/models';
-import { Button, Input, Notice, SearchField } from '../../../components/ui';
+import { Button, Input, Notice, SearchField } from '../../../design/ui';
 import {
   CloudKeyFields,
   ModelKeyHelp,
@@ -49,38 +40,42 @@ import type { StepProps } from '..';
 import { Rise } from '../../../components/motion';
 import { Bubble, Footer, Messages, useReveal, type RevealStep } from '../motion';
 import { desktopRuntimeAvailable } from '../../../lib/desktop';
-
-const sequence: RevealStep[] = [{ typing: 450 }, { wait: 200 }, { wait: 300 }];
-
+const sequence: RevealStep[] = [
+  {
+    typing: 450,
+  },
+  {
+    wait: 200,
+  },
+  {
+    wait: 300,
+  },
+];
 type SignInProvider = 'openai' | 'anthropic' | 'openrouter';
-
 const providers = modelProviders.map((provider) => ({
   provider,
-  name: provider === 'compatible' ? 'Your own server' : modelProviderNames[provider],
+  name: provider === 'compatible' ? onboardingText.yourOwnServer : modelProviderNames[provider],
   common: modelProviderInfo[provider].common,
 }));
-
 const common = providers.filter((item) => item.common);
-
 function providerHint(provider: ModelProvider) {
-  if (provider === 'openai') return 'Sign in with your ChatGPT Plus or Pro plan, no extra cost';
+  if (provider === 'openai') return onboardingText.signInWithYourChatgptPlusOrPro;
   if (provider === 'anthropic' && signsIn('anthropic'))
-    return 'Use your Claude Pro or Max plan through Claude Code';
+    return onboardingText.useYourClaudeProOrMaxPlanThrough;
   return undefined;
 }
-
 const placeholders: Partial<Record<ModelProvider, string>> = {
   openai: 'sk-…',
   anthropic: 'sk-ant-…',
   openrouter: 'sk-or-…',
 };
-
-const depth = { list: 0, setup: 1, done: 2 } as const;
-
+const depth = {
+  list: 0,
+  setup: 1,
+  done: 2,
+} as const;
 const checkWaitMs = 20_000;
-
 type View = keyof typeof depth;
-
 function signsIn(provider: ModelProvider): provider is SignInProvider {
   return (
     provider === 'openai' ||
@@ -88,82 +83,124 @@ function signsIn(provider: ModelProvider): provider is SignInProvider {
     provider === 'openrouter'
   );
 }
-
 function ownerChooses(source: ModelConnection) {
   return (
     ['amazon-bedrock', 'compatible', 'bifrost'].includes(source.provider) &&
     source.models.length > 1
   );
 }
-
 function recommended(source: ModelConnection) {
   return ownerChooses(source) ? undefined : recommendedModel(source);
 }
-
 function useConnect() {
   const models = useModels();
-  const [fresh, setFresh] = useState<string>();
-  const [another, setAnother] = useState(false);
-  const flow = useModelSignIn(models, (provider) => {
-    const latest = pageDataCache
-      .getSnapshot<ModelsResponse>('/api/models')
-      .data?.connections.filter((item) => item.provider === provider)
-      .at(-1);
-    setAnother(false);
-    setFresh(latest?.id);
-  });
-  const [checking, setChecking] = useState(false);
-  const [keyError, setKeyError] = useState('');
-  const submitting = useRef(false);
-  const data = models.data;
-  const connections = data?.connections ?? [];
-  const selected = connections.find((item) => item.id === data?.selection?.connectionId);
-  const usable = connections.filter((item) => item.status !== 'reconnect');
-  const shown = another
-    ? undefined
-    : (usable.find((item) => item.id === fresh) ??
-      usable.find((item) => item.id === selected?.id) ??
-      usable[0]);
-  const ready = modelReady(data) && selected?.id === shown?.id;
-  const recommendation = shown?.status === 'connected' ? recommended(shown) : undefined;
-  const signingIn = !!flow.signIn || flow.pending;
-  const current = selected && selected.id === shown?.id;
-  const issue = current ? data?.selectionIssue : undefined;
-  const alternative = issue ? data?.selectionAlternative : undefined;
-  const choice = data?.selection ? `${data.selection.connectionId}:${data.selection.modelId}` : '';
-  const verifying = Boolean(current && data?.selectionChecking && !issue);
-  const [waited, setWaited] = useState('');
+  const fresh = shallowRef<string>();
 
-  useEffect(() => {
-    if (!verifying) return;
-    const timer = setTimeout(() => setWaited(choice), checkWaitMs);
-    return () => clearTimeout(timer);
-  }, [verifying, choice]);
+  const another = shallowRef(false);
 
-  useEffect(() => {
-    if (!shown || !recommendation || ready || models.busy || models.error || signingIn || checking)
-      return;
-    void models.change('/api/models/selection', 'PUT', modelSelection(shown, recommendation.id));
-  }, [shown, recommendation, ready, models.busy, models.error, signingIn, checking]);
+  const flow = useModelSignIn(() => ({
+    models: models.value,
+    onStart: (provider) => {
+      const latest = pageDataCache
+        .getSnapshot<ModelsResponse>('/api/models')
+        .data?.connections.filter((item) => item.provider === provider)
+        .at(-1);
+      another.value = false;
+      fresh.value = latest?.id;
+    },
+  }));
+  const checking = shallowRef(false);
 
+  const keyError = shallowRef('');
+  const setKeyError = setter(keyError);
+  const submitting = shallowRef(false);
+  const data = computed(() => models.value.data);
+  const connections = computed(() => data.value?.connections ?? []);
+  const selected = computed(() =>
+    connections.value.find((item) => item.id === data.value?.selection?.connectionId),
+  );
+  const usable = computed(() => connections.value.filter((item) => item.status !== 'reconnect'));
+  const shown = computed(() =>
+    another.value
+      ? undefined
+      : (usable.value.find((item) => item.id === fresh.value) ??
+        usable.value.find((item) => item.id === selected.value?.id) ??
+        usable.value[0]),
+  );
+  const ready = computed(() => modelReady(data.value) && selected.value?.id === shown.value?.id);
+  const recommendation = computed(() =>
+    shown.value?.status === 'connected' ? recommended(shown.value) : undefined,
+  );
+  const signingIn = computed(() => !!flow.value.signIn || flow.value.pending);
+  const current = computed(() => selected.value && selected.value.id === shown.value?.id);
+  const issue = computed(() => (current.value ? data.value?.selectionIssue : undefined));
+  const alternative = computed(() => (issue.value ? data.value?.selectionAlternative : undefined));
+  const choice = computed(() =>
+    data.value?.selection
+      ? `${data.value.selection.connectionId}:${data.value.selection.modelId}`
+      : '',
+  );
+  const verifying = computed(() =>
+    Boolean(current.value && data.value?.selectionChecking && !issue.value),
+  );
+  const waited = shallowRef('');
+
+  onChanges(
+    () => [verifying.value, choice.value],
+    () => {
+      if (!verifying.value) return;
+      const timer = setTimeout(() => {
+        waited.value = choice.value;
+      }, checkWaitMs);
+      return () => clearTimeout(timer);
+    },
+  );
+  onChanges(
+    () => [
+      shown.value,
+      recommendation.value,
+      ready.value,
+      models.value.busy,
+      models.value.error,
+      signingIn.value,
+      checking.value,
+    ],
+    () => {
+      if (
+        !shown.value ||
+        !recommendation.value ||
+        ready.value ||
+        models.value.busy ||
+        models.value.error ||
+        signingIn.value ||
+        checking.value
+      )
+        return;
+      void models.value.change(
+        '/api/models/selection',
+        'PUT',
+        modelSelection(shown.value, recommendation.value.id),
+      );
+    },
+  );
   function clearError() {
     setKeyError('');
-    models.setError('');
+    models.value.setError('');
   }
-
   async function save(provider: ModelProvider, key: string, settings = noKeySettings, url = '') {
-    if (submitting.current) return false;
+    if (submitting.value) return false;
     const value = key.trim();
     const endpoint = usesServerAddress(provider);
-    if (endpoint && !url.trim()) return (setKeyError('Enter the server address first.'), false);
+    if (endpoint && !url.trim())
+      return (setKeyError(onboardingText.enterTheServerAddressFirst), false);
     if (!keySettingsReady(provider, settings))
-      return (setKeyError('Fill in every field first.'), false);
-    if (!endpoint && !value) return (setKeyError('Paste your API key first.'), false);
+      return (setKeyError(onboardingText.fillInEveryFieldFirst), false);
+    if (!endpoint && !value) return (setKeyError(onboardingText.pasteYourApiKeyFirst), false);
     const formatError = modelKeyError(provider, value);
     if (formatError) return (setKeyError(formatError), false);
     clearError();
-    submitting.current = true;
-    setChecking(true);
+    submitting.value = true;
+    checking.value = true;
     try {
       const result = await api<ModelsResponse>(
         endpoint ? '/api/models/endpoints' : '/api/models/keys',
@@ -171,89 +208,99 @@ function useConnect() {
           method: 'POST',
           body: JSON.stringify(
             endpoint
-              ? { url: url.trim(), key: value, provider }
+              ? {
+                  url: url.trim(),
+                  key: value,
+                  provider,
+                }
               : keyConnection(provider, value, settings),
           ),
         },
       );
-      models.update(() => result);
-      models.setWorkspaces([]);
-      setAnother(false);
-      setFresh(result.connections.at(-1)?.id);
+      models.value.update(() => result);
+      models.value.setWorkspaces([]);
+      another.value = false;
+      fresh.value = result.connections.at(-1)?.id;
       return true;
     } catch (cause) {
       setKeyError(
         cause instanceof ApiError
           ? errorMessage(cause)
-          : 'The connection couldn’t be completed. Try again.',
+          : onboardingText.theConnectionCouldntBeCompletedTryAgain,
       );
-      if (cause instanceof ApiError && cause.workspaces) models.setWorkspaces(cause.workspaces);
+      if (cause instanceof ApiError && cause.workspaces)
+        models.value.setWorkspaces(cause.workspaces);
       return false;
     } finally {
-      submitting.current = false;
-      setChecking(false);
+      submitting.value = false;
+      checking.value = false;
     }
   }
-
   function signIn(provider: SignInProvider) {
     setKeyError('');
-    void flow.connect(provider);
+    void flow.value.connect(provider);
   }
-
-  return {
-    models,
-    flow,
-    data,
-    shown,
-    ready,
-    recommendation,
-    signingIn,
-    issue,
-    alternative,
-    verifying: verifying && waited !== choice,
-    locked: models.busy || checking || flow.pending,
-    checking,
-    keyError,
-    expired: connections.find((item) => item.status === 'reconnect'),
+  return computed(() => ({
+    models: models.value,
+    flow: flow.value,
+    data: data.value,
+    shown: shown.value,
+    ready: ready.value,
+    recommendation: recommendation.value,
+    signingIn: signingIn.value,
+    issue: issue.value,
+    alternative: alternative.value,
+    verifying: verifying.value && waited.value !== choice.value,
+    locked: models.value.busy || checking.value || flow.value.pending,
+    checking: checking.value,
+    keyError: keyError.value,
+    expired: connections.value.find((item) => item.status === 'reconnect'),
     clearError,
     save,
     signIn,
     addAnother: () => {
-      models.setError('');
-      setAnother(true);
+      models.value.setError('');
+      another.value = true;
     },
-    existing: (provider: ModelProvider) => usable.find((item) => item.provider === provider),
+    existing: (provider: ModelProvider) => usable.value.find((item) => item.provider === provider),
     open: (id: string) => {
-      models.setError('');
-      setAnother(false);
-      setFresh(id);
+      models.value.setError('');
+      another.value = false;
+      fresh.value = id;
     },
-    keepCurrent: another && usable.length > 0 ? () => setAnother(false) : undefined,
-  };
+    keepCurrent:
+      another.value && usable.value.length > 0
+        ? () => {
+            another.value = false;
+          }
+        : undefined,
+  }));
 }
-
-type Connect = ReturnType<typeof useConnect>;
-
+type Connect = ReturnType<typeof useConnect>['value'];
 function Logo({ provider, size = 20 }: { provider: ModelProvider; size?: number }) {
   return <ModelProviderLogo provider={provider} size={size} />;
 }
-
-function Problem({ children }: { children?: string }) {
-  return children ? (
-    <p className="ob-brain-error" role="alert" data-analytics-private>
-      {children}
-    </p>
-  ) : null;
-}
-
+const Problem = defineView(function Problem(
+  props: {
+    children?: string;
+  },
+  renderSlotContent,
+) {
+  return () => {
+    return renderSlotContent() ? (
+      <p class="ob-brain-error" role="alert" data-analytics-private>
+        {renderSlotContent()}
+      </p>
+    ) : null;
+  };
+});
 function Spinner() {
   return (
-    <span className="ob-brain-icon">
+    <span class="ob-brain-icon">
       <LoaderCircle size={18} className="spin" aria-hidden="true" />
     </span>
   );
 }
-
 function ConnectButton({
   checking,
   saved = false,
@@ -266,268 +313,297 @@ function ConnectButton({
   return (
     <Button type="submit" variant="outline" disabled={checking || disabled}>
       {checking && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
-      {checking ? (saved ? 'Saving' : 'Connecting') : saved ? 'Save key' : 'Connect'}
+      {checking
+        ? saved
+          ? commonText.saving2
+          : onboardingText.connecting
+        : saved
+          ? commonText.saveKey
+          : commonText.connect}
     </Button>
   );
 }
-
-function Waiting({ c }: { c: Connect }) {
-  const [callback, setCallback] = useState('');
-  return (
-    <div className="ob-brain-status">
+const Waiting = defineView(function Waiting(props: { c: Connect }) {
+  const callback = shallowRef('');
+  const setCallback = setter(callback);
+  return () => (
+    <div class="ob-brain-status">
       <Spinner />
-      <p className="ob-brain-wait">
-        {c.flow.signIn && !c.flow.signIn.url
-          ? 'Connecting through Claude Code. If it opens a sign-in page in your browser, finish there, then come back here.'
-          : 'Finish signing in, then come back here.'}
+      <p class="ob-brain-wait">
+        {props.c.flow.signIn && !props.c.flow.signIn.url
+          ? onboardingText.connectingThroughClaudeCodeIfItOpens
+          : onboardingText.finishSigningInThenComeBackHere}
       </p>
       <Button
         variant="ghost"
         size="sm"
-        disabled={c.locked}
-        onClick={() => void c.flow.cancel().then((done) => done && setCallback(''))}
+        disabled={props.c.locked}
+        onClick={() => void props.c.flow.cancel().then((done) => done && setCallback(''))}
       >
-        Cancel
+        {commonText.cancel}
       </Button>
-      {c.flow.signIn?.url && c.flow.signIn.provider !== 'anthropic' && (
-        <details className="ob-brain-fallback">
-          <summary>Sign-in page didn’t open?</summary>
+      {props.c.flow.signIn?.url && props.c.flow.signIn.provider !== 'anthropic' && (
+        <details class="ob-brain-fallback">
+          <summary>{onboardingText.signInPageDidntOpen}</summary>
           <p>
-            <button type="button" className="ob-link" onClick={c.flow.reopen}>
-              Open it again
+            <button type="button" class="ob-link" onClick={props.c.flow.reopen}>
+              {onboardingText.openItAgain}
             </button>{' '}
-            or paste the address your browser ended up on.
+            {onboardingText.orPasteTheAddressYourBrowserEnded}
           </p>
           <form
-            className="ob-brain-row"
+            class="ob-brain-row"
             onSubmit={(event) => {
               event.preventDefault();
-              const url = callback;
+              const url = callback.value;
               setCallback('');
-              void c.flow.complete(url);
+              void props.c.flow.complete(url);
             }}
           >
             <Input
               type="url"
               required
-              autoComplete="off"
-              placeholder="Paste the address here"
-              aria-label="Sign-in address"
-              value={callback}
-              disabled={c.locked}
+              autocomplete="off"
+              placeholder={onboardingText.pasteTheAddressHere}
+              aria-label={onboardingText.signInAddress}
+              value={callback.value}
+              disabled={props.c.locked}
               data-analytics-private
-              onChange={(event) => setCallback(event.target.value)}
+              onInput={(event) => setCallback(event.target.value)}
             />
-            <Button type="submit" variant="outline" disabled={c.locked}>
-              Finish
+            <Button type="submit" variant="outline" disabled={props.c.locked}>
+              {onboardingText.finish}
             </Button>
           </form>
         </details>
       )}
-      <Problem>{c.models.error}</Problem>
+      <Problem>{props.c.models.error}</Problem>
     </div>
   );
-}
-
-function KeyForm({
-  c,
-  provider,
-  autoFocus,
-}: {
+});
+const KeyForm = defineView(function KeyForm(props: {
   c: Connect;
   provider: ModelProvider;
   autoFocus?: boolean;
 }) {
-  const [key, setKey] = useState('');
-  const [keyTouched, setKeyTouched] = useState(false);
-  const [settings, setSettings] = useState<KeySettings>(noKeySettings);
-  const { setWorkspaces } = c.models;
-  useEffect(() => {
-    setKey('');
-    setKeyTouched(false);
-    setSettings(noKeySettings);
-    setWorkspaces([]);
-  }, [provider, setWorkspaces]);
-  const id = `ob-brain-key-${provider}`;
-  const formatError = key ? modelKeyError(provider, key) : undefined;
-  const error = c.keyError || (keyTouched ? formatError : undefined);
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (await c.save(provider, key, settings)) {
-      setKey('');
-      setSettings(noKeySettings);
-    }
-  }
-  return (
-    <form className="ob-brain-form" onSubmit={(event) => void submit(event)} noValidate>
-      <CloudKeyFields
-        provider={provider}
-        value={settings}
-        workspaces={c.models.workspaces}
-        showWorkspace={Boolean(c.keyError && !formatError)}
-        onChange={(next) => {
-          setSettings(next);
-          c.clearError();
-        }}
-        disabled={c.checking}
-      />
-      <label className="ob-brain-label" htmlFor={id}>
-        API key
-      </label>
-      <div className="ob-brain-row">
-        <Input
-          id={id}
-          type="password"
-          autoComplete="off"
-          spellCheck={false}
-          maxLength={32000}
-          placeholder={placeholders[provider]}
-          autoFocus={
-            autoFocus &&
-            !['amazon-bedrock', 'azure', 'cloudflare-workers-ai', 'cloudflare-ai-gateway'].includes(
-              provider,
-            )
-          }
-          value={key}
-          disabled={c.checking}
-          aria-invalid={!!error}
-          aria-describedby={error ? `${id}-error` : undefined}
-          data-analytics-private
-          onBlur={() => setKeyTouched(true)}
-          onPaste={() => setKeyTouched(true)}
-          onChange={(event) => {
-            setKey(event.target.value);
-            setSettings((current) => ({ ...current, workspaceId: '' }));
-            setWorkspaces([]);
-            c.clearError();
-          }}
-        />
-        <ConnectButton
-          checking={c.checking}
-          saved={modelProviderInfo[provider].catalog === 'bundled'}
-          disabled={
-            !!formatError || (c.models.workspaces.length > 0 && !settings.workspaceId.trim())
-          }
-        />
-      </div>
-      {error && (
-        <div id={`${id}-error`}>
-          <Problem>{error}</Problem>
-        </div>
-      )}
-      <ModelKeyHelp provider={provider} className="ob-brain-note" />
-    </form>
-  );
-}
+  const key = shallowRef('');
 
-function ServerForm({ c, provider }: { c: Connect; provider: 'compatible' | 'bifrost' }) {
-  const [url, setUrl] = useState(provider === 'compatible' ? localServerAddress : '');
-  const [key, setKey] = useState('');
-  return (
+  const keyTouched = shallowRef(false);
+
+  const settings = shallowRef<KeySettings>(noKeySettings);
+  const setSettings = setter(settings);
+  const group = computed(() => props.c.models);
+  onChanges(
+    () => [props.provider, group.value.setWorkspaces],
+    () => {
+      key.value = '';
+      keyTouched.value = false;
+      setSettings(noKeySettings);
+      group.value.setWorkspaces([]);
+    },
+  );
+  return () => {
+    const id = `ob-brain-key-${props.provider}`;
+    const formatError = key.value ? modelKeyError(props.provider, key.value) : undefined;
+    const error = props.c.keyError || (keyTouched.value ? formatError : undefined);
+    async function submit(event: Event) {
+      event.preventDefault();
+      if (await props.c.save(props.provider, key.value, settings.value)) {
+        key.value = '';
+        setSettings(noKeySettings);
+      }
+    }
+    return (
+      <form class="ob-brain-form" onSubmit={(event) => void submit(event)} novalidate>
+        <CloudKeyFields
+          provider={props.provider}
+          value={settings.value}
+          workspaces={props.c.models.workspaces}
+          showWorkspace={Boolean(props.c.keyError && !formatError)}
+          onChange={(next) => {
+            setSettings(next);
+            props.c.clearError();
+          }}
+          disabled={props.c.checking}
+        />
+        <label class="ob-brain-label" for={id}>
+          {commonText.apiKey}
+        </label>
+        <div class="ob-brain-row">
+          <Input
+            id={id}
+            type="password"
+            autocomplete="off"
+            spellcheck={false}
+            maxlength={32000}
+            placeholder={placeholders[props.provider]}
+            autofocus={
+              props.autoFocus &&
+              ![
+                'amazon-bedrock',
+                'azure',
+                'cloudflare-workers-ai',
+                'cloudflare-ai-gateway',
+              ].includes(props.provider)
+            }
+            value={key.value}
+            disabled={props.c.checking}
+            aria-invalid={!!error}
+            aria-describedby={error ? `${id}-error` : undefined}
+            data-analytics-private
+            onBlur={() => {
+              keyTouched.value = true;
+            }}
+            onPaste={() => {
+              keyTouched.value = true;
+            }}
+            onInput={(event) => {
+              key.value = event.target.value;
+              setSettings((current) => ({
+                ...current,
+                workspaceId: '',
+              }));
+              group.value.setWorkspaces([]);
+              props.c.clearError();
+            }}
+          />
+          <ConnectButton
+            checking={props.c.checking}
+            saved={modelProviderInfo[props.provider].catalog === 'bundled'}
+            disabled={
+              !!formatError ||
+              (props.c.models.workspaces.length > 0 && !settings.value.workspaceId.trim())
+            }
+          />
+        </div>
+        {error && (
+          <div id={`${id}-error`}>
+            <Problem>{error}</Problem>
+          </div>
+        )}
+        <ModelKeyHelp provider={props.provider} className="ob-brain-note" />
+      </form>
+    );
+  };
+});
+const ServerForm = defineView(function ServerForm(props: {
+  c: Connect;
+  provider: 'compatible' | 'bifrost';
+}) {
+  const url = shallowRef(props.provider === 'compatible' ? localServerAddress : '');
+
+  const key = shallowRef('');
+  const setKey = setter(key);
+  return () => (
     <form
-      className="ob-brain-form"
-      noValidate
+      class="ob-brain-form"
+      novalidate
       onSubmit={(event) => {
         event.preventDefault();
-        void c.save(provider, key, noKeySettings, url).then((saved) => saved && setKey(''));
+        void props.c
+          .save(props.provider, key.value, noKeySettings, url.value)
+          .then((saved) => saved && setKey(''));
       }}
     >
-      <label className="ob-brain-label" htmlFor="ob-brain-url">
-        Server address
+      <label class="ob-brain-label" for="ob-brain-url">
+        {commonText.serverAddress}
       </label>
       <Input
         id="ob-brain-url"
         type="url"
-        autoComplete="off"
-        spellCheck={false}
-        maxLength={2000}
-        placeholder={provider === 'compatible' ? localServerAddress : 'http://localhost:8080'}
-        autoFocus
-        value={url}
-        disabled={c.checking}
-        aria-invalid={!!c.keyError}
+        autocomplete="off"
+        spellcheck={false}
+        maxlength={2000}
+        placeholder={
+          props.provider === 'compatible' ? localServerAddress : settingsText.gatewayExample
+        }
+        autofocus
+        value={url.value}
+        disabled={props.c.checking}
+        aria-invalid={!!props.c.keyError}
         aria-describedby="ob-brain-url-hint"
         data-analytics-private
-        onChange={(event) => {
-          setUrl(event.target.value);
-          c.clearError();
+        onInput={(event) => {
+          url.value = event.target.value;
+          props.c.clearError();
         }}
       />
-      <p className="ob-brain-note ob-brain-server-hint" id="ob-brain-url-hint">
-        {provider === 'compatible'
-          ? 'Ollama, LM Studio, vLLM or any OpenAI-compatible server.'
-          : 'The address of your Bifrost gateway. I use its public price list to track spending.'}
+      <p class="ob-brain-note ob-brain-server-hint" id="ob-brain-url-hint">
+        {props.provider === 'compatible'
+          ? onboardingText.ollamaLmStudioVllmOrAnyOpenai
+          : onboardingText.theAddressOfYourBifrostGatewayI}
       </p>
-      <label className="ob-brain-label" htmlFor="ob-brain-server-key">
-        API key <span className="ob-brain-optional">optional</span>
+      <label class="ob-brain-label" for="ob-brain-server-key">
+        {onboardingText.apiKey}
+        <span class="ob-brain-optional">{onboardingText.optional}</span>
       </label>
-      <div className="ob-brain-row">
+      <div class="ob-brain-row">
         <Input
           id="ob-brain-server-key"
           type="password"
-          autoComplete="off"
-          spellCheck={false}
-          maxLength={32000}
-          value={key}
-          disabled={c.checking}
+          autocomplete="off"
+          spellcheck={false}
+          maxlength={32000}
+          value={key.value}
+          disabled={props.c.checking}
           data-analytics-private
-          onChange={(event) => {
+          onInput={(event) => {
             setKey(event.target.value);
-            c.clearError();
+            props.c.clearError();
           }}
         />
-        <ConnectButton checking={c.checking} />
+        <ConnectButton checking={props.c.checking} />
       </div>
-      <Problem>{c.keyError}</Problem>
-      <p className="ob-brain-note">
-        This model also decides when I ask before acting. Small models can get that wrong.
-      </p>
+      <Problem>{props.c.keyError}</Problem>
+      <p class="ob-brain-note">{onboardingText.thisModelAlsoDecidesWhenIAsk}</p>
     </form>
   );
-}
+});
+const SignInFirst = defineView(function SignInFirst(props: {
+  c: Connect;
+  provider: SignInProvider;
+}) {
+  const key = shallowRef(false);
 
-function SignInFirst({ c, provider }: { c: Connect; provider: SignInProvider }) {
-  const [key, setKey] = useState(false);
-  return (
-    <div className="ob-brain-signin">
-      <div className="ob-brain-oauth">
-        <Button disabled={c.locked} autoFocus onClick={() => c.signIn(provider)}>
-          <Logo provider={provider} size={18} />
-          {provider === 'openai'
-            ? 'Sign in with ChatGPT'
-            : provider === 'anthropic'
-              ? 'Sign in with Claude'
-              : 'Sign in to OpenRouter'}
+  return () => (
+    <div class="ob-brain-signin">
+      <div class="ob-brain-oauth">
+        <Button disabled={props.c.locked} autofocus onClick={() => props.c.signIn(props.provider)}>
+          <Logo provider={props.provider} size={18} />
+          {props.provider === 'openai'
+            ? commonText.signInWithChatgpt
+            : props.provider === 'anthropic'
+              ? commonText.signInWithClaude
+              : onboardingText.signInToOpenrouter}
         </Button>
-        <p className="ob-brain-note">
-          {provider === 'openai'
-            ? 'Uses your ChatGPT Plus or Pro plan.'
-            : provider === 'anthropic'
-              ? 'Uses your Claude Pro or Max plan through Claude Code on this computer.'
-              : 'Creates a key for me and uses your OpenRouter credits.'}
+        <p class="ob-brain-note">
+          {props.provider === 'openai'
+            ? onboardingText.usesYourChatgptPlusOrProPlan
+            : props.provider === 'anthropic'
+              ? onboardingText.usesYourClaudeProOrMaxPlan
+              : onboardingText.createsAKeyForMeAndUses}
         </p>
       </div>
-      <Problem>{c.models.error}</Problem>
-      {key ? (
-        <div className="ob-brain-reveal">
-          <KeyForm c={c} provider={provider} autoFocus />
+      <Problem>{props.c.models.error}</Problem>
+      {key.value ? (
+        <div class="ob-brain-reveal">
+          <KeyForm c={props.c} provider={props.provider} autoFocus />
         </div>
       ) : (
         <button
           type="button"
-          className="ob-link ob-brain-quiet"
+          class="ob-link ob-brain-quiet"
           onClick={() => {
-            c.clearError();
-            setKey(true);
+            props.c.clearError();
+            key.value = true;
           }}
         >
-          Use an API key instead
+          {onboardingText.useAnApiKeyInstead}
         </button>
       )}
     </div>
   );
-}
-
+});
 function Setup({ c, provider }: { c: Connect; provider: ModelProvider }) {
   if (c.signingIn) return <Waiting c={c} />;
   if (provider === 'compatible' || provider === 'bifrost')
@@ -535,23 +611,24 @@ function Setup({ c, provider }: { c: Connect; provider: ModelProvider }) {
   if (signsIn(provider)) return <SignInFirst c={c} provider={provider} />;
   return <KeyForm c={c} provider={provider} autoFocus />;
 }
-
 function Alternative({ c, source }: { c: Connect; source: ModelConnection }) {
   const model = source.models.find((item) => item.id === c.alternative?.modelId);
   if (!c.alternative || !model) return null;
   const alternative = c.alternative;
   return (
-    <div className="ob-brain-alternative" data-analytics-private>
-      <p className="ob-brain-note">
-        {model.name} answered with this {source.method === 'api_key' ? 'key' : 'connection'}.
+    <div class="ob-brain-alternative" data-analytics-private>
+      <p class="ob-brain-note">
+        {model.name}
+        {onboardingText.answeredWithThis}
+        {source.method === 'api_key' ? onboardingText.key : onboardingText.connection}.
         {source.provider === 'google' && (
           <>
             {' '}
-            If your project uses Google’s free tier,{' '}
+            {onboardingText.ifYourProjectUsesGooglesFreeTier}{' '}
             <a href="https://ai.google.dev/gemini-api/terms" target="_blank" rel="noreferrer">
-              different data-use terms
+              {onboardingText.differentDataUseTerms}
             </a>{' '}
-            apply.
+            {onboardingText.apply}
           </>
         )}
       </p>
@@ -567,16 +644,20 @@ function Alternative({ c, source }: { c: Connect; source: ModelConnection }) {
                 recommended: model.id === recommended(source)?.id,
                 source: 'alternative',
               });
-            else capture('ui_error', { area: 'models', action: 'save' });
+            else
+              capture('ui_error', {
+                area: 'models',
+                action: 'save',
+              });
           });
         }}
       >
-        Use {model.name}
+        {commonText.use}
+        {model.name}
       </Button>
     </div>
   );
 }
-
 function Connected({ c, onReconnect }: { c: Connect; onReconnect: () => void }) {
   const source = c.shown!;
   const issue = c.issue;
@@ -587,42 +668,44 @@ function Connected({ c, onReconnect }: { c: Connect; onReconnect: () => void }) 
     (ownerChooses(source) || (!c.recommendation && source.models.length > 0));
   const missing = source.status === 'connected' && !c.ready && !c.recommendation && !choosing;
   return (
-    <div className="ob-brain-connected">
-      <div className="ob-brain-status">
-        <span className="ob-brain-icon ob-brain-done" aria-hidden="true">
-          <Check size={18} strokeWidth={2.5} />
+    <div class="ob-brain-connected">
+      <div class="ob-brain-status">
+        <span class="ob-brain-icon ob-brain-done" aria-hidden="true">
+          <Check size={18} stroke-width={2.5} />
         </span>
-        <div className="ob-brain-status-text">
-          <p className="ob-brain-title">
-            {saved ? 'Key saved for ' : 'Connected to '}
+        <div class="ob-brain-status-text">
+          <p class="ob-brain-title">
+            {saved ? onboardingText.keySavedFor : onboardingText.connectedTo}
             <span data-analytics-private>
               {usesServerAddress(source.provider) ? source.label : modelSource(source)}
             </span>
           </p>
-          <p className="ob-brain-note">
+          <p class="ob-brain-note">
             {source.status === 'loading'
-              ? 'Load the models for this account to continue.'
+              ? onboardingText.loadTheModelsForThisAccountTo
               : choosing
-                ? 'Choose the model I should use.'
+                ? onboardingText.chooseTheModelIShouldUse
                 : missing
-                  ? 'No supported models are available for this account.'
+                  ? onboardingText.noSupportedModelsAreAvailableForThis
                   : c.verifying
-                    ? 'Checking that this model answers…'
+                    ? onboardingText.checkingThatThisModelAnswers
                     : issue
-                      ? 'Choose another model or continue with this one.'
+                      ? onboardingText.chooseAnotherModelOrContinueWithThis
                       : c.data?.selectionChecking
-                        ? 'I’ll finish checking in the background. You can continue.'
-                        : 'I’ll use this model for every reply. You can change it any time.'}
+                        ? onboardingText.illFinishCheckingInTheBackgroundYou
+                        : onboardingText.illUseThisModelForEveryReply}
           </p>
         </div>
       </div>
       {source.status === 'connected' && (c.ready || choosing) && (
-        <div className="ob-brain-model" data-analytics-private>
-          <span className="ob-brain-model-label">{choosing ? 'Model' : 'Using'}</span>
+        <div class="ob-brain-model" data-analytics-private>
+          <span class="ob-brain-model-label">
+            {choosing ? commonText.model : onboardingText.using}
+          </span>
           <ModelPicker manageConnections={false} surface="onboarding" />
           {c.data?.selection?.connectionId === source.id &&
             c.data.selection.modelId === c.recommendation?.id && (
-              <span className="model-option-recommended">Recommended</span>
+              <span class="model-option-recommended">{commonText.recommended}</span>
             )}
         </div>
       )}
@@ -635,16 +718,16 @@ function Connected({ c, onReconnect }: { c: Connect; onReconnect: () => void }) 
           }
         >
           {c.models.busy && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
-          Load models
+          {commonText.loadModels}
         </Button>
       )}
       {(source.status === 'loading' || missing) && (
         <Button variant="ghost" disabled={c.locked} onClick={onReconnect}>
           {usesServerAddress(source.provider)
-            ? 'Change server'
+            ? commonText.changeServer
             : source.method === 'api_key'
-              ? 'Use another API key'
-              : 'Use another account'}
+              ? onboardingText.useAnotherApiKey
+              : onboardingText.useAnotherAccount}
         </Button>
       )}
       {(() => {
@@ -655,11 +738,11 @@ function Connected({ c, onReconnect }: { c: Connect; onReconnect: () => void }) 
               {c.models.error ||
                 (failure
                   ? `${failure.title}. ${failure.guidance}`
-                  : issue && 'This model could not complete its last request.')}
+                  : issue && onboardingText.thisModelCouldNotCompleteItsLast)}
             </Problem>
             {issue && !c.models.error && (
-              <details className="setup-progress-details" data-analytics-private>
-                <summary>Provider details</summary>
+              <details class="setup-progress-details" data-analytics-private>
+                <summary>{commonText.providerDetails}</summary>
                 <pre>{failure ? failure.details : issue.reason}</pre>
               </details>
             )}
@@ -667,275 +750,318 @@ function Connected({ c, onReconnect }: { c: Connect; onReconnect: () => void }) 
         );
       })()}
       <Alternative c={c} source={source} />
-      <button type="button" className="ob-link ob-brain-another" onClick={c.addAnother}>
-        Use a different provider
+      <button type="button" class="ob-link ob-brain-another" onClick={c.addAnother}>
+        {onboardingText.useADifferentProvider}
       </button>
     </div>
   );
 }
+const Card = defineView(function Card(
+  props: {
+    page: string;
+    direction: 'forward' | 'back';
+    children: VNodeChild;
+  },
+  renderSlotContent,
+) {
+  const inner = shallowRef<HTMLDivElement | null>(null);
+  const height = shallowRef<number>();
 
-function Card({
-  page,
-  direction,
-  children,
-}: {
-  page: string;
-  direction: 'forward' | 'back';
-  children: ReactNode;
-}) {
-  const inner = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState<number>();
-  useLayoutEffect(() => {
-    const node = inner.current!;
-    const observer = new ResizeObserver(() => setHeight(node.offsetHeight));
+  onMount(() => {
+    const node = inner.value!;
+    const observer = new ResizeObserver(() => {
+      height.value = node.offsetHeight;
+    });
     observer.observe(node);
-    setHeight(node.offsetHeight);
+    height.value = node.offsetHeight;
     return () => observer.disconnect();
-  }, []);
-  return (
-    <div className="ob-brain-card" style={height ? { height } : undefined}>
+  });
+  return () => (
+    <div
+      class="ob-brain-card"
+      style={
+        height.value
+          ? {
+              height: height.value,
+            }
+          : undefined
+      }
+    >
       <div ref={inner}>
-        <div key={page} className="ob-brain-page" data-direction={direction}>
-          {children}
+        <div key={props.page} class="ob-brain-page" data-direction={props.direction}>
+          {renderSlotContent()}
         </div>
       </div>
     </div>
   );
-}
-
-export function Brain({ arrived, onNext, onBack }: StepProps) {
-  const { revealed, typing, done, skip } = useReveal(sequence, { enabled: arrived === 'forward' });
+});
+export const Brain = defineView(function Brain(props: StepProps) {
+  const reveal = useReveal(() => ({
+    steps: sequence,
+    options: {
+      enabled: props.arrived === 'forward',
+    },
+  }));
   const c = useConnect();
-  const [picked, setPicked] = useState<ModelProvider>();
-  const [expanded, setExpanded] = useState(false);
-  const [search, setSearch] = useState('');
-  const [restore, setRestore] = useState<ModelProvider>();
-  const rows = useRef(new Map<ModelProvider, HTMLButtonElement>());
-  const searchInput = useRef<HTMLInputElement>(null);
-  const entry = providers.find((item) => item.provider === picked);
-  const view: View = c.shown ? 'done' : entry ? 'setup' : 'list';
-  const page = view === 'setup' ? `setup:${entry!.provider}` : view;
-  const [motion, setMotion] = useState({ page, view, direction: 'forward' as 'forward' | 'back' });
-  if (motion.page !== page) {
-    setMotion({
-      page,
-      view,
-      direction: depth[view] >= depth[motion.view] ? 'forward' : 'back',
-    });
-    if (view === 'done' && picked) setPicked(undefined);
-  }
+  const picked = shallowRef<ModelProvider>();
 
-  useEffect(() => {
-    if (expanded) searchInput.current?.focus();
-  }, [expanded]);
+  const expanded = shallowRef(false);
 
-  useEffect(() => {
-    if (view !== 'list' || !restore) return;
-    rows.current.get(restore)?.focus();
-    setRestore(undefined);
-  }, [view, restore]);
+  const search = shallowRef('');
 
-  async function back() {
-    c.clearError();
-    if (c.flow.signIn && !(await c.flow.cancel())) return;
-    setRestore(picked);
-    setPicked(undefined);
-  }
+  const restore = shallowRef<ModelProvider>();
 
-  const keepCurrent = view === 'list' ? c.keepCurrent : undefined;
-  const visible = (expanded ? providers : common).filter((item) =>
-    `${item.name} ${item.provider === 'compatible' ? 'Ollama LM Studio vLLM local server' : item.provider}`
-      .toLowerCase()
-      .includes(search.trim().toLowerCase()),
+  const rows = shallowRef(new Map<ModelProvider, HTMLButtonElement>());
+  const searchInput = shallowRef<HTMLInputElement | null>(null);
+  const entry = computed(() => providers.find((item) => item.provider === picked.value));
+  const view = computed<View>(() => (c.value.shown ? 'done' : entry.value ? 'setup' : 'list'));
+  const page = computed(() =>
+    view.value === 'setup' ? `setup:${entry.value!.provider}` : view.value,
   );
+  const motion = shallowRef({
+    page: page.value,
+    view: view.value,
+    direction: 'forward' as 'forward' | 'back',
+  });
 
-  const list = (
-    <>
-      {expanded && (
-        <SearchField
-          inputRef={searchInput}
-          placeholder="Search providers"
-          aria-label="Search providers"
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          onClear={() => setSearch('')}
-        />
-      )}
-      <ul className="ob-brain-providers" aria-label="AI providers">
-        {visible.map((item) => {
-          const existing = c.existing(item.provider);
-          return (
-            <li key={item.provider}>
+  onChanges(
+    () => [expanded.value],
+    () => {
+      if (expanded.value) searchInput.value?.focus();
+    },
+  );
+  onChanges(
+    () => [view.value, restore.value],
+    () => {
+      if (view.value !== 'list' || !restore.value) return;
+      rows.value.get(restore.value)?.focus();
+      restore.value = undefined;
+    },
+  );
+  return () => {
+    if (motion.value.page !== page.value) {
+      motion.value = {
+        page: page.value,
+        view: view.value,
+        direction: depth[view.value] >= depth[motion.value.view] ? 'forward' : 'back',
+      };
+      if (view.value === 'done' && picked.value) picked.value = undefined;
+    }
+    async function back() {
+      c.value.clearError();
+      if (c.value.flow.signIn && !(await c.value.flow.cancel())) return;
+      restore.value = picked.value;
+      picked.value = undefined;
+    }
+    const keepCurrent = view.value === 'list' ? c.value.keepCurrent : undefined;
+    const visible = (expanded.value ? providers : common).filter((item) =>
+      `${item.name} ${item.provider === 'compatible' ? onboardingText.ollamaLmStudioVllmLocalServer : item.provider}`
+        .toLowerCase()
+        .includes(search.value.trim().toLowerCase()),
+    );
+    const list = (
+      <>
+        {expanded.value && (
+          <SearchField
+            inputRef={searchInput}
+            placeholder={commonText.searchProviders}
+            aria-label={commonText.searchProviders}
+            value={search.value}
+            onInput={(event) => {
+              search.value = event.target.value;
+            }}
+            onClear={() => {
+              search.value = '';
+            }}
+          />
+        )}
+        <ul class="ob-brain-providers" aria-label={onboardingText.aiProviders}>
+          {visible.map((item) => {
+            const existing = c.value.existing(item.provider);
+            return (
+              <li key={item.provider}>
+                <button
+                  ref={(elementRef) => {
+                    const node = elementRef as HTMLButtonElement | null;
+                    if (node) rows.value.set(item.provider, node);
+                    else rows.value.delete(item.provider);
+                  }}
+                  type="button"
+                  class="ob-brain-provider"
+                  disabled={c.value.locked}
+                  onClick={() => {
+                    c.value.clearError();
+                    if (existing) c.value.open(existing.id);
+                    else picked.value = item.provider;
+                  }}
+                >
+                  <Logo provider={item.provider} />
+                  <span class="ob-brain-provider-name">
+                    {item.name}
+                    {!existing && providerHint(item.provider) && (
+                      <span class="ob-brain-provider-hint">{providerHint(item.provider)}</span>
+                    )}
+                  </span>
+                  {existing && (
+                    <span
+                      class="ob-brain-check"
+                      role="img"
+                      aria-label={
+                        modelProviderInfo[item.provider].catalog === 'bundled'
+                          ? onboardingText.keySaved
+                          : commonText.connected
+                      }
+                    >
+                      <Check size={12} aria-hidden="true" />
+                    </span>
+                  )}
+                  <ChevronRight size={12} aria-hidden="true" />
+                </button>
+              </li>
+            );
+          })}
+          {!visible.length && (
+            <li class="ob-brain-empty">{onboardingText.noProvidersMatchThisSearch}</li>
+          )}
+          {!expanded.value && (
+            <li>
               <button
-                ref={(node) => {
-                  if (node) rows.current.set(item.provider, node);
-                  else rows.current.delete(item.provider);
-                }}
                 type="button"
-                className="ob-brain-provider"
-                disabled={c.locked}
+                class="ob-brain-provider ob-brain-more"
+                disabled={c.value.locked}
                 onClick={() => {
-                  c.clearError();
-                  if (existing) c.open(existing.id);
-                  else setPicked(item.provider);
+                  expanded.value = true;
                 }}
               >
-                <Logo provider={item.provider} />
-                <span className="ob-brain-provider-name">
-                  {item.name}
-                  {!existing && providerHint(item.provider) && (
-                    <span className="ob-brain-provider-hint">{providerHint(item.provider)}</span>
-                  )}
+                <span class="ob-brain-lead" aria-hidden="true">
+                  <ChevronDown size={12} />
                 </span>
-                {existing && (
-                  <span
-                    className="ob-brain-check"
-                    role="img"
-                    aria-label={
-                      modelProviderInfo[item.provider].catalog === 'bundled'
-                        ? 'Key saved'
-                        : 'Connected'
-                    }
-                  >
-                    <Check size={12} aria-hidden="true" />
-                  </span>
-                )}
-                <ChevronRight size={12} aria-hidden="true" />
+                <span class="ob-brain-provider-name">{onboardingText.moreProviders}</span>
+                <span class="ob-brain-more-logos" aria-hidden="true">
+                  <Logo provider="deepseek" size={16} />
+                  <Logo provider="mistral" size={16} />
+                  <Logo provider="groq" size={16} />
+                  <Logo provider="huggingface" size={16} />
+                  <Logo provider="cloudflare-workers-ai" size={16} />
+                  <Logo provider="qwen-token-plan" size={16} />
+                  <Logo provider="xai" size={16} />
+                  <Logo provider="kimi-coding" size={16} />
+                </span>
               </button>
             </li>
-          );
-        })}
-        {!visible.length && <li className="ob-brain-empty">No providers match this search.</li>}
-        {!expanded && (
-          <li>
-            <button
-              type="button"
-              className="ob-brain-provider ob-brain-more"
-              disabled={c.locked}
-              onClick={() => setExpanded(true)}
-            >
-              <span className="ob-brain-lead" aria-hidden="true">
-                <ChevronDown size={12} />
-              </span>
-              <span className="ob-brain-provider-name">More providers</span>
-              <span className="ob-brain-more-logos" aria-hidden="true">
-                <Logo provider="deepseek" size={16} />
-                <Logo provider="mistral" size={16} />
-                <Logo provider="groq" size={16} />
-                <Logo provider="huggingface" size={16} />
-                <Logo provider="cloudflare-workers-ai" size={16} />
-                <Logo provider="qwen-token-plan" size={16} />
-                <Logo provider="xai" size={16} />
-                <Logo provider="kimi-coding" size={16} />
-              </span>
-            </button>
-          </li>
-        )}
-      </ul>
-    </>
-  );
-
-  return (
-    <section className="ob-step ob-brain" onClick={done ? undefined : skip}>
-      <Messages
-        revealed={revealed}
-        typing={typing}
-        className="ob-brain-messages"
-        items={[
-          <Bubble>
-            I work with most AI providers. Which one do you want me to use? You can change it later.
-          </Bubble>,
-        ]}
-      />
-      <Rise show={revealed >= 2} className="ob-brain-content">
-        {!c.data && c.models.error ? (
-          <Notice>
-            <span data-analytics-private>{c.models.error}</span>{' '}
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={c.models.refreshing}
-              onClick={() => {
-                c.models.setError('');
-                void c.models.refresh();
-              }}
-            >
-              {c.models.refreshing ? 'Trying again…' : 'Try again'}
-            </Button>
-          </Notice>
-        ) : !c.data ? (
-          <div className="ob-brain-status">
-            <Spinner />
-            <p className="ob-brain-wait">Loading…</p>
-          </div>
-        ) : (
-          <>
-            {c.expired && (
-              <p className="ob-brain-expired">
-                Your {modelSource(c.expired)} connection for{' '}
-                <span data-analytics-private>{c.expired.label}</span> needs attention.{' '}
-                {c.expired.issue?.reason ? (
-                  <>
-                    <span data-analytics-private>{c.expired.issue.reason}</span>{' '}
-                  </>
-                ) : null}
-                {c.expired.managed
-                  ? 'Update the server setting or add another connection.'
-                  : c.expired.method === 'api_key'
-                    ? 'Add the connection again to keep using it.'
-                    : 'Sign in again to keep using it.'}
-              </p>
-            )}
-            {view === 'list' && expanded ? (
-              <div className="ob-brain-catalog">{list}</div>
-            ) : (
-              <Card page={page} direction={motion.direction}>
-                {view === 'done' ? (
-                  <Connected
-                    c={c}
-                    onReconnect={() => {
-                      setPicked(c.shown!.provider);
-                      c.addAnother();
-                    }}
-                  />
-                ) : view === 'setup' ? (
-                  <>
-                    <header className="ob-brain-header">
-                      <button
-                        type="button"
-                        className="ob-brain-back"
-                        aria-label="All providers"
-                        disabled={c.locked}
-                        onClick={back}
-                      >
-                        <ChevronLeft size={16} aria-hidden="true" />
-                      </button>
-                      <h3>
-                        <Logo provider={entry!.provider} />
-                        {entry!.name}
-                      </h3>
-                    </header>
-                    <div className="ob-brain-body">
-                      <Setup c={c} provider={entry!.provider} />
-                    </div>
-                  </>
-                ) : (
-                  list
-                )}
-              </Card>
-            )}
-          </>
-        )}
-      </Rise>
-      <Footer
-        show={revealed >= 3}
-        onBack={view === 'setup' ? back : (keepCurrent ?? onBack)}
-        backLabel={keepCurrent ? 'Keep current' : 'Back'}
-        busy={c.locked}
-        onNext={onNext}
-        nextLabel={view === 'done' && c.issue ? 'Continue anyway' : undefined}
-        nextDisabled={!c.ready || c.models.busy || c.checking || c.signingIn || c.verifying}
-      />
-    </section>
-  );
-}
+          )}
+        </ul>
+      </>
+    );
+    return (
+      <section class="ob-step ob-brain" onClick={reveal.value.done ? undefined : reveal.value.skip}>
+        <Messages
+          revealed={reveal.value.revealed}
+          typing={reveal.value.typing}
+          className="ob-brain-messages"
+          items={[<Bubble>{onboardingText.iWorkWithMostAiProvidersWhich}</Bubble>]}
+        />
+        <Rise show={reveal.value.revealed >= 2} className="ob-brain-content">
+          {!c.value.data && c.value.models.error ? (
+            <Notice>
+              <span data-analytics-private>{c.value.models.error}</span>{' '}
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={c.value.models.refreshing}
+                onClick={() => {
+                  c.value.models.setError('');
+                  void c.value.models.refresh();
+                }}
+              >
+                {c.value.models.refreshing ? commonText.tryingAgain : commonText.tryAgain}
+              </Button>
+            </Notice>
+          ) : !c.value.data ? (
+            <div class="ob-brain-status">
+              <Spinner />
+              <p class="ob-brain-wait">{commonText.loading}</p>
+            </div>
+          ) : (
+            <>
+              {c.value.expired && (
+                <p class="ob-brain-expired">
+                  {onboardingText.your}
+                  {modelSource(c.value.expired)}
+                  {onboardingText.connectionFor}{' '}
+                  <span data-analytics-private>{c.value.expired.label}</span>
+                  {onboardingText.needsAttention}{' '}
+                  {c.value.expired.issue?.reason ? (
+                    <>
+                      <span data-analytics-private>{c.value.expired.issue.reason}</span>{' '}
+                    </>
+                  ) : null}
+                  {c.value.expired.managed
+                    ? onboardingText.updateTheServerSettingOrAddAnother
+                    : c.value.expired.method === 'api_key'
+                      ? onboardingText.addTheConnectionAgainToKeepUsing
+                      : onboardingText.signInAgainToKeepUsingIt}
+                </p>
+              )}
+              {view.value === 'list' && expanded.value ? (
+                <div class="ob-brain-catalog">{list}</div>
+              ) : (
+                <Card page={page.value} direction={motion.value.direction}>
+                  {view.value === 'done' ? (
+                    <Connected
+                      c={c.value}
+                      onReconnect={() => {
+                        picked.value = c.value.shown!.provider;
+                        c.value.addAnother();
+                      }}
+                    />
+                  ) : view.value === 'setup' ? (
+                    <>
+                      <header class="ob-brain-header">
+                        <button
+                          type="button"
+                          class="ob-brain-back"
+                          aria-label={commonText.allProviders}
+                          disabled={c.value.locked}
+                          onClick={back}
+                        >
+                          <ChevronLeft size={16} aria-hidden="true" />
+                        </button>
+                        <h3>
+                          <Logo provider={entry.value!.provider} />
+                          {entry.value!.name}
+                        </h3>
+                      </header>
+                      <div class="ob-brain-body">
+                        <Setup c={c.value} provider={entry.value!.provider} />
+                      </div>
+                    </>
+                  ) : (
+                    list
+                  )}
+                </Card>
+              )}
+            </>
+          )}
+        </Rise>
+        <Footer
+          show={reveal.value.revealed >= 3}
+          onBack={view.value === 'setup' ? back : (keepCurrent ?? props.onBack)}
+          backLabel={keepCurrent ? onboardingText.keepCurrent : commonText.back}
+          busy={c.value.locked}
+          onNext={props.onNext}
+          nextLabel={
+            view.value === 'done' && c.value.issue ? onboardingText.continueAnyway : undefined
+          }
+          nextDisabled={
+            !c.value.ready ||
+            c.value.models.busy ||
+            c.value.checking ||
+            c.value.signingIn ||
+            c.value.verifying
+          }
+        />
+      </section>
+    );
+  };
+});

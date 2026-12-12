@@ -1,5 +1,11 @@
 @import './password-input.css';
 
+[data-reka-popper-content-wrapper] {
+  --available-width: var(--reka-popper-available-width, calc(100vw - 24px));
+  --available-height: var(--reka-popper-available-height, calc(100dvh - 24px));
+  --anchor-width: var(--reka-popper-anchor-width);
+}
+
 .button {
   display: inline-flex;
   align-items: center;
@@ -11,6 +17,10 @@
   font-weight: 500;
   line-height: 1.4;
   white-space: nowrap;
+}
+.button > div[class*='button-inner'] {
+  display: contents;
+  pointer-events: none;
 }
 .button-default {
   min-height: var(--control-height);
@@ -89,24 +99,24 @@
   border-radius: 999px;
   background: var(--switch-off);
 }
-.switch > span {
+.switch > button > span {
   width: 16px;
   height: 16px;
   border-radius: 50%;
   background: var(--switch-thumb);
   transition: transform 160ms ease;
 }
-.switch[data-checked] {
+.switch:has([data-state='checked']) {
   background: var(--accent);
 }
-.switch[data-checked] > span {
+.switch > button[data-state='checked'] > span {
   transform: translateX(16px);
 }
 .switch[data-disabled] {
   opacity: 0.45;
 }
 @media (prefers-reduced-motion: reduce) {
-  .switch > span {
+  .switch > button > span {
     transition: none;
   }
 }
@@ -124,9 +134,16 @@
   cursor: pointer;
 }
 .checkbox > span {
-  display: flex;
+  display: contents;
 }
-.checkbox[data-checked] {
+.checkbox > svg {
+  grid-area: 1 / 1;
+  pointer-events: none;
+}
+.checkbox button svg {
+  display: none;
+}
+.checkbox:has([data-state='checked']) {
   border-color: var(--accent);
   background: var(--accent);
 }
@@ -140,7 +157,29 @@
 }
 
 :root[data-focus-input='pointer']
-  button.input:focus-visible:not([data-popup-open], [aria-invalid='true']) {
+  button.input:focus-visible:not([aria-expanded='true'], [aria-invalid='true']) {
   border-color: var(--input);
   box-shadow: none;
+}
+
+.switch > button,
+.checkbox button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.checkbox button {
+  grid-area: 1 / 1;
+}
+
+:root:not([data-focus-input='pointer']) :is(.checkbox, .switch):has(button:focus-visible) {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+:is(.checkbox, .switch) button:focus-visible {
+  outline: none;
 }

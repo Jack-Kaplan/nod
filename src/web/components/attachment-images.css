@@ -266,7 +266,7 @@
   padding: 0;
   border-radius: 0;
   background: white;
-  box-shadow: 0 1px 4px #0002;
+  box-shadow: 0 1px 4px var(--shadow-thumbnail);
 }
 
 .attachment-pdf-pages canvas {

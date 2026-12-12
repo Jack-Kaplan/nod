@@ -1,3 +1,7 @@
+import { commonText } from '../strings/common';
+import { settingsText } from '../strings/settings';
+import { defineView } from '../lib/view';
+import { computed } from 'vue';
 import type { Schedule, Task } from '../../shared/contracts';
 import { routeModel, type WorkUsageResponse } from '../../shared/models';
 import type { Bot } from '../../shared/bots';
@@ -13,99 +17,134 @@ import {
   taskTarget,
   workUsagePath,
 } from './model-targets';
-
-export function WorkModel({ task }: { task: Task }) {
+export const WorkModel = defineView(function WorkModel(props: { task: Task }) {
   const models = useModels();
   const usage = usePageData<WorkUsageResponse>(workUsagePath);
-  const data = models.data;
-  const kind = task.work;
-  if (!data || !kind) return null;
-  const current = routeModel(data, kind, { task: task.model, schedule: task.scheduleModel });
-  if (!current) return null;
-  const chosen = modelOf(data, current.selection);
-  const follows =
-    current.follows === 'task'
-      ? 'its own choice'
-      : current.follows === 'schedule'
-        ? 'same as its schedule'
-        : current.follows === 'light'
-          ? `same as ${kindNames[kind]}, the light model`
-          : `same as ${kindNames[kind]}`;
-  return (
-    <div className="work-model">
-      <span className="work-model-label">Model</span>
-      <span className="work-model-value">
-        <strong>{chosen?.name ?? 'Model unavailable'}</strong> · {follows}
-      </span>
+  return () => {
+    const data = models.value.data;
+    const kind = props.task.work;
+    if (!data || !kind) return null;
+    const current = routeModel(data, kind, {
+      task: props.task.model,
+      schedule: props.task.scheduleModel,
+    });
+    if (!current) return null;
+    const chosen = modelOf(data, current.selection);
+    const follows =
+      current.follows === 'task'
+        ? 'its own choice'
+        : current.follows === 'schedule'
+          ? 'same as its schedule'
+          : current.follows === 'light'
+            ? `same as ${kindNames[kind]}, the light model`
+            : `same as ${kindNames[kind]}`;
+    return (
+      <div class="work-model">
+        <span class="work-model-label">{commonText.model}</span>
+        <span class="work-model-value">
+          <strong>{chosen?.name ?? settingsText.modelUnavailable}</strong> · {follows}
+        </span>
+        <ModelPicker
+          manageConnections={false}
+          target={taskTarget(
+            data,
+            {
+              ...props.task,
+              work: kind,
+            },
+            usage.value.data?.tasks[props.task.id],
+          )}
+          label={settingsText.change2}
+          appearance="quiet"
+        />
+      </div>
+    );
+  };
+});
+export const ScheduleCost = defineView(function ScheduleCost(props: { schedule: Schedule }) {
+  const models = useModels();
+  const usage = usePageData<WorkUsageResponse>(workUsagePath);
+  return () => {
+    const data = models.value.data;
+    const current =
+      data &&
+      routeModel(data, 'schedule', {
+        schedule: props.schedule.model,
+      });
+    const name = data && current ? modelOf(data, current.selection)?.name : undefined;
+    const spent = usage.value.data?.schedules[props.schedule.id];
+    const recent = spent ? spent.agentUsd + spent.otherUsd : 0;
+    if (props.schedule.kind !== 'recurring' && recent <= 0) return null;
+    return (
+      <div class="work-model">
+        <span class="work-model-label">{settingsText.expectedCost}</span>
+        <span class="work-model-value">
+          {props.schedule.monthlyUsd !== null ? (
+            <>
+              <strong>
+                ≈{money(props.schedule.monthlyUsd)}
+                {settingsText.aMonth}
+              </strong>
+              {props.schedule.runUsd !== null &&
+                settingsText.valueARun(String(money(props.schedule.runUsd)))}
+              {name && settingsText.onValue(String(name))}
+              {recent > 0 && settingsText.valueInTheLast30Days(String(money(recent)))}
+            </>
+          ) : props.schedule.kind === 'recurring' ? (
+            <>
+              <strong>{settingsText.noEstimateYet}</strong>
+              {recent > 0 && settingsText.valueInTheLast30Days(String(money(recent)))}
+            </>
+          ) : (
+            <>
+              <strong>{money(recent)}</strong>
+              {settingsText.inTheLast30Days}
+            </>
+          )}
+        </span>
+      </div>
+    );
+  };
+});
+export const ScheduleModel = defineView(function ScheduleModel(props: { schedule: Schedule }) {
+  const models = useModels();
+  const usage = usePageData<WorkUsageResponse>(workUsagePath);
+  return () => {
+    const data = models.value.data;
+    if (!data) return null;
+    const current = routeModel(data, 'schedule', {
+      schedule: props.schedule.model,
+    });
+    if (!data.connections.some((item) => item.status === 'connected')) return null;
+    return (
       <ModelPicker
         manageConnections={false}
-        target={taskTarget(data, { ...task, work: kind }, usage.data?.tasks[task.id])}
-        label="Change"
-        appearance="quiet"
-      />
-    </div>
-  );
-}
-
-export function ScheduleCost({ schedule }: { schedule: Schedule }) {
-  const models = useModels();
-  const usage = usePageData<WorkUsageResponse>(workUsagePath);
-  const data = models.data;
-  const current = data && routeModel(data, 'schedule', { schedule: schedule.model });
-  const name = data && current ? modelOf(data, current.selection)?.name : undefined;
-  const spent = usage.data?.schedules[schedule.id];
-  const recent = spent ? spent.agentUsd + spent.otherUsd : 0;
-  if (schedule.kind !== 'recurring' && recent <= 0) return null;
-  return (
-    <div className="work-model">
-      <span className="work-model-label">Expected cost</span>
-      <span className="work-model-value">
-        {schedule.monthlyUsd !== null ? (
-          <>
-            <strong>≈{money(schedule.monthlyUsd)} a month</strong>
-            {schedule.runUsd !== null && ` (≈${money(schedule.runUsd)} a run)`}
-            {name && ` on ${name}`}
-            {recent > 0 && ` · ${money(recent)} in the last 30 days`}
-          </>
-        ) : schedule.kind === 'recurring' ? (
-          <>
-            <strong>No estimate yet</strong>
-            {recent > 0 && ` · ${money(recent)} in the last 30 days`}
-          </>
-        ) : (
-          <>
-            <strong>{money(recent)}</strong> in the last 30 days
-          </>
+        target={scheduleTarget(
+          data,
+          props.schedule,
+          usage.value.data?.schedules[props.schedule.id],
         )}
-      </span>
-    </div>
-  );
-}
-
-export function ScheduleModel({ schedule }: { schedule: Schedule }) {
+        label={
+          current && !modelOf(data, current.selection) ? settingsText.modelUnavailable : undefined
+        }
+      />
+    );
+  };
+});
+export const BotModel = defineView(function BotModel(props: { bot: Bot }) {
+  const modelOptions = useModels();
+  const data = computed(() => modelOptions.value.data);
+  return () => {
+    if (!data.value) return null;
+    return <ModelPicker manageConnections={false} target={botTarget(data.value, props.bot)} />;
+  };
+});
+export const NodModelName = defineView(function NodModelName() {
   const models = useModels();
-  const usage = usePageData<WorkUsageResponse>(workUsagePath);
-  const data = models.data;
-  if (!data) return null;
-  const current = routeModel(data, 'schedule', { schedule: schedule.model });
-  if (!data.connections.some((item) => item.status === 'connected')) return null;
-  return (
-    <ModelPicker
-      manageConnections={false}
-      target={scheduleTarget(data, schedule, usage.data?.schedules[schedule.id])}
-      label={current && !modelOf(data, current.selection) ? 'Model unavailable' : undefined}
-    />
-  );
-}
-
-export function BotModel({ bot }: { bot: Bot }) {
-  const data = useModels().data;
-  if (!data) return null;
-  return <ModelPicker manageConnections={false} target={botTarget(data, bot)} />;
-}
-
-export function NodModelName() {
-  const models = useModels();
-  const data = models.data;
-  return <>{data ? (modelOf(data, data.selection)?.name ?? 'Model unavailable') : '…'}</>;
-}
+  return () => {
+    const data = models.value.data;
+    return (
+      <>{data ? (modelOf(data, data.selection)?.name ?? settingsText.modelUnavailable) : '…'}</>
+    );
+  };
+});

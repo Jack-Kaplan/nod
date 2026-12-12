@@ -93,9 +93,9 @@
   content: '';
   mask-image: linear-gradient(
     315deg,
-    #000 0%,
-    rgb(0 0 0 / 55%) 16%,
-    rgb(0 0 0 / 22%) 34%,
+    var(--mask-opaque) 0%,
+    var(--mask-medium) 16%,
+    var(--mask-faint) 34%,
     transparent 56%
   );
 }

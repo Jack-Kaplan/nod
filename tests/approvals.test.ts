@@ -18,8 +18,8 @@ import test from 'node:test';
 import Fastify from 'fastify';
 import { parseFragment, type DefaultTreeAdapterMap } from 'parse5';
 import pg from 'pg';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { h } from 'vue';
+import { renderToString } from 'vue/server-renderer';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
@@ -72,20 +72,7 @@ function visibleMarkdownText(markdown: string) {
     .join('');
 }
 
-function renderedCodeValues(markdown: string) {
-  type Node = DefaultTreeAdapterMap['node'];
-  const text = (node: Node): string =>
-    'value' in node ? node.value : 'childNodes' in node ? node.childNodes.map(text).join('') : '';
-  const values: string[] = [];
-  const visit = (node: Node) => {
-    if ('tagName' in node && node.tagName === 'code') values.push(text(node));
-    if ('childNodes' in node) node.childNodes.forEach(visit);
-  };
-  visit(parseFragment(renderToStaticMarkup(createElement(MessageText, { text: markdown }))));
-  return values;
-}
-
-test('cancellation approval shows distinct approval and refusal controls', () => {
+test('cancellation approval shows distinct approval and refusal controls', async () => {
   type Node = DefaultTreeAdapterMap['node'];
   const label = (node: Node): string => {
     if ('attrs' in node && node.attrs.some((attribute) => attribute.name === 'aria-hidden'))
@@ -102,11 +89,14 @@ test('cancellation approval shows distinct approval and refusal controls', () =>
       slug: '',
     };
     for (const Component of [ApprovalChoiceCard, ApprovalCard]) {
-      const html = renderToStaticMarkup(
-        createElement(Component, {
-          approval,
-          children: createElement('span', null, `${title}?`),
-        }),
+      const html = await renderToString(
+        h(
+          Component,
+          {
+            approval,
+          },
+          () => h('span', null, `${title}?`),
+        ),
       );
       const buttons: string[] = [];
       const visit = (node: Node) => {
@@ -121,7 +111,7 @@ test('cancellation approval shows distinct approval and refusal controls', () =>
   }
 });
 
-test('failed approval cards show the reason and distinguish an action that did not run', () => {
+test('failed approval cards show the reason and distinguish an action that did not run', async () => {
   for (const Component of [ApprovalChoiceCard, ApprovalCard]) {
     const approval = {
       id: 'synthetic-failed-approval',
@@ -131,24 +121,28 @@ test('failed approval cards show the reason and distinguish an action that did n
       slug: '',
       failure: 'The file upload failed (HTTP 503): synthetic service unavailable.',
     };
-    const html = renderToStaticMarkup(
-      createElement(Component, { approval, children: 'Synthetic approval' }),
-    );
+    const html = await renderToString(h(Component, { approval }, () => 'Synthetic approval'));
     assert.match(html, /Not run/);
     assert.match(html, /HTTP 503/);
     assert.doesNotMatch(html, />Expired</);
-    const expired = renderToStaticMarkup(
-      createElement(Component, {
-        approval: { ...approval, failure: undefined },
-        children: 'Synthetic approval',
-      }),
+    const expired = await renderToString(
+      h(
+        Component,
+        {
+          approval: { ...approval, failure: undefined },
+        },
+        () => 'Synthetic approval',
+      ),
     );
     assert.match(expired, /Expired/);
-    const uncertain = renderToStaticMarkup(
-      createElement(Component, {
-        approval: { ...approval, state: 'uncertain' as const },
-        children: 'Synthetic approval',
-      }),
+    const uncertain = await renderToString(
+      h(
+        Component,
+        {
+          approval: { ...approval, state: 'uncertain' as const },
+        },
+        () => 'Synthetic approval',
+      ),
     );
     assert.match(uncertain, /May have run/);
     assert.match(uncertain, /HTTP 503/);

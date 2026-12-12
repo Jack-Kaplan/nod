@@ -1,25 +1,24 @@
-import { Tooltip } from '../components/tooltip';
-import { ResetChat } from '../components/reset-chat';
-import {
-  Fragment,
-  lazy,
-  memo,
-  Suspense,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentProps,
-  type ReactNode,
-} from 'react';
-import { createPortal, flushSync } from 'react-dom';
-import { ArrowDown, Check, CornerUpLeft, LoaderCircle, Repeat, Route } from '../components/icons';
-import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
+import { chatText } from '../strings/chat';
+import { commonText } from '../strings/common';
+import { nextTick, watch, shallowRef, computed, Fragment, defineAsyncComponent } from 'vue';
 
-const TraceDrawer = lazy(() =>
-  import('../components/trace-drawer').then((m) => ({ default: m.TraceDrawer })),
+import {
+  defineView,
+  setter,
+  onMount,
+  onChanges,
+  onEachRender,
+  teleport,
+  ComponentProps,
+  Suspense,
+} from '../lib/view';
+
+import { Tooltip } from '../design/tooltip';
+import { ResetChat } from '../components/reset-chat';
+import { ArrowDown, Check, CornerUpLeft, LoaderCircle, Repeat, Route } from '../design/icons';
+import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
+const TraceDrawer = defineAsyncComponent(() =>
+  import('../components/trace-drawer').then((m) => m.TraceDrawer),
 );
 import type {
   Activity,
@@ -56,7 +55,7 @@ import { PhoneOfferCard } from '../components/phone-offer';
 import { BrandMark } from '../components/brand';
 import { BotAvatar, NodAvatar } from '../components/bot-avatar';
 import { FeedbackLauncher } from '../components/feedback-discovery';
-import { Button, Notice } from '../components/ui';
+import { Button, Notice } from '../design/ui';
 import type { ModelSelection } from '../../shared/models';
 import { desktopSettingsAvailable } from '../lib/desktop';
 import { usePageData } from '../hooks/use-page-data';
@@ -69,7 +68,7 @@ import {
   suggestedTaskStatus,
 } from '../lib/chat-messages';
 import { formatDayLabel, isSameDay, useDateFormat } from '../lib/date-format';
-import { Rise, prefersReducedMotion } from '../components/motion';
+import { Rise } from '../components/motion';
 import { LiveLine } from '../components/live-line';
 import { TaskChip } from '../components/task-stack';
 import { recordingSource } from '../lib/recording';
@@ -83,8 +82,10 @@ import {
   unreadChatMessageIds,
   type ChatReadCursor,
 } from '../lib/chat-unread';
-
-type ComposerReply = NonNullable<Message['replyTo']> & { answerQuestion?: true; from?: string };
+type ComposerReply = NonNullable<Message['replyTo']> & {
+  answerQuestion?: true;
+  from?: string;
+};
 type UnreadVisit = {
   ownerId: string;
   threadId: string;
@@ -94,16 +95,13 @@ type UnreadVisit = {
   hasEarlier: boolean;
   messageId?: string | null;
 };
-
 function verificationFailure(
   status: SubmitMessageResponse['verificationStatus'],
   ambiguous: boolean,
 ) {
-  if (ambiguous)
-    return 'More than one payment needs a security code. Reply to the payment request you want to complete.';
-  if (status === 'unavailable')
-    return 'The result could not be confirmed. Check the payment before trying again.';
-  return 'The security code could not be confirmed. Check the payment request and try again.';
+  if (ambiguous) return chatText.moreThanOnePaymentNeedsASecurityCode;
+  if (status === 'unavailable') return chatText.theResultCouldNotBeConfirmedCheckThe;
+  return chatText.theSecurityCodeCouldNotBeConfirmedCheck;
 }
 function scrollBehavior(): ScrollBehavior {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
@@ -148,9 +146,9 @@ function atOrBefore(
 }
 function Welcome() {
   return (
-    <div className="welcome">
+    <div class="welcome">
       <NodAvatar size="xl" ground pokeable paused />
-      <h2>What’s on your mind?</h2>
+      <h2>{commonText.whatsOnYourMind}</h2>
     </div>
   );
 }
@@ -182,34 +180,34 @@ function Working({
   const chat = found?.doing === 'queued' ? undefined : found;
   const thinking = !writing && (Boolean(found) || sending);
   const receipt = items.some((item) => !item.background && !item.taskId && item.received)
-    ? 'Got your message. I’ll read it after this step.'
+    ? chatText.gotYourMessageIllReadItAfterThis
     : null;
   if (!thinking && !label && !receipt && routed)
     return (
-      <div className="thinking">
+      <div class="thinking">
         <WorkingAvatar chat={bot} />
-        <div className="working-details">
+        <div class="working-details">
           <WorkLabel work={routed} mark={false} />
         </div>
       </div>
     );
   if (!thinking && !label && !receipt && !found) return null;
   return (
-    <div className="thinking" hidden={!thinking && !label && !receipt}>
+    <div class="thinking" hidden={!thinking && !label && !receipt}>
       <WorkingAvatar chat={bot} />
-      <div className="working-details">
-        <div className="working-text">
+      <div class="working-details">
+        <div class="working-text">
           <div hidden={!thinking}>
             <LiveLine item={chat} quiet={quiet && thinking} clipped />
           </div>
           {!thinking && (
-            <span className="live-line-current" role="status">
+            <span class="live-line-current" role="status">
               {label ?? receipt}
             </span>
           )}
         </div>
         {thinking && receipt && (
-          <span className="working-receipt" role="status">
+          <span class="working-receipt" role="status">
             {receipt}
           </span>
         )}
@@ -217,83 +215,88 @@ function Working({
     </div>
   );
 }
-
-function SenderOffer({ apps, standalone }: { apps: string[]; standalone?: boolean }) {
+const SenderOffer = defineView(function SenderOffer(props: {
+  apps: string[];
+  standalone?: boolean;
+}) {
   const connections = usePageData<Connection[]>('/api/apps');
   const catalog = usePageData<Connection[]>('/api/apps/catalog');
-  const signIn = useAppSignIn({
+  const signIn = useAppSignIn(() => ({
     entry: 'suggestions',
     name: (slug) => senderApps[slug]?.name ?? slug,
-    onSettled: () => void connections.refresh(),
+    onSettled: () => void connections.value.refresh(),
     onSetup: (url) => navigate(url),
-  });
-  const offered = connections.data
-    ? apps
-        .filter(
-          (slug) =>
-            Object.hasOwn(senderApps, slug) &&
-            catalog.data?.some((entry) => entry.slug === slug) &&
-            !connections.data!.some(
-              (entry) =>
-                entry.slug === slug && entry.status === 'connected' && !entry.reconnectRequired,
-            ),
-        )
-        .slice(0, 3)
-    : [];
-  if (!offered.length) return standalone ? null : <p className="task-bubble">{moreIdeasLead}</p>;
-  const start = (slug: string) =>
-    void signIn.connect({
-      service: slug,
-      connectionId: connections.data?.find((item) => item.slug === slug && reconnectable(item))
-        ?.connectionId,
-    });
-  const issue = signInIssue(signIn) || signIn.error;
-  const content = (
-    <>
-      <p className="task-bubble">
-        {!standalone && `${moreIdeasLead} `}You also get email from{' '}
-        {offered.map((slug, index) => (
-          <Fragment key={slug}>
-            {index > 0 && (index === offered.length - 1 ? ' and ' : ', ')}
-            <button
-              type="button"
-              className="sender-app"
-              aria-label={`Connect ${senderApps[slug]!.name}`}
-              disabled={Boolean(signIn.pending)}
-              onClick={() => start(slug)}
-            >
-              <ServiceLogo
-                slug={slug}
-                logoUrl={catalog.data?.find((entry) => entry.slug === slug)?.logoUrl}
-                size={14}
-              />
-              {senderApps[slug]!.name}
-            </button>
-          </Fragment>
-        ))}
-        . {senderOfferClose(offered.length)}
-      </p>
-      {signIn.pending && signIn.service && (
-        <SignInActions signIn={signIn} onRestart={() => start(signIn.service!)} />
-      )}
-      {issue && (
-        <p className="sender-offer-issue" role="alert">
-          {issue}
+  }));
+  return () => {
+    const offered = connections.value.data
+      ? props.apps
+          .filter(
+            (slug) =>
+              Object.hasOwn(senderApps, slug) &&
+              catalog.value.data?.some((entry) => entry.slug === slug) &&
+              !connections.value.data!.some(
+                (entry) =>
+                  entry.slug === slug && entry.status === 'connected' && !entry.reconnectRequired,
+              ),
+          )
+          .slice(0, 3)
+      : [];
+    if (!offered.length)
+      return props.standalone ? null : <p class="task-bubble">{moreIdeasLead}</p>;
+    const start = (slug: string) =>
+      void signIn.value.connect({
+        service: slug,
+        connectionId: connections.value.data?.find(
+          (item) => item.slug === slug && reconnectable(item),
+        )?.connectionId,
+      });
+    const issue = signInIssue(signIn.value) || signIn.value.error;
+    const content = (
+      <>
+        <p class="task-bubble">
+          {!props.standalone && `${moreIdeasLead} `}
+          {chatText.youAlsoGetEmailFrom}{' '}
+          {offered.map((slug, index) => (
+            <Fragment key={slug}>
+              {index > 0 && (index === offered.length - 1 ? commonText.and : ', ')}
+              <button
+                type="button"
+                class="sender-app"
+                aria-label={commonText.connectValue(String(senderApps[slug]!.name))}
+                disabled={Boolean(signIn.value.pending)}
+                onClick={() => start(slug)}
+              >
+                <ServiceLogo
+                  slug={slug}
+                  logoUrl={catalog.value.data?.find((entry) => entry.slug === slug)?.logoUrl}
+                  size={14}
+                />
+                {senderApps[slug]!.name}
+              </button>
+            </Fragment>
+          ))}
+          . {senderOfferClose(offered.length)}
         </p>
-      )}
-    </>
-  );
-  return standalone ? (
-    <article className="message message-assistant message-grouped" aria-label="Nod">
-      <div className="task-suggestions">{content}</div>
-    </article>
-  ) : (
-    content
-  );
-}
-
-const helperQuestion = 'What should I help with most?';
-
+        {signIn.value.pending && signIn.value.service && (
+          <SignInActions signIn={signIn.value} onRestart={() => start(signIn.value.service!)} />
+        )}
+        {issue && (
+          <p class="sender-offer-issue" role="alert">
+            {issue}
+          </p>
+        )}
+      </>
+    );
+    return props.standalone ? (
+      <article class="message message-assistant message-grouped" aria-label={commonText.nod}>
+        <div class="task-suggestions">{content}</div>
+      </article>
+    ) : (
+      content
+    );
+  };
+});
+const helperQuestion = chatText.whatShouldIHelpWithMost;
 function HelperChoices({
   id,
   grouped,
@@ -313,21 +316,27 @@ function HelperChoices({
 }) {
   const choices = {
     multiple: false,
-    options: suggestions.tasks.map((task) => ({ id: task.id, label: task.title })),
+    options: suggestions.tasks.map((task) => ({
+      id: task.id,
+      label: task.title,
+    })),
   };
   return (
     <article
-      className={`message message-assistant${grouped ? ' message-grouped' : ''}`}
+      class={`message message-assistant${grouped ? ' message-grouped' : ''}`}
       aria-label={speakerName}
       data-message-id={id}
-      tabIndex={-1}
+      tabindex={-1}
     >
-      <div className="task-suggestions">
-        <p className="task-bubble">{suggestions.intro}</p>
+      <div class="task-suggestions">
+        <p class="task-bubble">{suggestions.intro}</p>
         {!answered && (
           <AnswerChoices
             choices={choices}
-            question={{ id, text: helperQuestion }}
+            question={{
+              id,
+              text: helperQuestion,
+            }}
             title={helperQuestion}
             disabled={disabled}
             track={false}
@@ -345,16 +354,7 @@ function HelperChoices({
     </article>
   );
 }
-
-function TaskCards({
-  id,
-  grouped,
-  suggestions,
-  connections,
-  status,
-  disabled,
-  onStart,
-}: {
+const TaskCards = defineView(function TaskCards(props: {
   id: string;
   grouped: boolean;
   suggestions: TaskSuggestions;
@@ -363,117 +363,126 @@ function TaskCards({
   disabled: boolean;
   onStart(task: SuggestedTask, position: number): void;
 }) {
-  const [shown, setShown] = useState(false);
-  useEffect(() => {
-    const frame = requestAnimationFrame(() => setShown(true));
+  const shown = shallowRef(false);
+
+  onMount(() => {
+    const frame = requestAnimationFrame(() => {
+      shown.value = true;
+    });
     return () => cancelAnimationFrame(frame);
-  }, []);
-  const card = (task: SuggestedTask, index: number) => {
-    const state = status(task);
-    const connection = connections.find((entry) => entry.slug === task.source);
-    const label =
-      state === 'working'
-        ? 'On it…'
-        : state === 'needs_you'
-          ? 'Waiting for you'
-          : state === 'waiting'
-            ? 'Waiting'
-            : state === 'sent'
-              ? 'Request sent'
-              : task.kind === 'ongoing'
-                ? 'Set up'
-                : 'Done';
-    return (
-      <Rise key={task.id} show={shown} index={index} className="task-card-rise">
-        <button
-          type="button"
-          className="task-card"
-          data-state={state}
-          disabled={disabled || state !== 'idle'}
-          onClick={() => onStart(task, suggestions.tasks.indexOf(task))}
-        >
-          <span className="task-title">{task.title}</span>
-          {(task.source !== 'web' || task.kind === 'ongoing' || state !== 'idle') && (
-            <span className="task-meta">
-              {task.source !== 'web' && (
-                <Tooltip
-                  content={
-                    task.source === 'telegram'
-                      ? 'Telegram'
-                      : integrationMetadata(task.source, connection).name
-                  }
-                >
-                  <span className="task-card-logo">
-                    <ServiceLogo
-                      slug={task.source}
-                      logoUrl={
-                        task.source === 'telegram' ? '/logos/telegram.svg' : connection?.logoUrl
-                      }
-                      connectionId={connection?.connectionId}
-                      size={16}
-                    />
-                    <span className="sr-only">
-                      {task.source === 'telegram'
-                        ? 'Telegram'
-                        : integrationMetadata(task.source, connection).name}
+  });
+  return () => {
+    const card = (task: SuggestedTask, index: number) => {
+      const state = props.status(task);
+      const connection = props.connections.find((entry) => entry.slug === task.source);
+      const label =
+        state === 'working'
+          ? chatText.onIt
+          : state === 'needs_you'
+            ? chatText.waitingForYou
+            : state === 'waiting'
+              ? chatText.waiting2
+              : state === 'sent'
+                ? chatText.requestSent
+                : task.kind === 'ongoing'
+                  ? chatText.setUp
+                  : commonText.done;
+      return (
+        <Rise key={task.id} show={shown.value} index={index} className="task-card-rise">
+          <button
+            type="button"
+            class="task-card"
+            data-state={state}
+            disabled={props.disabled || state !== 'idle'}
+            onClick={() => props.onStart(task, props.suggestions.tasks.indexOf(task))}
+          >
+            <span class="task-title">{task.title}</span>
+            {(task.source !== 'web' || task.kind === 'ongoing' || state !== 'idle') && (
+              <span class="task-meta">
+                {task.source !== 'web' && (
+                  <Tooltip
+                    content={
+                      task.source === 'telegram'
+                        ? commonText.telegram
+                        : integrationMetadata(task.source, connection).name
+                    }
+                  >
+                    <span class="task-card-logo">
+                      <ServiceLogo
+                        slug={task.source}
+                        logoUrl={
+                          task.source === 'telegram' ? '/logos/telegram.svg' : connection?.logoUrl
+                        }
+                        connectionId={connection?.connectionId}
+                        size={16}
+                      />
+                      <span class="sr-only">
+                        {task.source === 'telegram'
+                          ? commonText.telegram
+                          : integrationMetadata(task.source, connection).name}
+                      </span>
                     </span>
-                  </span>
-                </Tooltip>
-              )}
-              {task.source !== 'web' && task.kind === 'ongoing' && (
-                <span className="task-dot" aria-hidden="true" />
-              )}
-              {task.kind === 'ongoing' && (
-                <>
-                  <Repeat size={12} aria-hidden="true" />
-                  Repeats
-                </>
-              )}
-              {state !== 'idle' && (
-                <>
-                  {(task.source !== 'web' || task.kind === 'ongoing') && (
-                    <span className="task-dot" aria-hidden="true" />
-                  )}
-                  <span className="task-state">
-                    {state === 'working' ? (
-                      <LoaderCircle size={12} className="spin" aria-hidden="true" />
-                    ) : state === 'done' || state === 'sent' ? (
-                      <Check size={12} aria-hidden="true" />
-                    ) : null}
-                    {label}
-                  </span>
-                </>
-              )}
-            </span>
-          )}
-        </button>
-        <span className="sr-only" aria-live="polite">
-          {state === 'idle' ? '' : `${task.title}: ${label}`}
-        </span>
-      </Rise>
+                  </Tooltip>
+                )}
+                {task.source !== 'web' && task.kind === 'ongoing' && (
+                  <span class="task-dot" aria-hidden="true" />
+                )}
+                {task.kind === 'ongoing' && (
+                  <>
+                    <Repeat size={12} aria-hidden="true" />
+                    {chatText.repeats}
+                  </>
+                )}
+                {state !== 'idle' && (
+                  <>
+                    {(task.source !== 'web' || task.kind === 'ongoing') && (
+                      <span class="task-dot" aria-hidden="true" />
+                    )}
+                    <span class="task-state">
+                      {state === 'working' ? (
+                        <LoaderCircle size={12} className="spin" aria-hidden="true" />
+                      ) : state === 'done' || state === 'sent' ? (
+                        <Check size={12} aria-hidden="true" />
+                      ) : null}
+                      {label}
+                    </span>
+                  </>
+                )}
+              </span>
+            )}
+          </button>
+          <span class="sr-only" aria-live="polite">
+            {state === 'idle' ? '' : `${task.title}: ${label}`}
+          </span>
+        </Rise>
+      );
+    };
+    return (
+      <article
+        class={`message message-assistant${props.grouped ? ' message-grouped' : ''}`}
+        aria-label={commonText.nod}
+        data-message-id={props.id}
+        tabindex={-1}
+      >
+        <div class="task-suggestions">
+          <p class="task-bubble">{props.suggestions.intro}</p>
+          <div class="task-cards">{props.suggestions.tasks.map(card)}</div>
+          <Rise
+            show={shown.value}
+            index={props.suggestions.tasks.length}
+            className="task-follow-up"
+          >
+            {props.suggestions.apps?.length ? (
+              <SenderOffer apps={props.suggestions.apps} />
+            ) : (
+              <p class="task-bubble">{moreIdeasLead}</p>
+            )}
+          </Rise>
+        </div>
+      </article>
     );
   };
-  return (
-    <article
-      className={`message message-assistant${grouped ? ' message-grouped' : ''}`}
-      aria-label="Nod"
-      data-message-id={id}
-      tabIndex={-1}
-    >
-      <div className="task-suggestions">
-        <p className="task-bubble">{suggestions.intro}</p>
-        <div className="task-cards">{suggestions.tasks.map(card)}</div>
-        <Rise show={shown} index={suggestions.tasks.length} className="task-follow-up">
-          {suggestions.apps?.length ? (
-            <SenderOffer apps={suggestions.apps} />
-          ) : (
-            <p className="task-bubble">{moreIdeasLead}</p>
-          )}
-        </Rise>
-      </div>
-    </article>
-  );
-}
+});
 type MessageRowActions = {
   stopTask(taskId: string): Promise<void>;
   retry(message: Message): void;
@@ -482,12 +491,14 @@ type MessageRowActions = {
   answer(message: Message, value: string, answer: QuestionAnswer): Promise<boolean | 'unavailable'>;
   dismiss(message: Message): Promise<boolean>;
   approve(message: Message, approved: boolean, label: string): Promise<boolean | 'unavailable'>;
-  pass(message: Message): Promise<{ botId: string; alreadySent: boolean }>;
+  pass(message: Message): Promise<{
+    botId: string;
+    alreadySent: boolean;
+  }>;
   reply(message: Message, quote?: string): void;
   openTask(taskId: string, messageId: string): void;
 };
-
-const MemoizedMessageRow = memo(function MemoizedMessageRow({
+const MemoizedMessageRow = function MemoizedMessageRow({
   message,
   speakerName,
   replyFrom,
@@ -534,7 +545,11 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
   taskStopped: boolean;
   answersDisabled: boolean;
   canRetry: boolean;
-  recovery?: { tryAgain: boolean; alternative?: string; disabled: boolean };
+  recovery?: {
+    tryAgain: boolean;
+    alternative?: string;
+    disabled: boolean;
+  };
   chosenText?: string;
   canChoose: boolean;
   canPass: boolean;
@@ -546,18 +561,22 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
   arriving: boolean;
   grouped: boolean;
   handoff: boolean;
-  actionsRef: { current: MessageRowActions };
+  actionsRef: { value: MessageRowActions };
 }) {
   const work: MessageWork | undefined =
     workTitle && workStatus
       ? {
           title: workTitle,
           status: workStatus,
-          ...(workDone ? { done: true } : {}),
+          ...(workDone
+            ? {
+                done: true,
+              }
+            : {}),
           live: workLive,
           ...(workTaskId && workTaskMessageId
             ? {
-                onOpen: () => actionsRef.current.openTask(workTaskId, workTaskMessageId),
+                onOpen: () => actionsRef.value.openTask(workTaskId, workTaskMessageId),
               }
             : {}),
         }
@@ -577,19 +596,23 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
           />
         ) : undefined
       }
-      onStopTask={approvalTaskId ? () => actionsRef.current.stopTask(approvalTaskId) : undefined}
+      onStopTask={approvalTaskId ? () => actionsRef.value.stopTask(approvalTaskId) : undefined}
       taskStopped={taskStopped}
       answersDisabled={answersDisabled}
-      onRetry={canRetry ? () => actionsRef.current.retry(message) : undefined}
+      onRetry={canRetry ? () => actionsRef.value.retry(message) : undefined}
       modelRecovery={
         recovery
           ? {
-              ...(recovery.tryAgain ? { tryAgain: () => actionsRef.current.recover(false) } : {}),
+              ...(recovery.tryAgain
+                ? {
+                    tryAgain: () => actionsRef.value.recover(false),
+                  }
+                : {}),
               ...(recovery.alternative
                 ? {
                     alternative: {
                       label: recovery.alternative,
-                      use: () => actionsRef.current.recover(true),
+                      use: () => actionsRef.value.recover(true),
                     },
                   }
                 : {}),
@@ -598,13 +621,13 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
           : undefined
       }
       chosenText={chosenText}
-      onChoose={canChoose ? (value) => actionsRef.current.choose(message, value) : undefined}
-      onPass={canPass ? () => actionsRef.current.pass(message) : undefined}
-      onAnswer={(value, answer) => actionsRef.current.answer(message, value, answer)}
-      onDismiss={() => actionsRef.current.dismiss(message)}
+      onChoose={canChoose ? (value) => actionsRef.value.choose(message, value) : undefined}
+      onPass={canPass ? () => actionsRef.value.pass(message) : undefined}
+      onAnswer={(value, answer) => actionsRef.value.answer(message, value, answer)}
+      onDismiss={() => actionsRef.value.dismiss(message)}
       onApprove={
         message.approval
-          ? (approved, label) => actionsRef.current.approve(message, approved, label)
+          ? (approved, label) => actionsRef.value.approve(message, approved, label)
           : undefined
       }
       codeRequest={codeRequest}
@@ -615,57 +638,45 @@ const MemoizedMessageRow = memo(function MemoizedMessageRow({
       arriving={arriving}
       grouped={grouped}
       handoff={handoff}
-      onReply={canReply ? (quote) => actionsRef.current.reply(message, quote) : undefined}
+      onReply={canReply ? (quote) => actionsRef.value.reply(message, quote) : undefined}
     />
   );
-});
+};
+const ChatComposer = defineView(function ChatComposer(
+  inputProps: Omit<ComponentProps<typeof Composer>, 'text' | 'setText'> & {
+    elementRef?: import('vue').Ref<ComposerHandle | null>;
+    modelReady: boolean;
+    onEdit?(): void;
+  },
+) {
+  const props = computed(() => {
+    const {
+      elementRef: _elementRef,
+      ready: _ready,
+      modelReady: _modelReady,
+      onEdit: _onEdit,
+      ...props
+    } = inputProps;
+    return props;
+  });
+  const text = shallowRef('');
 
-function ChatComposer({
-  ready,
-  modelReady,
-  onEdit,
-  ...props
-}: Omit<ComponentProps<typeof Composer>, 'text' | 'setText'> & {
-  modelReady: boolean;
-  onEdit?(): void;
-}) {
-  const [text, setText] = useState('');
-  return (
+  return () => (
     <Composer
-      {...props}
-      ready={ready && (modelReady || text.trim().toLowerCase() === '/clear')}
-      text={text}
+      ref={inputProps.elementRef}
+      {...props.value}
+      ready={
+        inputProps.ready && (inputProps.modelReady || text.value.trim().toLowerCase() === '/clear')
+      }
+      text={text.value}
       setText={(value) => {
-        setText(value);
-        onEdit?.();
+        text.value = typeof value === 'function' ? value(text.value) : value;
+        inputProps.onEdit?.();
       }}
     />
   );
-}
-
-export function Chat({
-  ownerId,
-  state,
-  streams,
-  connected = true,
-  refresh,
-  initialFocusMessageId,
-  toolbarActions,
-  visible = true,
-  readCursor,
-  readUnavailable = false,
-  onReadLatest,
-  requestedMessage,
-  onRequestHandled,
-  requestedAttachment,
-  onAttachmentHandled,
-  onFeedback,
-  onDismissFeedbackDiscovery,
-  onReturnToMemory,
-  chat,
-  turnTraces = false,
-  onReset,
-}: {
+});
+export const Chat = defineView(function Chat(props: {
   chat?: Bot;
   turnTraces?: boolean;
   onReset?(threadId: string): Promise<unknown>;
@@ -680,100 +691,142 @@ export function Chat({
   readCursor?: ChatReadCursor | null;
   readUnavailable?: boolean;
   onReadLatest?(threadId: string): void;
-  requestedMessage?: { id: string; text: string };
+  requestedMessage?: {
+    id: string;
+    text: string;
+  };
   onRequestHandled?(id: string): void;
-  requestedAttachment?: { id: string; artifact: Artifact };
+  requestedAttachment?: {
+    id: string;
+    artifact: Artifact;
+  };
   onAttachmentHandled?(id: string): void;
   onFeedback?(): void;
   onDismissFeedbackDiscovery?(): void;
   onReturnToMemory?(): void;
 }) {
+  const connected = computed(() => props.connected ?? true);
+  const visible = computed(() => props.visible ?? true);
+  const readUnavailable = computed(() => props.readUnavailable ?? false);
+  const turnTraces = computed(() => props.turnTraces ?? false);
   const dateFormat = useDateFormat();
-  const messagesUrl = chat ? `/api/bots/${chat.id}/messages` : '/api/messages';
-  const aroundScope = chat ? `?botId=${chat.id}` : '';
-  const visibleRef = useRef(visible);
-  visibleRef.current = visible;
-  const [traceOpen, setTraceOpen] = useState(() => readUiPreference('nod.trace-open') === 'true');
-  const tracing = turnTraces && traceOpen;
+  const messagesUrl = computed(() =>
+    props.chat ? `/api/bots/${props.chat.id}/messages` : '/api/messages',
+  );
+  const aroundScope = computed(() => (props.chat ? `?botId=${props.chat.id}` : ''));
+  const visibleRef = shallowRef(visible.value);
+  const traceOpen = shallowRef(readUiPreference('nod.trace-open') === 'true');
+
+  const tracing = computed(() => turnTraces.value && traceOpen.value);
   function toggleTrace(open: boolean) {
-    setTraceOpen(open);
+    traceOpen.value = open;
     writeUiPreference('nod.trace-open', String(open));
   }
-  const { data: connections } = usePageData<Connection[]>('/api/apps');
-  const { data: trust, refresh: refreshTrust } = usePageData<TrustView>('/api/trust');
-  const trustRefreshKey = state.turns.map((turn) => `${turn.id}:${turn.status}`).join(',');
-  const spendingPaused = trust?.limit?.reached === true;
-  const modelSetup = (
-    <div className="welcome model-setup">
+  const pageData = usePageData<Connection[]>('/api/apps');
+  const trustRequest = usePageData<TrustView>('/api/trust');
+  const trustRefreshKey = computed(() =>
+    props.state.turns.map((turn) => `${turn.id}:${turn.status}`).join(','),
+  );
+  const spendingPaused = computed(() => trustRequest.value.data?.limit?.reached === true);
+  const modelSetup = computed(() => (
+    <div class="welcome model-setup">
       <BrandMark />
       <h2>
-        {state.configuration.modelReconnect
-          ? 'Reconnect your model to keep chatting'
-          : 'Choose a model to start chatting'}
+        {props.state.configuration.modelReconnect
+          ? chatText.reconnectYourModelToKeepChatting
+          : chatText.chooseAModelToStartChatting}
       </h2>
       <Button variant="outline" render={<a href="/settings/models" />}>
-        Open {appPages['/settings/models']}
+        {commonText.open2}
+        {appPages['/settings/models']}
       </Button>
     </div>
+  ));
+  onChanges(
+    () => [trustRequest.value.refresh, spendingPaused.value, trustRefreshKey.value],
+    () => {
+      void trustRequest.value.refresh();
+      if (!spendingPaused.value) return;
+      const timer = window.setInterval(() => void trustRequest.value.refresh(), 60_000);
+      return () => window.clearInterval(timer);
+    },
   );
-  useEffect(() => {
-    void refreshTrust();
-    if (!spendingPaused) return;
-    const timer = window.setInterval(() => void refreshTrust(), 60_000);
-    return () => window.clearInterval(timer);
-  }, [refreshTrust, spendingPaused, trustRefreshKey]);
-  const connectedAppIds = useMemo(
+  const connectedAppIds = computed(
     () =>
       new Set(
-        connections
+        pageData.value.data
           ?.filter((connection) => connection.status === 'connected')
           .flatMap(
             (connection) => connection.accessPaths?.map((path) => path.id) ?? [connection.slug],
           ) ?? [],
       ),
-    [connections],
   );
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
-  const [recovering, setRecovering] = useState(false);
-  const [recovered, setRecovered] = useState<string>();
-  const [connectionNotice, setConnectionNotice] = useState<{
+  const sending = shallowRef(false);
+
+  const error = shallowRef('');
+  const setError = setter(error);
+  const recovering = shallowRef(false);
+
+  const recovered = shallowRef<string>();
+
+  const connectionNotice = shallowRef<{
     text: string;
     kind: 'success' | 'error';
   } | null>(null);
-  const [replyTo, setReplyTo] = useState<ComposerReply | null | undefined>(null);
-  const [replyNotice, setReplyNotice] = useState('');
-  const [unavailableQuestions, setUnavailableQuestions] = useState<ReadonlySet<string>>(new Set());
-  const taskReply = useRef<string | null>(null);
-  const [focusTarget, setFocusTarget] = useState<{
+
+  const replyTo = shallowRef<ComposerReply | null | undefined>(null);
+  const setReplyTo = setter(replyTo);
+  const replyNotice = shallowRef('');
+
+  const unavailableQuestions = shallowRef<ReadonlySet<string>>(new Set());
+  const setUnavailableQuestions = setter(unavailableQuestions);
+  const taskReply = shallowRef<string | null>(null);
+  const focusTarget = shallowRef<{
     id: string;
     pages: number;
     taskId?: string;
-  } | null>(() => (initialFocusMessageId ? { id: initialFocusMessageId, pages: 0 } : null));
-  const [optimistic, setOptimistic] = useState<
-    Array<{ threadId: string; message: Message; audio?: ImagePreview }>
+  } | null>(
+    props.initialFocusMessageId
+      ? {
+          id: props.initialFocusMessageId,
+          pages: 0,
+        }
+      : null,
+  );
+  const setFocusTarget = setter(focusTarget);
+  const optimistic = shallowRef<
+    Array<{
+      threadId: string;
+      message: Message;
+      audio?: ImagePreview;
+    }>
   >([]);
-  const audioPreviews = useRef(new Map<string, string>());
-  const [stopping, setStopping] = useState(false);
-  const composer = useRef<ComposerHandle>(null);
-  const emptyChat = Boolean(chat) && state.messages.length === 0;
-  useEffect(() => {
-    if (emptyChat) requestAnimationFrame(() => composer.current?.focus());
-  }, [chat?.id, emptyChat]);
-  useEffect(() => {
+  const setOptimistic = setter(optimistic);
+  const audioPreviews = shallowRef(new Map<string, string>());
+  const stopping = shallowRef(false);
+
+  const composer = shallowRef<ComposerHandle | null>(null);
+  const emptyChat = computed(() => Boolean(props.chat) && props.state.messages.length === 0);
+  onChanges(
+    () => [props.chat?.id, emptyChat.value],
+    () => {
+      if (emptyChat.value) requestAnimationFrame(() => composer.value?.focus());
+    },
+  );
+  onMount(() => {
     const focus = (event: Event) => {
-      if (!visibleRef.current || !composer.current) return;
+      if (!visibleRef.value || !composer.value) return;
       event.preventDefault();
-      composer.current.focus();
+      composer.value.focus();
     };
     window.addEventListener('nod:focus-composer', focus);
     return () => window.removeEventListener('nod:focus-composer', focus);
-  }, []);
-  const sendQueue = useRef(Promise.resolve(true));
-  const sendCount = useRef(0);
-  const pendingSends = useRef(0);
-  const outstandingSends = useRef(0);
-  const retry = useRef<{
+  });
+  const sendQueue = shallowRef(Promise.resolve(true));
+  const sendCount = shallowRef(0);
+  const pendingSends = shallowRef(0);
+  const outstandingSends = shallowRef(0);
+  const retry = shallowRef<{
     id: string;
     threadId: string;
     signature: string;
@@ -784,22 +837,35 @@ export function Chat({
     recording?: File;
     body?: string;
   } | null>(null);
-  const recordingIds = useRef(new WeakMap<File, string>());
-  const handledRequest = useRef<string | null>(null);
-  const requestedSends = useRef<Array<{ text: string; result?: ComposerSendResult }>>([]);
-  const historyVersion = useRef(0);
-  const threadId = state.threadId;
-  const hiddenCount = state.hiddenMessageCount ?? state.hiddenMessageIds?.length ?? 0;
-  const hiddenIds = useMemo(() => new Set(state.hiddenMessageIds ?? []), [state.hiddenMessageIds]);
-  const hiddenMessageIds = useRef<ReadonlySet<string>>(hiddenIds);
-  hiddenMessageIds.current = hiddenIds;
-  const activeReplySends = useRef(new Map<string, Set<{ retired: boolean }>>());
+  const recordingIds = shallowRef(new WeakMap<File, string>());
+  const handledRequest = shallowRef<string | null>(null);
+  const requestedSends = shallowRef<
+    Array<{
+      text: string;
+      result?: ComposerSendResult;
+    }>
+  >([]);
+  const historyVersion = shallowRef(0);
+  const threadId = computed(() => props.state.threadId);
+  const hiddenCount = computed(
+    () => props.state.hiddenMessageCount ?? props.state.hiddenMessageIds?.length ?? 0,
+  );
+  const hiddenIds = computed(() => new Set(props.state.hiddenMessageIds ?? []));
+  const hiddenMessageIds = shallowRef<ReadonlySet<string>>(hiddenIds.value);
+  const activeReplySends = shallowRef(
+    new Map<
+      string,
+      Set<{
+        retired: boolean;
+      }>
+    >(),
+  );
   function retireReplyTarget(id: string) {
-    for (const send of activeReplySends.current.get(id) ?? []) send.retired = true;
-    if (taskReply.current === id) taskReply.current = null;
-    if (retry.current?.replyId === id)
-      retry.current = {
-        ...retry.current,
+    for (const send of activeReplySends.value.get(id) ?? []) send.retired = true;
+    if (taskReply.value === id) taskReply.value = null;
+    if (retry.value?.replyId === id)
+      retry.value = {
+        ...retry.value,
         replyId: undefined,
         body: undefined,
         retired: true,
@@ -807,39 +873,45 @@ export function Chat({
     setReplyTo((current) => (current?.id === id ? null : current));
     setOptimistic((current) => {
       const next = current.map((item) =>
-        item.threadId === threadId && item.message.replyTo?.id === id
-          ? { ...item, message: { ...item.message, replyTo: undefined } }
+        item.threadId === threadId.value && item.message.replyTo?.id === id
+          ? {
+              ...item,
+              message: {
+                ...item.message,
+                replyTo: undefined,
+              },
+            }
           : item,
       );
       return next.some((item, index) => item !== current[index]) ? next : current;
     });
   }
-  useLayoutEffect(() => {
-    const hidden = hiddenMessageIds.current;
-    const targets = new Set([
-      replyTo?.id,
-      taskReply.current,
-      retry.current?.replyId,
-      ...optimistic
-        .filter((item) => item.threadId === threadId)
-        .map((item) => item.message.replyTo?.id),
-    ]);
-    for (const id of targets) if (id && hidden.has(id)) retireReplyTarget(id);
-  }, [replyTo?.id, hiddenIds, optimistic, threadId]);
-  const chatVisible = useRef(visible);
-  chatVisible.current = visible;
-  const preserveUnreadPosition = useRef(false);
-  if (!visible) preserveUnreadPosition.current = false;
-  const [foreground, setForeground] = useState(
-    () => document.visibilityState === 'visible' && document.hasFocus(),
+  onChanges(
+    () => [replyTo.value?.id, hiddenIds.value, optimistic.value, threadId.value],
+    () => {
+      const hidden = hiddenMessageIds.value;
+      const targets = new Set([
+        replyTo.value?.id,
+        taskReply.value,
+        retry.value?.replyId,
+        ...optimistic.value
+          .filter((item) => item.threadId === threadId.value)
+          .map((item) => item.message.replyTo?.id),
+      ]);
+      for (const id of targets) if (id && hidden.has(id)) retireReplyTarget(id);
+    },
   );
-  useEffect(() => {
+  const chatVisible = shallowRef(visible.value);
+  const preserveUnreadPosition = shallowRef(false);
+  const foreground = shallowRef(document.visibilityState === 'visible' && document.hasFocus());
+
+  onMount(() => {
     const update = () => {
       const active = document.visibilityState === 'visible' && document.hasFocus();
       if (!active)
-        preserveUnreadPosition.current =
-          chatVisible.current && (!stickToBottom.current || Boolean(composer.current?.hasDraft()));
-      setForeground(active);
+        preserveUnreadPosition.value =
+          chatVisible.value && (!stickToBottom.value || Boolean(composer.value?.hasDraft()));
+      foreground.value = active;
     };
     window.addEventListener('focus', update);
     window.addEventListener('blur', update);
@@ -849,339 +921,424 @@ export function Chat({
       window.removeEventListener('blur', update);
       document.removeEventListener('visibilitychange', update);
     };
-  }, []);
-  const retainedUnreadVisit = useRef<UnreadVisit | null>(null);
-  const unreadVisit = useMemo(() => {
-    const previous = retainedUnreadVisit.current;
-    if (!visible || readCursor === undefined) return null;
+  });
+  const unreadVisit = computed<UnreadVisit | null>((previous) => {
+    if (!visible.value || props.readCursor === undefined) return null;
     if (
-      previous?.ownerId === ownerId &&
-      previous.threadId === threadId &&
-      previous.hiddenCount === hiddenCount
+      previous?.ownerId === props.ownerId &&
+      previous.threadId === threadId.value &&
+      previous.hiddenCount === hiddenCount.value
     ) {
-      if (previous.messageId || !foreground) return previous;
+      if (previous.messageId || !foreground.value) return previous;
     }
-    const visit: UnreadVisit | null = foreground
+    const visit: UnreadVisit | null = foreground.value
       ? {
-          ownerId,
-          threadId,
-          hiddenCount,
-          cursor: readCursor,
-          messages: state.messages,
-          hasEarlier: state.hasEarlierMessages === true,
+          ownerId: props.ownerId,
+          threadId: threadId.value,
+          hiddenCount: hiddenCount.value,
+          cursor: props.readCursor,
+          messages: props.state.messages,
+          hasEarlier: props.state.hasEarlierMessages === true,
         }
       : null;
     return visit;
-  }, [ownerId, threadId, visible, foreground, readCursor !== undefined, hiddenCount]);
-  retainedUnreadVisit.current = unreadVisit;
-  if (unreadVisit && !unreadVisit.cursor && readCursor) unreadVisit.cursor = readCursor;
-  const currentUnreadVisit = useRef(unreadVisit);
-  currentUnreadVisit.current = unreadVisit;
-  const unreadPositioned = useRef<typeof unreadVisit | 'target'>(
-    initialFocusMessageId ? 'target' : null,
+  });
+  const currentUnreadVisit = shallowRef(unreadVisit.value);
+  const unreadPositioned = shallowRef<typeof unreadVisit.value | 'target'>(
+    props.initialFocusMessageId ? 'target' : null,
   );
-  const [unreadHistory, setUnreadHistory] = useState<{
-    visit: NonNullable<typeof unreadVisit>;
+  const unreadHistory = shallowRef<{
+    visit: NonNullable<typeof unreadVisit.value>;
     messageId: string | null;
   } | null>(null);
-  const [unreadFailure, setUnreadFailure] = useState<{
-    visit: NonNullable<typeof unreadVisit>;
+
+  const unreadFailure = shallowRef<{
+    visit: NonNullable<typeof unreadVisit.value>;
     error: string;
   } | null>(null);
-  const [unreadAttempt, setUnreadAttempt] = useState(0);
-  const unreadBoundary =
-    unreadHistory?.visit === unreadVisit
-      ? unreadHistory.messageId
-      : unreadVisit?.cursor &&
-          !hasUnreadHistory(unreadVisit.messages, unreadVisit.hasEarlier, unreadVisit.cursor)
-        ? (unreadChatMessageIds(unreadVisit.messages, unreadVisit.cursor).values().next().value ??
-          null)
-        : undefined;
-  if (unreadVisit && unreadBoundary !== undefined) unreadVisit.messageId = unreadBoundary;
-  const unreadPending = !!unreadVisit && unreadBoundary === undefined && !readUnavailable;
-  const unreadError = unreadFailure?.visit === unreadVisit ? unreadFailure.error : '';
-  const unreadDivider = useRef<HTMLDivElement>(null);
-  const initializedThread = useRef(threadId);
-  const threadRef = useRef(threadId);
-  threadRef.current = threadId;
-  const [historyPage, setHistoryPage] = useState<{
+
+  const unreadAttempt = shallowRef(0);
+  const setUnreadAttempt = setter(unreadAttempt);
+  const unreadBoundary = computed(() =>
+    unreadHistory.value?.visit === unreadVisit.value
+      ? unreadHistory.value.messageId
+      : unreadVisit.value?.cursor &&
+          !hasUnreadHistory(
+            unreadVisit.value.messages,
+            unreadVisit.value.hasEarlier,
+            unreadVisit.value.cursor,
+          )
+        ? (unreadChatMessageIds(unreadVisit.value.messages, unreadVisit.value.cursor)
+            .values()
+            .next().value ?? null)
+        : undefined,
+  );
+  const unreadPending = computed(
+    () => !!unreadVisit.value && unreadBoundary.value === undefined && !readUnavailable.value,
+  );
+  const unreadError = computed(() =>
+    unreadFailure.value?.visit === unreadVisit.value ? unreadFailure.value.error : '',
+  );
+  const unreadDivider = shallowRef<HTMLDivElement | null>(null);
+  const initializedThread = shallowRef(threadId.value);
+  const threadRef = shallowRef(threadId.value);
+  const historyPage = shallowRef<{
     threadId: string;
     epoch: number;
     messages: Message[];
     hasMore?: boolean;
   }>({
-    threadId,
+    threadId: threadId.value,
     epoch: 0,
     messages: [],
   });
-  const [loadingHistory, setLoadingHistory] = useState(false);
-  const [historyError, setHistoryError] = useState('');
-  const historyRequest = useRef<{
+  const setHistoryPage = setter(historyPage);
+  const loadingHistory = shallowRef(false);
+
+  const historyError = shallowRef('');
+
+  const historyRequest = shallowRef<{
     version: number;
     cursor: string;
     controller: AbortController;
   } | null>(null);
-  const historyReload = useRef<{ epoch: number; controller: AbortController } | null>(null);
-  const historyCursor = useRef<string | null>(null);
-  const historyAnchor = useRef<{
+  const historyReload = shallowRef<{
+    epoch: number;
+    controller: AbortController;
+  } | null>(null);
+  const historyCursor = shallowRef<string | null>(null);
+  const historyAnchor = shallowRef<{
     version: number;
     position: ReturnType<typeof scrollPosition>;
     height: number;
     following: boolean;
   } | null>(null);
-  const focusLoading = useRef(false);
-  const [away, setAway] = useState<{ since: number } | null>(null);
-  const returning = useRef(false);
-  const bottom = useRef<HTMLDivElement>(null);
-  const scroll = useRef<HTMLDivElement>(null);
-  const returnPosition = useRef<ReturnType<typeof scrollPosition> | null>(null);
-  const focusRequest = useRef(0);
-  const [canReturn, setCanReturn] = useState(false);
-  const stickToBottom = useRef(true);
-  const scrollSize = useRef({ content: 0, viewport: 0 });
-  const latestScrollUpdate = useRef(updateAway);
-  latestScrollUpdate.current = updateAway;
-  const streamTimes = useRef(new Map<string, string>());
-  const known = useRef<{ threadId: string; messages: Message[] }>({ threadId, messages: [] });
-  const hiddenHistory = useRef<{
+  const focusLoading = shallowRef(false);
+  const away = shallowRef<{
+    since: number;
+  } | null>(null);
+  const setAway = setter(away);
+  const returning = shallowRef(false);
+  const bottom = shallowRef<HTMLDivElement | null>(null);
+  const scroll = shallowRef<HTMLDivElement | null>(null);
+  const returnPosition = shallowRef<ReturnType<typeof scrollPosition> | null>(null);
+  const focusRequest = shallowRef(0);
+  const canReturn = shallowRef(false);
+
+  const stickToBottom = shallowRef(true);
+  const scrollSize = shallowRef({
+    content: 0,
+    viewport: 0,
+  });
+  const latestScrollUpdate = shallowRef(updateAway);
+  const streamTimes = shallowRef(new Map<string, string>());
+  let known: { threadId: string; messages: Message[] } = { threadId: threadId.value, messages: [] };
+  const hiddenHistory = shallowRef<{
     threadId: string;
     count: number;
     epoch: number;
     oldest: Pick<Message, 'id' | 'createdAt'> | null;
-  }>({ threadId, count: hiddenCount, epoch: 0, oldest: null });
-  const clearedHistory = useRef({ threadId, at: state.chatClearedAt });
-  if (clearedHistory.current.threadId !== threadId)
-    clearedHistory.current = { threadId, at: state.chatClearedAt };
-  else if (clearedHistory.current.at !== state.chatClearedAt) {
-    clearedHistory.current = { threadId, at: state.chatClearedAt };
-    hiddenHistory.current = {
-      threadId,
-      count: hiddenCount,
-      epoch: hiddenHistory.current.epoch + 1,
-      oldest: null,
-    };
-    known.current = { threadId, messages: [] };
-  }
-  useEffect(() => {
-    if (!state.chatClearedAt) return;
-    cancelFocusedMessage();
-    setReplyTo(null);
-    setOptimistic((current) => current.filter((item) => item.threadId !== threadId));
-    const previous = retry.current;
-    if (previous && !previous.replyId) {
-      if (previous.recording) recordingIds.current.delete(recordingSource(previous.recording));
-      retry.current = null;
-    } else if (previous) retry.current = { ...previous, warned: true };
-  }, [threadId, state.chatClearedAt]);
-  if (hiddenHistory.current.threadId !== threadId)
-    hiddenHistory.current = { threadId, count: hiddenCount, epoch: 0, oldest: null };
-  else if (hiddenHistory.current.count !== hiddenCount) {
-    const capped = hiddenCount > (state.hiddenMessageIds?.length ?? 0);
-    const currentIds = new Set(state.messages.map((message) => message.id));
-    hiddenHistory.current = {
-      ...hiddenHistory.current,
-      count: hiddenCount,
-      ...(capped
-        ? {
-            epoch: hiddenHistory.current.epoch + 1,
-            oldest:
-              known.current.threadId === threadId
-                ? (known.current.messages.find((message) => !currentIds.has(message.id)) ?? null)
-                : null,
-          }
-        : {}),
-    };
-    if (capped) known.current = { threadId, messages: [] };
-  }
-  const historyEpoch = hiddenHistory.current.epoch;
-  const [failedReplyValidation, setFailedReplyValidation] = useState<{
+  }>({
+    threadId: threadId.value,
+    count: hiddenCount.value,
+    epoch: 0,
+    oldest: null,
+  });
+  const clearedHistory = shallowRef({
+    threadId: threadId.value,
+    at: props.state.chatClearedAt,
+  });
+  onChanges(
+    () => [threadId.value, props.state.chatClearedAt],
+    () => {
+      if (!props.state.chatClearedAt) return;
+      cancelFocusedMessage();
+      setReplyTo(null);
+      setOptimistic((current) => current.filter((item) => item.threadId !== threadId.value));
+      const previous = retry.value;
+      if (previous && !previous.replyId) {
+        if (previous.recording) recordingIds.value.delete(recordingSource(previous.recording));
+        retry.value = null;
+      } else if (previous)
+        retry.value = {
+          ...previous,
+          warned: true,
+        };
+    },
+  );
+  watch(
+    [threadId, () => props.state.chatClearedAt, hiddenCount],
+    () => {
+      if (clearedHistory.value.threadId !== threadId.value)
+        clearedHistory.value = {
+          threadId: threadId.value,
+          at: props.state.chatClearedAt,
+        };
+      else if (clearedHistory.value.at !== props.state.chatClearedAt) {
+        clearedHistory.value = {
+          threadId: threadId.value,
+          at: props.state.chatClearedAt,
+        };
+        hiddenHistory.value = {
+          threadId: threadId.value,
+          count: hiddenCount.value,
+          epoch: hiddenHistory.value.epoch + 1,
+          oldest: null,
+        };
+        known = {
+          threadId: threadId.value,
+          messages: [],
+        };
+      }
+      if (hiddenHistory.value.threadId !== threadId.value)
+        hiddenHistory.value = {
+          threadId: threadId.value,
+          count: hiddenCount.value,
+          epoch: 0,
+          oldest: null,
+        };
+      else if (hiddenHistory.value.count !== hiddenCount.value) {
+        const capped = hiddenCount.value > (props.state.hiddenMessageIds?.length ?? 0);
+        const currentIds = new Set(props.state.messages.map((message) => message.id));
+        hiddenHistory.value = {
+          ...hiddenHistory.value,
+          count: hiddenCount.value,
+          ...(capped
+            ? {
+                epoch: hiddenHistory.value.epoch + 1,
+                oldest:
+                  known.threadId === threadId.value
+                    ? (known.messages.find((message) => !currentIds.has(message.id)) ?? null)
+                    : null,
+              }
+            : {}),
+        };
+        if (capped)
+          known = {
+            threadId: threadId.value,
+            messages: [],
+          };
+      }
+    },
+    { flush: 'sync' },
+  );
+  const historyEpoch = computed(() => hiddenHistory.value.epoch);
+  const failedReplyValidation = shallowRef<{
     threadId: string;
     epoch: number;
     id: string;
   } | null>(null);
+
   const replyValidationFailed = (id: string) =>
-    failedReplyValidation?.threadId === threadId &&
-    failedReplyValidation.epoch === historyEpoch &&
-    failedReplyValidation.id === id;
-  const [confirmedReplyTargets, setConfirmedReplyTargets] = useState<{
+    failedReplyValidation.value?.threadId === threadId.value &&
+    failedReplyValidation.value.epoch === historyEpoch.value &&
+    failedReplyValidation.value.id === id;
+  const confirmedReplyTargets = shallowRef<{
     threadId: string;
     epoch: number;
     ids: ReadonlySet<string>;
-  }>({ threadId, epoch: historyEpoch, ids: new Set() });
-  const confirmedTargetIds =
-    confirmedReplyTargets.threadId === threadId && confirmedReplyTargets.epoch === historyEpoch
-      ? confirmedReplyTargets.ids
-      : new Set<string>();
-  const activeHistoryPage =
-    historyPage.threadId === threadId && historyPage.epoch === historyEpoch ? historyPage : null;
-  const hasEarlier = activeHistoryPage?.hasMore ?? state.hasEarlierMessages === true;
-  const persistedMessages = useMemo(() => {
+  }>({
+    threadId: threadId.value,
+    epoch: historyEpoch.value,
+    ids: new Set(),
+  });
+
+  const confirmedTargetIds = computed(() =>
+    confirmedReplyTargets.value.threadId === threadId.value &&
+    confirmedReplyTargets.value.epoch === historyEpoch.value
+      ? confirmedReplyTargets.value.ids
+      : new Set<string>(),
+  );
+  const activeHistoryPage = computed(() =>
+    historyPage.value.threadId === threadId.value && historyPage.value.epoch === historyEpoch.value
+      ? historyPage.value
+      : null,
+  );
+  const hasEarlier = computed(
+    () => activeHistoryPage.value?.hasMore ?? props.state.hasEarlierMessages === true,
+  );
+  const persistedMessages = computed(() => {
     const merged = mergeMessages(
-      known.current.threadId === threadId ? known.current.messages : [],
-      [...(activeHistoryPage?.messages ?? []), ...state.messages],
-      hiddenIds,
+      known.threadId === threadId.value ? known.messages : [],
+      [...(activeHistoryPage.value?.messages ?? []), ...props.state.messages],
+      hiddenIds.value,
     );
-    const pending = state.pendingAnswerChoiceMessageIds
-      ? new Set(state.pendingAnswerChoiceMessageIds)
+    const pending = props.state.pendingAnswerChoiceMessageIds
+      ? new Set(props.state.pendingAnswerChoiceMessageIds)
       : null;
     const messages = merged.map((message) =>
       message.answerChoices
         ? {
             ...message,
             answerChoicesPending:
-              !unavailableQuestions.has(message.id) &&
+              !unavailableQuestions.value.has(message.id) &&
               (pending ? pending.has(message.id) : message.answerChoicesPending),
           }
         : message,
     );
-    known.current = { threadId, messages };
+    known = {
+      threadId: threadId.value,
+      messages,
+    };
     return messages;
-  }, [
-    threadId,
-    historyPage,
-    historyEpoch,
-    state.messages,
-    hiddenIds,
-    state.pendingAnswerChoiceMessageIds,
-    unavailableQuestions,
-  ]);
-  const persistedIds = useMemo(
-    () => new Set(persistedMessages.map((message) => message.id)),
-    [persistedMessages],
-  );
-  const targetValidation = useRef({
-    capped: hiddenCount > (state.hiddenMessageIds?.length ?? 0),
-    persistedIds,
-    confirmedTargetIds,
   });
-  targetValidation.current = {
-    capped: hiddenCount > (state.hiddenMessageIds?.length ?? 0),
-    persistedIds,
-    confirmedTargetIds,
-  };
+  const persistedIds = computed(
+    () => new Set(persistedMessages.value.map((message) => message.id)),
+  );
+  const targetValidation = computed(() => ({
+    capped: hiddenCount.value > (props.state.hiddenMessageIds?.length ?? 0),
+    persistedIds: persistedIds.value,
+    confirmedTargetIds: confirmedTargetIds.value,
+  }));
   const replyNeedsValidation = (id: string) =>
-    targetValidation.current.capped &&
-    !targetValidation.current.persistedIds.has(id) &&
-    !targetValidation.current.confirmedTargetIds.has(id) &&
-    !hiddenMessageIds.current.has(id);
+    targetValidation.value.capped &&
+    !targetValidation.value.persistedIds.has(id) &&
+    !targetValidation.value.confirmedTargetIds.has(id) &&
+    !hiddenMessageIds.value.has(id);
   function confirmReplyTarget(id: string, epoch: number) {
-    if (threadRef.current !== threadId || hiddenHistory.current.epoch !== epoch) return;
-    if (targetValidation.current.confirmedTargetIds.has(id)) return;
-    const confirmedTargetIds = new Set(targetValidation.current.confirmedTargetIds);
+    if (threadRef.value !== threadId.value || hiddenHistory.value.epoch !== epoch) return;
+    if (targetValidation.value.confirmedTargetIds.has(id)) return;
+    const confirmedTargetIds = new Set(targetValidation.value.confirmedTargetIds);
     confirmedTargetIds.add(id);
     const active = new Set([
-      replyTo?.id,
-      taskReply.current,
-      retry.current?.replyId,
-      focusTarget?.id,
-      ...optimistic
-        .filter((item) => item.threadId === threadId)
+      replyTo.value?.id,
+      taskReply.value,
+      retry.value?.replyId,
+      focusTarget.value?.id,
+      ...optimistic.value
+        .filter((item) => item.threadId === threadId.value)
         .map((item) => item.message.replyToMessageId),
-      ...activeReplySends.current.keys(),
+      ...activeReplySends.value.keys(),
     ]);
     for (const candidate of confirmedTargetIds) {
       if (confirmedTargetIds.size <= 150) break;
       if (!active.has(candidate)) confirmedTargetIds.delete(candidate);
     }
-    targetValidation.current = { ...targetValidation.current, confirmedTargetIds };
-    setConfirmedReplyTargets({ threadId, epoch, ids: confirmedTargetIds });
+    confirmedReplyTargets.value = {
+      threadId: threadId.value,
+      epoch,
+      ids: confirmedTargetIds,
+    };
   }
-  const acknowledgedIds = useRef(persistedIds);
-  acknowledgedIds.current = persistedIds;
-  const retiredHistoryEpoch = useRef({ threadId, epoch: historyEpoch });
-  useLayoutEffect(() => {
-    if (
-      retiredHistoryEpoch.current.threadId === threadId &&
-      retiredHistoryEpoch.current.epoch === historyEpoch
-    )
-      return;
-    retiredHistoryEpoch.current = { threadId, epoch: historyEpoch };
-    if (historyEpoch === 0) return;
-    setUnreadHistory(null);
-    setUnreadFailure(null);
-  }, [threadId, historyEpoch]);
-  const allMessages = useMemo(
-    () => [
-      ...persistedMessages,
-      ...optimistic
-        .filter((item) => item.threadId === threadId && !persistedIds.has(item.message.id))
-        .map((item) =>
-          item.message.replyToMessageId &&
-          (hiddenMessageIds.current.has(item.message.replyToMessageId) ||
-            (hiddenCount > (state.hiddenMessageIds?.length ?? 0) &&
-              !persistedIds.has(item.message.replyToMessageId) &&
-              !confirmedTargetIds.has(item.message.replyToMessageId)))
-            ? { ...item.message, replyTo: undefined }
-            : item.message,
-        ),
-    ],
-    [
-      persistedMessages,
-      optimistic,
-      threadId,
-      persistedIds,
-      hiddenCount,
-      state.hiddenMessageIds,
-      confirmedTargetIds,
-    ],
-  );
-  const live = state.activity ?? [];
-  const working = live.some((item) => !item.background);
-  const lastMessage = allMessages.at(-1);
-  const beforeLast = allMessages.at(-2);
-  const failureKind = lastMessage?.streamId?.split(':')[0];
-  const modelAdvice = failureKind !== 'offline-failure' || Boolean(state.configuration.modelIssue);
-  const modelFailed =
-    lastMessage?.role === 'assistant' &&
-    lastMessage.id !== recovered &&
-    (failureKind === 'model-failure' || failureKind === 'offline-failure') &&
-    beforeLast?.role === 'user' &&
-    beforeLast.turnId === lastMessage.turnId;
-  const failedRequest =
-    modelFailed &&
-    beforeLast &&
-    !beforeLast.attachments.length &&
-    !beforeLast.replyToMessageId &&
-    !beforeLast.choiceAnswer &&
-    !beforeLast.cardAnswer
-      ? beforeLast.text
-      : undefined;
-  const cardRecovery =
-    modelFailed && !state.configuration.modelIssue && describeModelFailure(lastMessage.text)
-      ? {
-          tryAgain: Boolean(failedRequest),
-          ...(modelAdvice && state.configuration.modelAlternative
-            ? { alternative: state.configuration.modelAlternative.label }
-            : {}),
-          disabled: recovering || working || sending,
-        }
-      : undefined;
-  const chatWork = connected
-    ? live.find((item) => !item.background && !item.taskId && !item.runId)
-    : undefined;
-  const lastOwner = allMessages.findLast((message) => message.role === 'user');
-  const routedWork =
-    !chat && !chatWork && lastOwner?.work?.kind === 'task' ? lastOwner.work : undefined;
-  const routedItem = routedWork
-    ? live.find(
-        (entry) =>
-          entry.taskId === routedWork.id &&
-          (entry.turnId === routedWork.turnId || entry.turnId === lastOwner!.turnId) &&
-          !allMessages.some(
-            (message) =>
-              message.role === 'assistant' &&
-              message.turnId === entry.turnId &&
-              message.createdAt > lastOwner!.createdAt,
-          ),
+  const acknowledgedIds = shallowRef(persistedIds.value);
+  const retiredHistoryEpoch = shallowRef({
+    threadId: threadId.value,
+    epoch: historyEpoch.value,
+  });
+  onChanges(
+    () => [threadId.value, historyEpoch.value],
+    () => {
+      if (
+        retiredHistoryEpoch.value.threadId === threadId.value &&
+        retiredHistoryEpoch.value.epoch === historyEpoch.value
       )
-    : undefined;
+        return;
+      retiredHistoryEpoch.value = {
+        threadId: threadId.value,
+        epoch: historyEpoch.value,
+      };
+      if (historyEpoch.value === 0) return;
+      unreadHistory.value = null;
+      unreadFailure.value = null;
+    },
+  );
+  const allMessages = computed(() => [
+    ...persistedMessages.value,
+    ...optimistic.value
+      .filter(
+        (item) => item.threadId === threadId.value && !persistedIds.value.has(item.message.id),
+      )
+      .map((item) =>
+        item.message.replyToMessageId &&
+        (hiddenMessageIds.value.has(item.message.replyToMessageId) ||
+          (hiddenCount.value > (props.state.hiddenMessageIds?.length ?? 0) &&
+            !persistedIds.value.has(item.message.replyToMessageId) &&
+            !confirmedTargetIds.value.has(item.message.replyToMessageId)))
+          ? {
+              ...item.message,
+              replyTo: undefined,
+            }
+          : item.message,
+      ),
+  ]);
+  const live = computed(() => props.state.activity ?? []);
+  const working = computed(() => live.value.some((item) => !item.background));
+  const lastMessage = computed(() => allMessages.value.at(-1));
+  const beforeLast = computed(() => allMessages.value.at(-2));
+  const failureKind = computed(() => lastMessage.value?.streamId?.split(':')[0]);
+  const modelAdvice = computed(
+    () => failureKind.value !== 'offline-failure' || Boolean(props.state.configuration.modelIssue),
+  );
+  const modelFailed = computed(
+    () =>
+      lastMessage.value?.role === 'assistant' &&
+      lastMessage.value.id !== recovered.value &&
+      (failureKind.value === 'model-failure' || failureKind.value === 'offline-failure') &&
+      beforeLast.value?.role === 'user' &&
+      beforeLast.value.turnId === lastMessage.value.turnId,
+  );
+  const failedRequest = computed(() =>
+    modelFailed.value &&
+    beforeLast.value &&
+    !beforeLast.value.attachments.length &&
+    !beforeLast.value.replyToMessageId &&
+    !beforeLast.value.choiceAnswer &&
+    !beforeLast.value.cardAnswer
+      ? beforeLast.value.text
+      : undefined,
+  );
+  const cardRecovery = computed(() =>
+    modelFailed.value &&
+    !props.state.configuration.modelIssue &&
+    lastMessage.value &&
+    describeModelFailure(lastMessage.value.text)
+      ? {
+          tryAgain: Boolean(failedRequest.value),
+          ...(modelAdvice.value && props.state.configuration.modelAlternative
+            ? {
+                alternative: props.state.configuration.modelAlternative.label,
+              }
+            : {}),
+          disabled: recovering.value || working.value || sending.value,
+        }
+      : undefined,
+  );
+  const chatWork = computed(() =>
+    connected.value
+      ? live.value.find((item) => !item.background && !item.taskId && !item.runId)
+      : undefined,
+  );
+  const lastOwner = computed(() =>
+    allMessages.value.findLast((message) => message.role === 'user'),
+  );
+  const routedWork = computed(() =>
+    !props.chat && !chatWork.value && lastOwner.value?.work?.kind === 'task'
+      ? lastOwner.value.work
+      : undefined,
+  );
+  const routedItem = computed(() => {
+    const current = routedWork.value;
+    return current
+      ? live.value.find(
+          (entry) =>
+            entry.taskId === current.id &&
+            (entry.turnId === current.turnId || entry.turnId === lastOwner.value!.turnId) &&
+            !allMessages.value.some(
+              (message) =>
+                message.role === 'assistant' &&
+                message.turnId === entry.turnId &&
+                message.createdAt > lastOwner.value!.createdAt,
+            ),
+        )
+      : undefined;
+  });
   const startedTask = (message: Message) =>
     message.role === 'assistant'
-      ? state.tasks?.find((task) => task.messageId === message.id)
+      ? props.state.tasks?.find((task) => task.messageId === message.id)
       : undefined;
   const approvalTask = (message: Message) =>
     message.approval && message.work?.kind === 'task'
-      ? state.tasks?.find((task) => task.id === message.work!.id)
+      ? props.state.tasks?.find((task) => task.id === message.work!.id)
       : undefined;
   const labelOf = (
     work: NonNullable<Message['work']>,
@@ -1189,17 +1346,26 @@ export function Chat({
     item: Activity | undefined,
   ): MessageWork => {
     const task =
-      work.kind === 'task' ? state.tasks?.find((entry) => entry.id === work.id) : undefined;
+      work.kind === 'task' ? props.state.tasks?.find((entry) => entry.id === work.id) : undefined;
     return {
       title: work.title,
       status,
-      ...(task?.status === 'done' ? { done: true } : {}),
+      ...(task?.status === 'done'
+        ? {
+            done: true,
+          }
+        : {}),
       live: item,
       ...(task?.messageId
         ? {
             onOpen: () => {
               const opened = !window.dispatchEvent(
-                new CustomEvent('nod:open-task', { detail: { taskId: task.id }, cancelable: true }),
+                new CustomEvent('nod:open-task', {
+                  detail: {
+                    taskId: task.id,
+                  },
+                  cancelable: true,
+                }),
               );
               if (!opened)
                 window.dispatchEvent(
@@ -1207,7 +1373,11 @@ export function Chat({
                     detail: {
                       messageId: task.messageId,
                       taskId: task.id,
-                      ...(chat ? { botId: chat.id } : {}),
+                      ...(props.chat
+                        ? {
+                            botId: props.chat.id,
+                          }
+                        : {}),
                     },
                   }),
                 );
@@ -1216,148 +1386,176 @@ export function Chat({
         : {}),
     };
   };
-  const routed = routedWork && routedItem ? labelOf(routedWork, 'working', routedItem) : undefined;
-  const lastChatWork = useRef<{ threadId: string; item: Activity } | null>(null);
-  if (chatWork) lastChatWork.current = { threadId, item: chatWork };
-  const finishing = lastChatWork.current?.threadId === threadId ? lastChatWork.current.item : null;
-  const finishingTurn = finishing && state.turns.find((turn) => turn.id === finishing.turnId);
-  const [expiredTurn, setExpiredTurn] = useState<string | null>(null);
-  const holding = Boolean(
-    connected &&
-    !stopping &&
-    !chatWork &&
-    finishing &&
-    expiredTurn !== finishing.turnId &&
-    (finishingTurn?.status === 'queued' || finishingTurn?.status === 'running') &&
-    !allMessages.some(
-      (message) =>
-        message.role === 'assistant' &&
-        message.turnId === finishing.turnId &&
-        Date.parse(message.createdAt) >= Date.parse(finishing.quietSince),
-    ),
-  );
-  useLayoutEffect(() => {
-    if (!chatWork && !holding) lastChatWork.current = null;
+  const routed = computed(() => {
+    const current = routedWork.value;
+    return current && routedItem.value ? labelOf(current, 'working', routedItem.value) : undefined;
   });
-  useEffect(() => {
-    if (!holding || !finishing) return;
-    const turnId = finishing.turnId;
-    const timer = window.setTimeout(() => setExpiredTurn(turnId), 6000);
-    return () => window.clearTimeout(timer);
-  }, [holding, finishing?.turnId]);
-  const [welcoming, setWelcoming] = useState(
-    () => !chat && allMessages.length === 0 && !working && state.configuration.llmReady,
+  const lastChatWork = shallowRef<{
+    threadId: string;
+    item: Activity;
+  } | null>(null);
+  const finishing = computed(() =>
+    lastChatWork.value?.threadId === threadId.value ? lastChatWork.value.item : null,
   );
-  useEffect(() => {
-    if (!welcoming) return;
+  const finishingTurn = computed(() => {
+    const current = finishing.value;
+    return current && props.state.turns.find((turn) => turn.id === current.turnId);
+  });
+  const expiredTurn = shallowRef<string | null>(null);
+
+  const holding = computed(() => {
+    const current = finishing.value;
+    return Boolean(
+      connected.value &&
+      !stopping.value &&
+      !chatWork.value &&
+      current &&
+      expiredTurn.value !== current.turnId &&
+      (finishingTurn.value?.status === 'queued' || finishingTurn.value?.status === 'running') &&
+      !allMessages.value.some(
+        (message) =>
+          message.role === 'assistant' &&
+          message.turnId === current.turnId &&
+          Date.parse(message.createdAt) >= Date.parse(current.quietSince),
+      ),
+    );
+  });
+  onEachRender(() => {
+    if (!chatWork.value && !holding.value) lastChatWork.value = null;
+  });
+  onChanges(
+    () => [holding.value, finishing.value?.turnId],
+    () => {
+      if (!holding.value || !finishing.value) return;
+      const turnId = finishing.value.turnId;
+      const timer = window.setTimeout(() => {
+        expiredTurn.value = turnId;
+      }, 6000);
+      return () => window.clearTimeout(timer);
+    },
+  );
+  const welcoming = shallowRef(
+    !props.chat &&
+      allMessages.value.length === 0 &&
+      !working.value &&
+      props.state.configuration.llmReady,
+  );
+
+  onMount(() => {
+    if (!welcoming.value) return;
     void post('/api/account/welcome', {})
-      .then(() => refresh())
+      .then(() => props.refresh())
       .catch((cause) => setError(errorMessage(cause)))
-      .finally(() => setWelcoming(false));
-  }, []);
-  const persistedStreams = useMemo(
-    () => new Set(allMessages.map((message) => message.streamId).filter(Boolean)),
-    [allMessages],
+      .finally(() => {
+        welcoming.value = false;
+      });
+  });
+  const persistedStreams = computed(
+    () => new Set(allMessages.value.map((message) => message.streamId).filter(Boolean)),
   );
-  const streamEntries = useMemo(
-    () => Object.entries(streams).filter(([id, value]) => value && !persistedStreams.has(id)),
-    [streams, persistedStreams],
+  const streamEntries = computed(() =>
+    Object.entries(props.streams).filter(([id, value]) => value && !persistedStreams.value.has(id)),
   );
-  const streamIds = new Set(streamEntries.map(([id]) => id));
-  const arrivals = useRef({ threadId, keys: new Set<string>() });
-  if (arrivals.current.threadId !== threadId) arrivals.current = { threadId, keys: new Set() };
+  const streamIds = computed(() => new Set(streamEntries.value.map(([id]) => id)));
+  const arrivals = shallowRef({
+    threadId: threadId.value,
+    keys: new Set<string>(),
+  });
   const arriving = (message: Message) => {
     const key = message.streamId ?? message.id;
     if (
       message.role === 'assistant' &&
-      (streamIds.has(key) ||
-        (finishing &&
-          message.turnId === finishing.turnId &&
-          Date.parse(message.createdAt) >= Date.parse(finishing.since)))
+      (streamIds.value.has(key) ||
+        (finishing.value &&
+          message.turnId === finishing.value.turnId &&
+          Date.parse(message.createdAt) >= Date.parse(finishing.value.since)))
     )
-      arrivals.current.keys.add(key);
-    return arrivals.current.keys.has(key);
+      arrivals.value.keys.add(key);
+    return arrivals.value.keys.has(key);
   };
-  for (const id of streamTimes.current.keys())
-    if (!streamIds.has(id)) streamTimes.current.delete(id);
-  const codeRequests = useMemo(
+  const codeRequests = computed(
     () =>
       new Set(
-        (state.verificationRequests ?? []).flatMap((request) => {
-          const target = allMessages.findLast(
+        (props.state.verificationRequests ?? []).flatMap((request) => {
+          const target = allMessages.value.findLast(
             (message) => message.role === 'assistant' && message.turnId === request.turnId,
           );
           return target ? [target.id] : [];
         }),
       ),
-    [state.verificationRequests, allMessages],
   );
-  const persistedDisplayMessages = useMemo(
-    () => allMessages.filter((message) => !message.cardAnswer),
-    [allMessages],
+  const persistedDisplayMessages = computed(() =>
+    allMessages.value.filter((message) => !message.cardAnswer),
   );
-  const streamingMessages = useMemo(
-    (): Message[] =>
-      streamEntries.map(([id, value]): Message => {
-        if (!streamTimes.current.has(id)) streamTimes.current.set(id, new Date().toISOString());
-        return {
-          id,
-          streamId: id,
-          role: 'assistant',
-          text: value,
-          turnId: null,
-          attachments: [],
-          createdAt: streamTimes.current.get(id)!,
-        };
-      }),
-    [streamEntries],
+  const streamingMessages = computed((): Message[] =>
+    streamEntries.value.map(([id, value]): Message => {
+      if (!streamTimes.value.has(id)) streamTimes.value.set(id, new Date().toISOString());
+      return {
+        id,
+        streamId: id,
+        role: 'assistant',
+        text: value,
+        turnId: null,
+        attachments: [],
+        createdAt: streamTimes.value.get(id)!,
+      };
+    }),
   );
-  const hasActiveStreams = streamingMessages.length > 0;
-  const visiblePersistedMessages = useMemo(() => {
-    const persistedUnreadIndex = persistedDisplayMessages.findIndex(
-      (message) => message.id === unreadBoundary,
+  const hasActiveStreams = computed(() => streamingMessages.value.length > 0);
+  const visiblePersistedMessages = computed(() => {
+    const persistedUnreadIndex = persistedDisplayMessages.value.findIndex(
+      (message) => message.id === unreadBoundary.value,
     );
     return persistedUnreadIndex > 0
       ? [
-          ...collapseScreenshotMessages(persistedDisplayMessages.slice(0, persistedUnreadIndex)),
-          ...collapseScreenshotMessages(persistedDisplayMessages.slice(persistedUnreadIndex)),
+          ...collapseScreenshotMessages(
+            persistedDisplayMessages.value.slice(0, persistedUnreadIndex),
+          ),
+          ...collapseScreenshotMessages(persistedDisplayMessages.value.slice(persistedUnreadIndex)),
         ]
-      : collapseScreenshotMessages(persistedDisplayMessages);
-  }, [persistedDisplayMessages, unreadBoundary]);
-  const visibleMessages = useMemo(
-    () =>
-      streamingMessages.length
-        ? [...visiblePersistedMessages, ...streamingMessages]
-        : visiblePersistedMessages,
-    [visiblePersistedMessages, streamingMessages],
+      : collapseScreenshotMessages(persistedDisplayMessages.value);
+  });
+  const visibleMessages = computed(() =>
+    streamingMessages.value.length
+      ? [...visiblePersistedMessages.value, ...streamingMessages.value]
+      : visiblePersistedMessages.value,
   );
-  const phoneOffer = state.phoneOffer;
-  const phoneOfferTurn = phoneOffer?.turnId;
-  const phoneOfferMessageId =
-    phoneOffer?.messageId ??
-    (phoneOfferTurn &&
-    !state.turns.some(
-      (turn) => turn.id === phoneOfferTurn && ['queued', 'running'].includes(turn.status),
-    )
-      ? visibleMessages.findLast(
-          (message) => message.role === 'assistant' && message.turnId === phoneOfferTurn,
-        )?.id
-      : undefined);
-  const cardChoices = useMemo(() => {
+  const phoneOffer = computed(() => props.state.phoneOffer);
+  const phoneOfferTurn = computed(() => phoneOffer.value?.turnId);
+  const phoneOfferMessageId = computed(
+    () =>
+      phoneOffer.value?.messageId ??
+      (phoneOfferTurn.value &&
+      !props.state.turns.some(
+        (turn) => turn.id === phoneOfferTurn.value && ['queued', 'running'].includes(turn.status),
+      )
+        ? visibleMessages.value.findLast(
+            (message) => message.role === 'assistant' && message.turnId === phoneOfferTurn.value,
+          )?.id
+        : undefined),
+  );
+  const cardChoices = computed(() => {
     const optionTexts = new Map<string, Set<string>>();
-    for (const message of visiblePersistedMessages) {
+    for (const message of visiblePersistedMessages.value) {
       if (message.role !== 'assistant' || !message.presentation || message.answerChoices) continue;
       const choices = presentationChoices(message.presentation);
       if (choices.length)
         optionTexts.set(
           message.id,
           new Set(
-            choices.map((choice, index) => choiceAnswerText([{ ...choice, id: String(index) }])),
+            choices.map((choice, index) =>
+              choiceAnswerText([
+                {
+                  ...choice,
+                  id: String(index),
+                },
+              ]),
+            ),
           ),
         );
     }
     const chosen = new Map<string, string>();
-    for (const message of visiblePersistedMessages)
+    for (const message of visiblePersistedMessages.value)
       if (
         message.role === 'user' &&
         message.replyTo?.role === 'assistant' &&
@@ -1367,177 +1565,216 @@ export function Chat({
       )
         chosen.set(message.replyTo.id, message.text);
     return chosen;
-  }, [visiblePersistedMessages]);
-  const lastOwnerIndex = useMemo(
-    () => visiblePersistedMessages.findLastIndex((message) => message.role === 'user'),
-    [visiblePersistedMessages],
+  });
+  const lastOwnerIndex = computed(() =>
+    visiblePersistedMessages.value.findLastIndex((message) => message.role === 'user'),
   );
-  const files = useMemo(
-    () => conversationFiles(visiblePersistedMessages),
-    [visiblePersistedMessages],
+  const files = computed(() => conversationFiles(visiblePersistedMessages.value));
+  const planning = computed(
+    () =>
+      props.state.planningTasks === true &&
+      !allMessages.value.some((message) => message.suggestions),
   );
-  const planning =
-    state.planningTasks === true && !allMessages.some((message) => message.suggestions);
-  const unseen = away
-    ? persistedMessages.filter(
-        (message) => message.role === 'assistant' && Date.parse(message.createdAt) > away.since,
-      ).length
-    : 0;
-  useLayoutEffect(() => {
-    const element = scroll.current;
-    const page = element?.parentElement;
-    if (!element || !page) return;
-    const update = () =>
-      page.style.setProperty(
-        '--chat-scrollbar-width',
-        `${Math.max(0, element.offsetWidth - element.clientWidth)}px`,
-      );
-    update();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
-    observer?.observe(element);
-    window.addEventListener('resize', update);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', update);
-    };
-  }, [visible]);
-  useLayoutEffect(() => {
-    const anchor = historyAnchor.current;
-    const element = scroll.current;
-    historyAnchor.current = null;
-    if (!anchor || !element || anchor.version !== historyVersion.current) return;
-    if (anchor.following || returning.current) element.scrollTop = element.scrollHeight;
-    else
-      restoreScrollPosition(element, {
-        ...anchor.position,
-        top: anchor.position.top + element.scrollHeight - anchor.height,
-      });
-    scrollSize.current = { content: element.scrollHeight, viewport: element.clientHeight };
-    updateAway();
-  }, [historyPage]);
-  useLayoutEffect(() => {
-    if (!foreground) return;
-    if (
-      unreadVisit &&
-      (readUnavailable || preserveUnreadPosition.current || unreadPositioned.current === 'target')
-    ) {
-      unreadPositioned.current = unreadVisit;
-      return;
-    }
-    if (
-      !unreadVisit ||
-      unreadPending ||
-      unreadPositioned.current === unreadVisit ||
-      focusTarget ||
-      focusLoading.current
-    )
-      return;
-    unreadPositioned.current = unreadVisit;
-    if (unreadBoundary && unreadDivider.current) {
-      stickToBottom.current = false;
-      unreadDivider.current.scrollIntoView({ block: 'start', behavior: 'instant' });
-      updateAway();
-    }
-  }, [
-    unreadVisit,
-    unreadBoundary,
-    unreadPending,
-    historyPage,
-    focusTarget,
-    readUnavailable,
-    foreground,
-  ]);
-  useLayoutEffect(() => {
-    if (unreadPending && unreadPositioned.current !== unreadVisit) return;
-    if (stickToBottom.current && !window.getSelection()?.toString())
-      bottom.current?.scrollIntoView({ behavior: 'instant', block: 'end' });
-    else updateAway();
-    reportRead();
-  }, [
-    state.messages,
-    state.activity,
-    holding,
-    streams,
-    sending,
-    optimistic,
-    visible,
-    focusTarget,
-    unreadPending,
-  ]);
-  useEffect(() => {
-    let frame = 0;
-    const update = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(reportRead);
-    };
-    update();
-    window.addEventListener('focus', update);
-    document.addEventListener('visibilitychange', update);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.removeEventListener('focus', update);
-      document.removeEventListener('visibilitychange', update);
-    };
-  }, [visible, threadId, onReadLatest, focusTarget]);
-  useEffect(() => {
-    const ids = new Set(state.messages.map((message) => message.id));
-    setOptimistic((current) => {
-      const next = current.filter(
-        (item) => item.threadId === threadId && !ids.has(item.message.id),
-      );
-      return next.length === current.length ? current : next;
-    });
-  }, [state.messages, threadId]);
-  useEffect(() => {
-    const retained = new Set(
-      optimistic.flatMap((item) =>
-        item.threadId === threadId && item.audio ? [item.audio.url] : [],
-      ),
-    );
-    for (const [id, url] of audioPreviews.current) {
-      if (retained.has(url)) continue;
-      URL.revokeObjectURL(url);
-      audioPreviews.current.delete(id);
-    }
-  }, [optimistic, threadId]);
-  useEffect(
-    () => () => {
-      for (const url of audioPreviews.current.values()) URL.revokeObjectURL(url);
-      audioPreviews.current.clear();
+  const unseen = computed(() => {
+    const current = away.value;
+    return current
+      ? persistedMessages.value.filter(
+          (message) =>
+            message.role === 'assistant' && Date.parse(message.createdAt) > current.since,
+        ).length
+      : 0;
+  });
+  onChanges(
+    () => [visible.value],
+    () => {
+      const element = scroll.value;
+      const page = element?.parentElement;
+      if (!element || !page) return;
+      const update = () =>
+        page.style.setProperty(
+          '--chat-scrollbar-width',
+          `${Math.max(0, element.offsetWidth - element.clientWidth)}px`,
+        );
+      update();
+      const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+      observer?.observe(element);
+      window.addEventListener('resize', update);
+      return () => {
+        observer?.disconnect();
+        window.removeEventListener('resize', update);
+      };
     },
-    [],
   );
-  useEffect(() => {
-    if (initializedThread.current === threadId) return;
-    initializedThread.current = threadId;
-    returnPosition.current = null;
-    focusRequest.current++;
-    setCanReturn(false);
-    historyVersion.current++;
-    cancelHistory();
-    historyReload.current?.controller.abort();
-    historyReload.current = null;
-    historyCursor.current = null;
-    focusLoading.current = false;
-    setHistoryError('');
-    setHistoryPage({ threadId, epoch: historyEpoch, messages: [] });
-    setLoadingHistory(false);
-    setAway(null);
-    setReplyTo(null);
-    setUnavailableQuestions(new Set());
-    setOptimistic([]);
-    sendQueue.current = Promise.resolve(true);
-    pendingSends.current = 0;
-    retry.current = null;
-    requestedSends.current = [];
-    setReplyNotice('');
-    composer.current?.clearText();
-    setSending(false);
-    setError('');
-    setStopping(false);
-    stickToBottom.current = true;
-  }, [threadId]);
-  useEffect(() => {
+  onChanges(
+    () => [historyPage.value],
+    () => {
+      const anchor = historyAnchor.value;
+      const element = scroll.value;
+      historyAnchor.value = null;
+      if (!anchor || !element || anchor.version !== historyVersion.value) return;
+      if (anchor.following || returning.value) element.scrollTop = element.scrollHeight;
+      else
+        restoreScrollPosition(element, {
+          ...anchor.position,
+          top: anchor.position.top + element.scrollHeight - anchor.height,
+        });
+      scrollSize.value = {
+        content: element.scrollHeight,
+        viewport: element.clientHeight,
+      };
+      updateAway();
+    },
+  );
+  onChanges(
+    () => [
+      unreadVisit.value,
+      unreadBoundary.value,
+      unreadPending.value,
+      historyPage.value,
+      focusTarget.value,
+      readUnavailable.value,
+      foreground.value,
+    ],
+    () => {
+      if (!foreground.value) return;
+      if (
+        unreadVisit.value &&
+        (readUnavailable.value ||
+          preserveUnreadPosition.value ||
+          unreadPositioned.value === 'target')
+      ) {
+        unreadPositioned.value = unreadVisit.value;
+        return;
+      }
+      if (
+        !unreadVisit.value ||
+        unreadPending.value ||
+        unreadPositioned.value === unreadVisit.value ||
+        focusTarget.value ||
+        focusLoading.value
+      )
+        return;
+      unreadPositioned.value = unreadVisit.value;
+      if (unreadBoundary.value && unreadDivider.value) {
+        stickToBottom.value = false;
+        unreadDivider.value.scrollIntoView({
+          block: 'start',
+          behavior: 'instant',
+        });
+        updateAway();
+      }
+    },
+  );
+  onChanges(
+    () => [
+      props.state.messages,
+      props.state.activity,
+      holding.value,
+      props.streams,
+      sending.value,
+      optimistic.value,
+      visible.value,
+      focusTarget.value,
+      unreadPending.value,
+    ],
+    () => {
+      if (unreadPending.value && unreadPositioned.value !== unreadVisit.value) return;
+      if (stickToBottom.value && !window.getSelection()?.toString())
+        bottom.value?.scrollIntoView({
+          behavior: 'instant',
+          block: 'end',
+        });
+      else updateAway();
+      reportRead();
+    },
+  );
+  onChanges(
+    () => [visible.value, threadId.value, props.onReadLatest, focusTarget.value],
+    () => {
+      let frame = 0;
+      const update = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(reportRead);
+      };
+      update();
+      window.addEventListener('focus', update);
+      document.addEventListener('visibilitychange', update);
+      return () => {
+        cancelAnimationFrame(frame);
+        window.removeEventListener('focus', update);
+        document.removeEventListener('visibilitychange', update);
+      };
+    },
+  );
+  onChanges(
+    () => [props.state.messages, threadId.value],
+    () => {
+      const ids = new Set(props.state.messages.map((message) => message.id));
+      setOptimistic((current) => {
+        const next = current.filter(
+          (item) => item.threadId === threadId.value && !ids.has(item.message.id),
+        );
+        return next.length === current.length ? current : next;
+      });
+    },
+  );
+  onChanges(
+    () => [optimistic.value, threadId.value],
+    () => {
+      const retained = new Set(
+        optimistic.value.flatMap((item) =>
+          item.threadId === threadId.value && item.audio ? [item.audio.url] : [],
+        ),
+      );
+      for (const [id, url] of audioPreviews.value) {
+        if (retained.has(url)) continue;
+        URL.revokeObjectURL(url);
+        audioPreviews.value.delete(id);
+      }
+    },
+  );
+  onMount(() => () => {
+    for (const url of audioPreviews.value.values()) URL.revokeObjectURL(url);
+    audioPreviews.value.clear();
+  });
+  onChanges(
+    () => [threadId.value],
+    () => {
+      if (initializedThread.value === threadId.value) return;
+      initializedThread.value = threadId.value;
+      returnPosition.value = null;
+      focusRequest.value++;
+      canReturn.value = false;
+      historyVersion.value++;
+      cancelHistory();
+      historyReload.value?.controller.abort();
+      historyReload.value = null;
+      historyCursor.value = null;
+      focusLoading.value = false;
+      historyError.value = '';
+      setHistoryPage({
+        threadId: threadId.value,
+        epoch: historyEpoch.value,
+        messages: [],
+      });
+      loadingHistory.value = false;
+      setAway(null);
+      setReplyTo(null);
+      setUnavailableQuestions(new Set());
+      setOptimistic([]);
+      sendQueue.value = Promise.resolve(true);
+      pendingSends.value = 0;
+      retry.value = null;
+      requestedSends.value = [];
+      replyNotice.value = '';
+      composer.value?.clearText();
+      sending.value = false;
+      setError('');
+      stopping.value = false;
+      stickToBottom.value = true;
+    },
+  );
+  onMount(() => {
     const url = new URL(window.location.href);
     if (url.pathname !== '/') return;
     const outcome = url.searchParams.get('connection');
@@ -1547,7 +1784,7 @@ export function Chat({
       slug && Object.hasOwn(integrationServices, slug)
         ? integrationServices[slug as keyof typeof integrationServices].name
         : 'App';
-    setConnectionNotice(
+    connectionNotice.value =
       outcome === 'continued'
         ? null
         : {
@@ -1558,52 +1795,60 @@ export function Chat({
                   ? `${name} connection cancelled. Try again in chat.`
                   : `${name} could not connect. Try again in chat.`,
             kind: outcome === 'connected' ? 'success' : 'error',
-          },
-    );
+          };
     url.searchParams.delete('connection');
     url.searchParams.delete('service');
     window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
-  }, []);
-  useEffect(() => {
-    if (connectionNotice?.kind !== 'success') return;
-    const timer = setTimeout(() => setConnectionNotice(null), 6000);
-    return () => clearTimeout(timer);
-  }, [connectionNotice]);
-  useEffect(() => {
+  });
+  onChanges(
+    () => [connectionNotice.value],
+    () => {
+      if (connectionNotice.value?.kind !== 'success') return;
+      const timer = setTimeout(() => {
+        connectionNotice.value = null;
+      }, 6000);
+      return () => clearTimeout(timer);
+    },
+  );
+  onMount(() => {
     const notice = (event: Event) => {
-      if (visibleRef.current) setError((event as CustomEvent<string>).detail);
+      if (visibleRef.value) setError((event as CustomEvent<string>).detail);
     };
     window.addEventListener('nod:file-notice', notice);
     return () => window.removeEventListener('nod:file-notice', notice);
-  }, []);
-  useEffect(() => {
+  });
+  onMount(() => {
     const focusMessage = (event: Event) => {
       const detail = (
-        event as CustomEvent<{ messageId?: unknown; taskId?: unknown; botId?: unknown }>
+        event as CustomEvent<{
+          messageId?: unknown;
+          taskId?: unknown;
+          botId?: unknown;
+        }>
       ).detail;
-      if ((detail?.botId ?? undefined) !== chat?.id) return;
+      if ((detail?.botId ?? undefined) !== props.chat?.id) return;
       if (typeof detail?.messageId === 'string') {
-        unreadPositioned.current = 'target';
-        const shown = Boolean(scroll.current?.getClientRects().length);
-        returnPosition.current = shown ? scrollPosition(scroll.current) : null;
+        unreadPositioned.value = 'target';
+        const shown = Boolean(scroll.value?.getClientRects().length);
+        returnPosition.value = shown ? scrollPosition(scroll.value) : null;
         cancelHistory();
         setFocusTarget(null);
-        focusLoading.current = true;
-        setCanReturn(shown);
-        const expectedThread = threadRef.current;
-        const expectedEpoch = hiddenHistory.current.epoch;
-        const version = ++focusRequest.current;
+        focusLoading.value = true;
+        canReturn.value = shown;
+        const expectedThread = threadRef.value;
+        const expectedEpoch = hiddenHistory.value.epoch;
+        const version = ++focusRequest.value;
         const id = detail.messageId;
         const taskId = typeof detail.taskId === 'string' ? detail.taskId : undefined;
-        void api<Message[]>(`/api/messages/around/${id}${aroundScope}`)
+        void api<Message[]>(`/api/messages/around/${id}${aroundScope.value}`)
           .then((messages) => {
             if (
-              expectedThread !== threadRef.current ||
-              expectedEpoch !== hiddenHistory.current.epoch ||
-              version !== focusRequest.current
+              expectedThread !== threadRef.value ||
+              expectedEpoch !== hiddenHistory.value.epoch ||
+              version !== focusRequest.value
             )
               return;
-            focusLoading.current = false;
+            focusLoading.value = false;
             setHistoryPage((current) => ({
               threadId: expectedThread,
               epoch: expectedEpoch,
@@ -1612,22 +1857,26 @@ export function Chat({
                   ? current.messages
                   : [],
                 messages,
-                hiddenMessageIds.current,
+                hiddenMessageIds.value,
               ),
               hasMore:
                 current.threadId === expectedThread && current.epoch === expectedEpoch
                   ? current.hasMore
                   : undefined,
             }));
-            setFocusTarget({ id, pages: 0, taskId });
+            setFocusTarget({
+              id,
+              pages: 0,
+              taskId,
+            });
           })
           .catch((cause) => {
             if (
-              expectedThread === threadRef.current &&
-              expectedEpoch === hiddenHistory.current.epoch &&
-              version === focusRequest.current
+              expectedThread === threadRef.value &&
+              expectedEpoch === hiddenHistory.value.epoch &&
+              version === focusRequest.value
             ) {
-              focusLoading.current = false;
+              focusLoading.value = false;
               setError(errorMessage(cause));
             }
           });
@@ -1635,59 +1884,82 @@ export function Chat({
     };
     window.addEventListener('nod:focus-message', focusMessage);
     return () => window.removeEventListener('nod:focus-message', focusMessage);
-  }, []);
-  useEffect(() => {
-    if (!visible || !focusTarget || loadingHistory) return;
-    if (hiddenIds.has(focusTarget.id)) {
-      setFocusTarget(null);
-      setCanReturn(false);
-      returnPosition.current = null;
-      return;
-    }
-    if (replyNeedsValidation(focusTarget.id)) return;
-    if (focusTarget.pages && historyError) {
-      setFocusTarget(null);
-      return;
-    }
-    const target = Array.from(
-      scroll.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? [],
-    ).find((element) => element.dataset.messageId === focusTarget.id);
-    if (target) {
-      stickToBottom.current = false;
-      const version = focusRequest.current;
-      const { taskId } = focusTarget;
-      requestAnimationFrame(() => {
-        if (version !== focusRequest.current || !target.isConnected) return;
-        target.scrollIntoView({ block: 'center', behavior: 'instant' });
-        if (
-          scroll.current &&
-          returnPosition.current &&
-          positionInView(scroll.current, returnPosition.current)
-        ) {
-          returnPosition.current = null;
-          setCanReturn(false);
-        }
-        target.focus({ preventScroll: true });
-        target.classList.add('message-focused');
-        setTimeout(() => target.classList.remove('message-focused'), 1600);
+  });
+  onChanges(
+    () => [
+      focusTarget.value,
+      loadingHistory.value,
+      historyPage.value,
+      hasEarlier.value,
+      historyError.value,
+      visible.value,
+    ],
+    () => {
+      if (!visible.value || !focusTarget.value || loadingHistory.value) return;
+      if (hiddenIds.value.has(focusTarget.value.id)) {
         setFocusTarget(null);
-        if (taskId)
-          window.dispatchEvent(
-            new CustomEvent('nod:open-task', { detail: { taskId }, cancelable: true }),
-          );
-      });
-      return;
-    }
-    if (hasEarlier && persistedMessages.length && focusTarget.pages < 5) {
-      setFocusTarget({ ...focusTarget, pages: focusTarget.pages + 1 });
-      void history();
-      return;
-    }
-    setFocusTarget(null);
-    setError('Could not find that message in this chat.');
-  }, [focusTarget, loadingHistory, historyPage, hasEarlier, historyError, visible]);
+        canReturn.value = false;
+        returnPosition.value = null;
+        return;
+      }
+      if (replyNeedsValidation(focusTarget.value.id)) return;
+      if (focusTarget.value.pages && historyError.value) {
+        setFocusTarget(null);
+        return;
+      }
+      const target = Array.from(
+        scroll.value?.querySelectorAll<HTMLElement>('[data-message-id]') ?? [],
+      ).find((element) => element.dataset.messageId === focusTarget.value?.id);
+      if (target) {
+        stickToBottom.value = false;
+        const version = focusRequest.value;
+        const { taskId } = focusTarget.value;
+        requestAnimationFrame(() => {
+          if (version !== focusRequest.value || !target.isConnected) return;
+          target.scrollIntoView({
+            block: 'center',
+            behavior: 'instant',
+          });
+          if (
+            scroll.value &&
+            returnPosition.value &&
+            positionInView(scroll.value, returnPosition.value)
+          ) {
+            returnPosition.value = null;
+            canReturn.value = false;
+          }
+          target.focus({
+            preventScroll: true,
+          });
+          target.classList.add('message-focused');
+          setTimeout(() => target.classList.remove('message-focused'), 1600);
+          setFocusTarget(null);
+          if (taskId)
+            window.dispatchEvent(
+              new CustomEvent('nod:open-task', {
+                detail: {
+                  taskId,
+                },
+                cancelable: true,
+              }),
+            );
+        });
+        return;
+      }
+      if (hasEarlier.value && persistedMessages.value.length && focusTarget.value.pages < 5) {
+        setFocusTarget({
+          ...focusTarget.value,
+          pages: focusTarget.value.pages + 1,
+        });
+        void history();
+        return;
+      }
+      setFocusTarget(null);
+      setError(chatText.couldNotFindThatMessageInThis);
+    },
+  );
   async function recover(selection?: ModelSelection) {
-    setRecovering(true);
+    recovering.value = true;
     try {
       if (selection)
         await api('/api/models/selection', {
@@ -1698,19 +1970,18 @@ export function Chat({
             effort: selection.effort,
           }),
         });
-      if (failedRequest) await send(failedRequest, [], null);
-      else setRecovered(lastMessage?.id);
+      if (failedRequest.value) await send(failedRequest.value, [], null);
+      else recovered.value = lastMessage.value?.id;
     } catch (error) {
       setError(errorMessage(error));
     } finally {
-      setRecovering(false);
+      recovering.value = false;
     }
   }
-
   async function send(
     value: string,
     attachments: Artifact[],
-    reply: ComposerReply | null | undefined = replyTo,
+    reply: ComposerReply | null | undefined = replyTo.value,
     source:
       | 'composer'
       | 'task_card'
@@ -1718,45 +1989,68 @@ export function Chat({
       | 'pass'
       | 'task_reply'
       | 'answer_choice'
-      | 'approval_card' = reply && reply.id === taskReply.current ? 'task_reply' : 'composer',
+      | 'approval_card' = reply && reply.id === taskReply.value ? 'task_reply' : 'composer',
     recording?: File,
     questionAnswer?: QuestionAnswer,
     displayText?: string,
-    approvalAnswer?: { approvalId: string; approved: boolean },
+    approvalAnswer?: {
+      approvalId: string;
+      approved: boolean;
+    },
     inlineError = false,
-  ): Promise<ComposerSendResult & { error?: string; questionUnavailable?: true }> {
-    if (welcoming) return { sent: false, restoreText: true };
-    if (value.trim().toLowerCase() === '/clear' && (attachments.length || recording)) {
-      setError('Send /clear as a text message without attachments or a recording.');
-      return { sent: false, restoreText: true, restoreRecording: true };
+  ): Promise<
+    ComposerSendResult & {
+      error?: string;
+      questionUnavailable?: true;
     }
-    unreadPositioned.current = currentUnreadVisit.current;
+  > {
+    if (welcoming.value)
+      return {
+        sent: false,
+        restoreText: true,
+      };
+    if (value.trim().toLowerCase() === '/clear' && (attachments.length || recording)) {
+      setError(chatText.sendClearAsATextMessageWithout);
+      return {
+        sent: false,
+        restoreText: true,
+        restoreRecording: true,
+      };
+    }
+    unreadPositioned.value = currentUnreadVisit.value;
     const replyId = reply?.id;
     questionAnswer ??=
       !approvalAnswer &&
       reply &&
-      !unavailableQuestions.has(reply.id) &&
+      !unavailableQuestions.value.has(reply.id) &&
       (reply.answerQuestion ||
-        allMessages.some((message) => message.id === replyId && message.answerChoicesPending) ||
-        state.pendingAnswerChoiceMessageIds?.includes(reply.id))
-        ? { custom: true }
+        allMessages.value.some(
+          (message) => message.id === replyId && message.answerChoicesPending,
+        ) ||
+        props.state.pendingAnswerChoiceMessageIds?.includes(reply.id))
+        ? {
+            custom: true,
+          }
         : undefined;
     const cardChoice =
       source === 'answer_choice' && !questionAnswer && !approvalAnswer && Boolean(replyId);
     const directAnswer = source === 'answer_choice' || source === 'approval_card';
     const silentError = directAnswer || inlineError;
     const captureAnalytics = analyticsForCurrentSession();
-    const sentThread = threadId;
-    const sentChatClearedAt = state.chatClearedAt ?? null;
-    const activeReply = { retired: false };
+    const sentThread = threadId.value;
+    const sentChatClearedAt = props.state.chatClearedAt ?? null;
+    const activeReply = {
+      retired: false,
+    };
     const replyRetired = () => activeReply.retired;
     const verificationRequests = (
       (questionAnswer && !('custom' in questionAnswer)) || approvalAnswer
         ? []
-        : (state.verificationRequests ?? [])
+        : (props.state.verificationRequests ?? [])
     ).filter(
       (request) =>
-        !reply || request.turnId === allMessages.find((message) => message.id === replyId)?.turnId,
+        !reply ||
+        request.turnId === allMessages.value.find((message) => message.id === replyId)?.turnId,
     );
     const explicitVerification =
       classifyVerificationReply(value).kind !== 'ordinary' || Boolean(securityCodeIn(value));
@@ -1766,12 +2060,12 @@ export function Chat({
         ? verificationRequests[0].id
         : undefined;
     let verificationStatus: SubmitMessageResponse['verificationStatus'];
-    const masked = 'Security code sent securely.';
+    const masked = chatText.securityCodeSentSecurely;
     const recordingKey = recording && recordingSource(recording);
-    if (recordingKey && !recordingIds.current.has(recordingKey))
-      recordingIds.current.set(recordingKey, crypto.randomUUID());
+    if (recordingKey && !recordingIds.value.has(recordingKey))
+      recordingIds.value.set(recordingKey, crypto.randomUUID());
     const attachmentIds = attachments.map((item) => item.id);
-    const recordingId = recordingKey ? recordingIds.current.get(recordingKey) : null;
+    const recordingId = recordingKey ? recordingIds.value.get(recordingKey) : null;
     const plainSignature = privateVerification
       ? null
       : JSON.stringify([value, attachmentIds, null, null, false, recordingId, null, displayText]);
@@ -1788,39 +2082,42 @@ export function Chat({
           displayText,
           approvalAnswer ?? null,
         ]);
-    if (privateVerification) retry.current = null;
+    if (privateVerification) retry.value = null;
     const unresolvedReply =
-      !reply &&
-      retry.current?.threadId === sentThread &&
-      (retry.current.replyId || retry.current.retired)
-        ? retry.current
+      !reply && retry.value?.threadId === sentThread && (retry.value.replyId || retry.value.retired)
+        ? retry.value
         : null;
     if (unresolvedReply) {
-      if (acknowledgedIds.current.has(unresolvedReply.id) || unresolvedReply.warned)
-        retry.current = null;
+      if (acknowledgedIds.value.has(unresolvedReply.id) || unresolvedReply.warned)
+        retry.value = null;
       else {
-        retry.current = { ...unresolvedReply, warned: true };
-        setError(
-          'The previous reply may have been sent. Check this chat before sending a new message.',
-        );
-        return { sent: false, restoreText: true, restoreRecording: true };
+        retry.value = {
+          ...unresolvedReply,
+          warned: true,
+        };
+        setError(chatText.thePreviousReplyMayHaveBeenSent);
+        return {
+          sent: false,
+          restoreText: true,
+          restoreRecording: true,
+        };
       }
     }
     const previousAttempt =
       signature !== null &&
-      retry.current?.threadId === sentThread &&
-      retry.current.retired !== true &&
-      retry.current.signature === signature
-        ? retry.current
+      retry.value?.threadId === sentThread &&
+      retry.value.retired !== true &&
+      retry.value.signature === signature
+        ? retry.value
         : null;
     const id = previousAttempt?.id ?? crypto.randomUUID();
     const submittedRecording = previousAttempt?.recording ?? recording;
     let audio: ImagePreview | undefined;
     if (submittedRecording && !privateVerification) {
-      const previousUrl = audioPreviews.current.get(id);
+      const previousUrl = audioPreviews.value.get(id);
       if (previousUrl) URL.revokeObjectURL(previousUrl);
       const url = URL.createObjectURL(submittedRecording);
-      audioPreviews.current.set(id, url);
+      audioPreviews.value.set(id, url);
       audio = {
         id,
         name: submittedRecording.name,
@@ -1829,14 +2126,14 @@ export function Chat({
         url,
       };
     }
-    const previous = sendQueue.current;
+    const previous = sendQueue.value;
     let finished!: (sent: boolean) => void;
-    sendQueue.current = new Promise<boolean>((resolve) => {
+    sendQueue.value = new Promise<boolean>((resolve) => {
       finished = resolve;
     });
-    const sequence = ++sendCount.current;
-    pendingSends.current++;
-    outstandingSends.current++;
+    const sequence = ++sendCount.value;
+    pendingSends.value++;
+    outstandingSends.value++;
     let failed = false;
     let retryableFailure = false;
     let questionUnavailable = false;
@@ -1844,42 +2141,65 @@ export function Chat({
     let responseConflict = false;
     let submittedBody = previousAttempt?.body;
     if (reply && !directAnswer) {
-      taskReply.current = null;
+      taskReply.value = null;
       setReplyTo(null);
     }
     const message: Message = {
       id,
       role: 'user',
       text: privateVerification ? masked : value,
-      ...(!privateVerification && displayText ? { displayText } : {}),
+      ...(!privateVerification && displayText
+        ? {
+            displayText,
+          }
+        : {}),
       attachments,
       turnId: null,
       createdAt: new Date().toISOString(),
       ...((questionAnswer || approvalAnswer) && value.trim() && !attachments.length && !recording
-        ? { cardAnswer: true as const }
+        ? {
+            cardAnswer: true as const,
+          }
         : {}),
-      ...(cardChoice ? { cardChoice: true as const } : {}),
+      ...(cardChoice
+        ? {
+            cardChoice: true as const,
+          }
+        : {}),
       ...(reply
         ? {
             replyToMessageId: reply.id,
-            replyTo: { id: reply.id, role: reply.role, text: reply.text, isQuote: reply.isQuote },
+            replyTo: {
+              id: reply.id,
+              role: reply.role,
+              text: reply.text,
+              isQuote: reply.isQuote,
+            },
           }
         : {}),
     };
     setOptimistic((current) => [
       ...current.filter((item) => item.message.id !== id),
-      { threadId: sentThread, message, audio },
+      {
+        threadId: sentThread,
+        message,
+        audio,
+      },
     ]);
-    historyVersion.current++;
-    setLoadingHistory(false);
-    setSending(true);
+    historyVersion.value++;
+    loadingHistory.value = false;
+    sending.value = true;
     if (!silentError) setError('');
-    stickToBottom.current = true;
-    const seenMessageId = persistedMessages.findLast((item) => item.role === 'assistant')?.id;
+    stickToBottom.value = true;
+    const seenMessageId = persistedMessages.value.findLast((item) => item.role === 'assistant')?.id;
     if (replyId) {
-      const sends = activeReplySends.current.get(replyId) ?? new Set<{ retired: boolean }>();
+      const sends =
+        activeReplySends.value.get(replyId) ??
+        new Set<{
+          retired: boolean;
+        }>();
       sends.add(activeReply);
-      activeReplySends.current.set(replyId, sends);
+      activeReplySends.value.set(replyId, sends);
     }
     try {
       if (!(await previous)) {
@@ -1891,21 +2211,30 @@ export function Chat({
           restoreRecording: !privateVerification,
         };
       }
-      if (!replyId && (clearedHistory.current.at ?? null) !== sentChatClearedAt) {
+      if (!replyId && (clearedHistory.value.at ?? null) !== sentChatClearedAt) {
         failed = true;
-        retry.current = null;
-        if (recordingKey) recordingIds.current.delete(recordingKey);
+        retry.value = null;
+        if (recordingKey) recordingIds.value.delete(recordingKey);
         setOptimistic((current) => current.filter((item) => item.message.id !== id));
-        setError('This message was cancelled when the chat was cleared.');
-        return { sent: false, restoreText: true, restoreRecording: true };
+        setError(chatText.thisMessageWasCancelledWhenTheChat);
+        return {
+          sent: false,
+          restoreText: true,
+          restoreRecording: true,
+        };
       }
-      if (replyId && (hiddenMessageIds.current.has(replyId) || replyRetired())) {
+      if (replyId && (hiddenMessageIds.value.has(replyId) || replyRetired())) {
         failed = true;
-        retry.current = previousAttempt
-          ? { ...previousAttempt, replyId: undefined, body: undefined, retired: true }
+        retry.value = previousAttempt
+          ? {
+              ...previousAttempt,
+              replyId: undefined,
+              body: undefined,
+              retired: true,
+            }
           : null;
         setOptimistic((current) => current.filter((item) => item.message.id !== id));
-        setError('The reply is unavailable in this conversation.');
+        setError(chatText.theReplyIsUnavailableInThisConversation);
         return {
           sent: false,
           restoreText: !privateVerification || !explicitVerification,
@@ -1913,62 +2242,114 @@ export function Chat({
         };
       }
       if (replyId && replyNeedsValidation(replyId)) {
-        const expectedEpoch = hiddenHistory.current.epoch;
+        const expectedEpoch = hiddenHistory.value.epoch;
         try {
           const nearby = await api<Message[]>(
-            `/api/messages/around/${encodeURIComponent(replyId)}${aroundScope}`,
-            { signal: AbortSignal.timeout(15_000) },
+            `/api/messages/around/${encodeURIComponent(replyId)}${aroundScope.value}`,
+            {
+              signal: AbortSignal.timeout(15_000),
+            },
           );
-          if (threadRef.current !== sentThread) return { sent: true };
-          if (hiddenHistory.current.epoch !== expectedEpoch) {
+          if (threadRef.value !== sentThread)
+            return {
+              sent: true,
+            };
+          if (hiddenHistory.value.epoch !== expectedEpoch) {
             failed = true;
             setOptimistic((current) => current.filter((item) => item.message.id !== id));
-            setError('The reply changed while sending. Try again.');
-            return { sent: false, restoreText: true, restoreRecording: true };
+            setError(chatText.theReplyChangedWhileSendingTryAgain);
+            return {
+              sent: false,
+              restoreText: true,
+              restoreRecording: true,
+            };
           }
           if (!nearby.some((message) => message.id === replyId)) {
             replyUnavailable = true;
             retireReplyTarget(replyId);
           } else confirmReplyTarget(replyId, expectedEpoch);
         } catch (cause) {
-          if (threadRef.current !== sentThread) return { sent: true };
+          if (threadRef.value !== sentThread)
+            return {
+              sent: true,
+            };
           if (cause instanceof ApiError && cause.status === 404) {
             replyUnavailable = true;
             retireReplyTarget(replyId);
           } else setError(errorMessage(cause));
           failed = true;
           setOptimistic((current) => current.filter((item) => item.message.id !== id));
-          if (replyUnavailable) setError('The reply is unavailable in this conversation.');
-          return { sent: false, restoreText: true, restoreRecording: true };
+          if (replyUnavailable) setError(chatText.theReplyIsUnavailableInThisConversation);
+          return {
+            sent: false,
+            restoreText: true,
+            restoreRecording: true,
+          };
         }
         if (replyUnavailable) {
           failed = true;
           setOptimistic((current) => current.filter((item) => item.message.id !== id));
-          setError('The reply is unavailable in this conversation.');
-          return { sent: false, restoreText: true, restoreRecording: true };
+          setError(chatText.theReplyIsUnavailableInThisConversation);
+          return {
+            sent: false,
+            restoreText: true,
+            restoreRecording: true,
+          };
         }
       }
       const messageBody =
         submittedBody ??
         JSON.stringify({
           threadId: sentThread,
-          ...(chat ? { botId: chat.id } : {}),
+          ...(props.chat
+            ? {
+                botId: props.chat.id,
+              }
+            : {}),
           chatClearedAt: sentChatClearedAt,
           clientMessageId: id,
           text: value,
-          ...(displayText ? { displayText } : {}),
+          ...(displayText
+            ? {
+                displayText,
+              }
+            : {}),
           attachmentIds,
           ...(replyId
             ? {
                 replyToMessageId: replyId,
-                ...(reply?.isQuote ? { replyQuote: reply.text.slice(0, 4000) } : {}),
+                ...(reply?.isQuote
+                  ? {
+                      replyQuote: reply.text.slice(0, 4000),
+                    }
+                  : {}),
               }
             : {}),
-          ...(seenMessageId ? { seenMessageId } : {}),
-          ...(verificationRequestId ? { verificationRequestId } : {}),
-          ...(questionAnswer ? { questionAnswer } : {}),
-          ...(cardChoice ? { cardChoice: true } : {}),
-          ...(approvalAnswer ? { approvalAnswer } : {}),
+          ...(seenMessageId
+            ? {
+                seenMessageId,
+              }
+            : {}),
+          ...(verificationRequestId
+            ? {
+                verificationRequestId,
+              }
+            : {}),
+          ...(questionAnswer
+            ? {
+                questionAnswer,
+              }
+            : {}),
+          ...(cardChoice
+            ? {
+                cardChoice: true,
+              }
+            : {}),
+          ...(approvalAnswer
+            ? {
+                approvalAnswer,
+              }
+            : {}),
         });
       submittedBody = messageBody;
       let body: string | FormData = messageBody;
@@ -1980,7 +2361,11 @@ export function Chat({
       const response = await apiResponse(recording ? '/api/messages/audio' : '/api/messages', {
         method: 'POST',
         credentials: 'same-origin',
-        headers: recording ? undefined : { 'Content-Type': 'application/json' },
+        headers: recording
+          ? undefined
+          : {
+              'Content-Type': 'application/json',
+            },
         body,
       });
       const result = (await response
@@ -2008,12 +2393,15 @@ export function Chat({
           Boolean((questionAnswer || approvalAnswer) && replyId) &&
           !privateVerification;
         if (response.status === 409 && verificationStatus === undefined)
-          void refresh().catch(() => {});
+          void props.refresh().catch(() => {});
         throw await responseError(response);
       }
-      if (threadRef.current !== sentThread) return { sent: true };
+      if (threadRef.value !== sentThread)
+        return {
+          sent: true,
+        };
       if (result.messageId !== id || typeof result.turnId !== 'string')
-        throw new Error('The message could not be confirmed. Try sending it again.');
+        throw new Error(chatText.theMessageCouldNotBeConfirmedTrySending);
       const turnId = result.turnId;
       if (!privateVerification)
         captureAnalytics('chat_message_sent', {
@@ -2028,7 +2416,7 @@ export function Chat({
           : privateVerification
             ? masked
             : message.text;
-      retry.current = null;
+      retry.value = null;
       setOptimistic((current) =>
         current.map((item) =>
           item.message.id === id
@@ -2044,14 +2432,24 @@ export function Chat({
                   turnId,
                   text: messageText,
                   ...(privateVerification
-                    ? { displayText: undefined }
+                    ? {
+                        displayText: undefined,
+                      }
                     : typeof result.displayText === 'string'
-                      ? { displayText: result.displayText }
+                      ? {
+                          displayText: result.displayText,
+                        }
                       : {}),
                   ...(typeof result.audioCaption === 'string'
-                    ? { audioCaption: result.audioCaption }
+                    ? {
+                        audioCaption: result.audioCaption,
+                      }
                     : {}),
-                  ...(result.attachments ? { attachments: result.attachments } : {}),
+                  ...(result.attachments
+                    ? {
+                        attachments: result.attachments,
+                      }
+                    : {}),
                 },
               }
             : item,
@@ -2059,26 +2457,42 @@ export function Chat({
       );
       if (verificationStatus === 'unavailable')
         setError(verificationFailure(verificationStatus, false));
-      await refresh().catch(() => {});
-      return { sent: true };
+      await props.refresh().catch(() => {});
+      return {
+        sent: true,
+      };
     } catch (cause) {
-      if (threadRef.current !== sentThread) return { sent: true };
-      const acknowledged = acknowledgedIds.current.has(id);
+      if (threadRef.value !== sentThread)
+        return {
+          sent: true,
+        };
+      const acknowledged = acknowledgedIds.value.has(id);
       if (acknowledged && !responseConflict) {
-        retry.current = null;
-        return { sent: true };
+        retry.value = null;
+        return {
+          sent: true,
+        };
       }
       failed = true;
       const retiredReply = Boolean(
-        replyId && (replyUnavailable || hiddenMessageIds.current.has(replyId) || replyRetired()),
+        replyId && (replyUnavailable || hiddenMessageIds.value.has(replyId) || replyRetired()),
       );
       if (questionUnavailable && replyId && !retiredReply) {
-        retry.current = null;
+        retry.value = null;
         setOptimistic((current) => current.filter((item) => item.message.id !== id));
         setUnavailableQuestions((current) => new Set([...current, replyId]));
-        if (reply) reply = { ...reply, answerQuestion: undefined };
+        if (reply)
+          reply = {
+            ...reply,
+            answerQuestion: undefined,
+          };
         setReplyTo((current) =>
-          current?.id === replyId ? { ...current, answerQuestion: undefined } : current,
+          current?.id === replyId
+            ? {
+                ...current,
+                answerQuestion: undefined,
+              }
+            : current,
         );
         return {
           sent: false,
@@ -2088,9 +2502,9 @@ export function Chat({
         };
       }
       if (retryableFailure && recordingKey && !retiredReply)
-        recordingIds.current.delete(recordingKey);
+        recordingIds.value.delete(recordingKey);
       if (retiredReply && replyId) retireReplyTarget(replyId);
-      retry.current =
+      retry.value =
         responseConflict && acknowledged
           ? null
           : retiredReply &&
@@ -2127,11 +2541,14 @@ export function Chat({
       setOptimistic((current) => current.filter((item) => item.message.id !== id));
       const failure = privateVerification
         ? attachments.length
-          ? 'Send the security code by itself, without attachments.'
+          ? chatText.sendTheSecurityCodeByItselfWithoutAttachments
           : verificationFailure(verificationStatus, verificationRequests.length > 1)
         : errorMessage(cause);
       if (!silentError) setError(failure);
-      captureAnalytics('ui_error', { area: 'chat', action: 'send' });
+      captureAnalytics('ui_error', {
+        area: 'chat',
+        action: 'send',
+      });
       return {
         sent: false,
         restoreText: !privateVerification || !explicitVerification,
@@ -2140,384 +2557,432 @@ export function Chat({
       };
     } finally {
       if (replyId) {
-        const sends = activeReplySends.current.get(replyId);
+        const sends = activeReplySends.value.get(replyId);
         sends?.delete(activeReply);
-        if (!sends?.size) activeReplySends.current.delete(replyId);
+        if (!sends?.size) activeReplySends.value.delete(replyId);
       }
-      outstandingSends.current--;
+      outstandingSends.value--;
       finished(!failed);
       if (
         failed &&
         reply &&
         !directAnswer &&
         !replyUnavailable &&
-        !hiddenMessageIds.current.has(reply.id) &&
+        !hiddenMessageIds.value.has(reply.id) &&
         !replyRetired() &&
-        sequence === sendCount.current
+        sequence === sendCount.value
       )
         setReplyTo((current) => current ?? reply);
-      if (threadRef.current === sentThread && --pendingSends.current === 0) {
-        sendQueue.current = Promise.resolve(true);
-        setSending(false);
+      if (threadRef.value === sentThread && --pendingSends.value === 0) {
+        sendQueue.value = Promise.resolve(true);
+        sending.value = false;
       }
     }
   }
-  useEffect(() => {
-    if (!requestedMessage || !state.configuration.llmReady || welcoming) return;
-    if (handledRequest.current === requestedMessage.id) return;
-    handledRequest.current = requestedMessage.id;
-    onRequestHandled?.(requestedMessage.id);
-    setReplyTo(null);
-    const requestedThread = threadId;
-    const request: { text: string; result?: ComposerSendResult } = {
-      text: requestedMessage.text,
-    };
-    requestedSends.current.push(request);
-    void send(requestedMessage.text, [], null, 'ask_nod').then((result) => {
-      if (threadRef.current !== requestedThread) return;
-      request.result = result;
-      if (requestedSends.current.some((item) => !item.result)) return;
-      const unsent = requestedSends.current
-        .filter((item) => item.result && !item.result.sent && item.result.restoreText)
-        .map((item) => item.text);
-      requestedSends.current = [];
-      if (unsent.length) composer.current?.prependText(unsent.join('\n\n'));
-      composer.current?.focus();
-    });
-  }, [requestedMessage, state.configuration.llmReady, welcoming]);
+  onChanges(
+    () => [props.requestedMessage, props.state.configuration.llmReady, welcoming.value],
+    () => {
+      if (!props.requestedMessage || !props.state.configuration.llmReady || welcoming.value) return;
+      if (handledRequest.value === props.requestedMessage.id) return;
+      handledRequest.value = props.requestedMessage.id;
+      props.onRequestHandled?.(props.requestedMessage.id);
+      setReplyTo(null);
+      const requestedThread = threadId.value;
+      const request: {
+        text: string;
+        result?: ComposerSendResult;
+      } = {
+        text: props.requestedMessage.text,
+      };
+      requestedSends.value.push(request);
+      void send(props.requestedMessage.text, [], null, 'ask_nod').then((result) => {
+        if (threadRef.value !== requestedThread) return;
+        request.result = result;
+        if (requestedSends.value.some((item) => !item.result)) return;
+        const unsent = requestedSends.value
+          .filter((item) => item.result && !item.result.sent && item.result.restoreText)
+          .map((item) => item.text);
+        requestedSends.value = [];
+        if (unsent.length) composer.value?.prependText(unsent.join('\n\n'));
+        composer.value?.focus();
+      });
+    },
+  );
   function cancelHistory() {
-    const request = historyRequest.current;
+    const request = historyRequest.value;
     if (!request) return;
     request.controller.abort();
-    historyRequest.current = null;
-    if (historyCursor.current === request.cursor) historyCursor.current = null;
-    historyAnchor.current = null;
-    setLoadingHistory(false);
+    historyRequest.value = null;
+    if (historyCursor.value === request.cursor) historyCursor.value = null;
+    historyAnchor.value = null;
+    loadingHistory.value = false;
   }
-  useEffect(() => {
-    if (historyEpoch === 0 || hiddenHistory.current.threadId !== threadId) return;
-    historyVersion.current++;
-    cancelHistory();
-    historyReload.current?.controller.abort();
-    historyReload.current = null;
-    historyCursor.current = null;
-    historyAnchor.current = null;
-    focusRequest.current++;
-    focusLoading.current = false;
-    setHistoryError('');
-    setHistoryPage({ threadId, epoch: historyEpoch, messages: [] });
-    const oldest = hiddenHistory.current.oldest;
-    if (!oldest) return;
-    const controller = new AbortController();
-    const request = { epoch: historyEpoch, controller };
-    historyReload.current = request;
-    setLoadingHistory(true);
-    void (async () => {
-      let before = state.messages[0];
-      let messages: Message[] = [];
-      let hasMore = false;
-      for (let page = 0; before && page < 5; page++) {
-        const query = new URLSearchParams({
-          threadId,
-          before: before.createdAt,
-          beforeId: before.id,
-        });
-        const result = await api<MessageHistoryPage>(`${messagesUrl}?${query}`, {
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted || hiddenHistory.current.epoch !== historyEpoch) return;
-        messages = mergeMessages(messages, result.messages, hiddenMessageIds.current);
-        hasMore = result.hasMore;
-        const first = messages[0];
-        if (!first || !hasMore || atOrBefore(first, oldest) || atOrBefore(before, first)) break;
-        before = first;
-      }
-      if (controller.signal.aborted || hiddenHistory.current.epoch !== historyEpoch) return;
-      setHistoryPage((current) => ({
-        threadId,
-        epoch: historyEpoch,
-        messages: mergeMessages(
-          current.threadId === threadId && current.epoch === historyEpoch ? current.messages : [],
-          messages,
-          hiddenMessageIds.current,
-        ),
-        hasMore,
-      }));
-    })()
-      .catch((cause) => {
-        if (!controller.signal.aborted && hiddenHistory.current.epoch === historyEpoch)
-          setHistoryError(errorMessage(cause));
-      })
-      .finally(() => {
-        if (historyReload.current !== request) return;
-        historyReload.current = null;
-        if (hiddenHistory.current.epoch === historyEpoch) setLoadingHistory(false);
+  onChanges(
+    () => [historyEpoch.value, threadId.value],
+    () => {
+      if (historyEpoch.value === 0 || hiddenHistory.value.threadId !== threadId.value) return;
+      historyVersion.value++;
+      cancelHistory();
+      historyReload.value?.controller.abort();
+      historyReload.value = null;
+      historyCursor.value = null;
+      historyAnchor.value = null;
+      focusRequest.value++;
+      focusLoading.value = false;
+      historyError.value = '';
+      setHistoryPage({
+        threadId: threadId.value,
+        epoch: historyEpoch.value,
+        messages: [],
       });
-    return () => controller.abort();
-  }, [historyEpoch, threadId]);
-  useEffect(() => {
-    if (hiddenCount <= (state.hiddenMessageIds?.length ?? 0)) return;
-    const targets = new Set([
-      replyTo?.id,
-      taskReply.current,
-      retry.current?.replyId,
-      focusTarget?.id,
-      ...optimistic
-        .filter((item) => item.threadId === threadId)
-        .map((item) => item.message.replyTo?.id),
-    ]);
-    const unchecked = [...targets].filter((id): id is string =>
-      Boolean(id && replyNeedsValidation(id) && !replyValidationFailed(id)),
-    );
-    if (!unchecked.length) return;
-    const controller = new AbortController();
-    const focusVersion = focusRequest.current;
-    for (const id of unchecked)
-      void api<Message[]>(`/api/messages/around/${encodeURIComponent(id)}${aroundScope}`, {
-        signal: controller.signal,
-      })
-        .then((messages) => {
-          if (
-            controller.signal.aborted ||
-            threadRef.current !== threadId ||
-            hiddenHistory.current.epoch !== historyEpoch
-          )
-            return;
-          if (!messages.some((message) => message.id === id)) {
-            retireReplyTarget(id);
-            return;
-          }
-          confirmReplyTarget(id, historyEpoch);
-          if (
-            (focusTarget?.id === id && focusRequest.current === focusVersion) ||
-            replyTo?.id === id
-          )
-            setHistoryPage((current) => ({
-              threadId,
-              epoch: historyEpoch,
-              messages: mergeMessages(
-                current.threadId === threadId && current.epoch === historyEpoch
-                  ? current.messages
-                  : [],
-                messages,
-                hiddenMessageIds.current,
-              ),
-              hasMore:
-                current.threadId === threadId && current.epoch === historyEpoch
-                  ? current.hasMore
-                  : undefined,
-            }));
-        })
+      const oldest = hiddenHistory.value.oldest;
+      if (!oldest) return;
+      const controller = new AbortController();
+      const request = {
+        epoch: historyEpoch.value,
+        controller,
+      };
+      historyReload.value = request;
+      loadingHistory.value = true;
+      void (async () => {
+        let before = props.state.messages[0];
+        let messages: Message[] = [];
+        let hasMore = false;
+        for (let page = 0; before && page < 5; page++) {
+          const query = new URLSearchParams({
+            threadId: threadId.value,
+            before: before.createdAt,
+            beforeId: before.id,
+          });
+          const result = await api<MessageHistoryPage>(`${messagesUrl.value}?${query}`, {
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted || hiddenHistory.value.epoch !== historyEpoch.value) return;
+          messages = mergeMessages(messages, result.messages, hiddenMessageIds.value);
+          hasMore = result.hasMore;
+          const first = messages[0];
+          if (!first || !hasMore || atOrBefore(first, oldest) || atOrBefore(before, first)) break;
+          before = first;
+        }
+        if (controller.signal.aborted || hiddenHistory.value.epoch !== historyEpoch.value) return;
+        setHistoryPage((current) => ({
+          threadId: threadId.value,
+          epoch: historyEpoch.value,
+          messages: mergeMessages(
+            current.threadId === threadId.value && current.epoch === historyEpoch.value
+              ? current.messages
+              : [],
+            messages,
+            hiddenMessageIds.value,
+          ),
+          hasMore,
+        }));
+      })()
         .catch((cause) => {
+          if (!controller.signal.aborted && hiddenHistory.value.epoch === historyEpoch.value)
+            historyError.value = errorMessage(cause);
+        })
+        .finally(() => {
+          if (historyReload.value !== request) return;
+          historyReload.value = null;
+          if (hiddenHistory.value.epoch === historyEpoch.value) loadingHistory.value = false;
+        });
+      return () => controller.abort();
+    },
+  );
+  onChanges(
+    () => [
+      threadId.value,
+      hiddenCount.value,
+      historyEpoch.value,
+      replyTo.value?.id,
+      failedReplyValidation.value,
+      retry.value?.replyId,
+      focusTarget.value?.id,
+      optimistic.value,
+    ],
+    () => {
+      if (hiddenCount.value <= (props.state.hiddenMessageIds?.length ?? 0)) return;
+      const targets = new Set([
+        replyTo.value?.id,
+        taskReply.value,
+        retry.value?.replyId,
+        focusTarget.value?.id,
+        ...optimistic.value
+          .filter((item) => item.threadId === threadId.value)
+          .map((item) => item.message.replyTo?.id),
+      ]);
+      const unchecked = [...targets].filter((id): id is string =>
+        Boolean(id && replyNeedsValidation(id) && !replyValidationFailed(id)),
+      );
+      if (!unchecked.length) return;
+      const controller = new AbortController();
+      const focusVersion = focusRequest.value;
+      for (const id of unchecked)
+        void api<Message[]>(`/api/messages/around/${encodeURIComponent(id)}${aroundScope.value}`, {
+          signal: controller.signal,
+        })
+          .then((messages) => {
+            if (
+              controller.signal.aborted ||
+              threadRef.value !== threadId.value ||
+              hiddenHistory.value.epoch !== historyEpoch.value
+            )
+              return;
+            if (!messages.some((message) => message.id === id)) {
+              retireReplyTarget(id);
+              return;
+            }
+            confirmReplyTarget(id, historyEpoch.value);
+            if (
+              (focusTarget.value?.id === id && focusRequest.value === focusVersion) ||
+              replyTo.value?.id === id
+            )
+              setHistoryPage((current) => ({
+                threadId: threadId.value,
+                epoch: historyEpoch.value,
+                messages: mergeMessages(
+                  current.threadId === threadId.value && current.epoch === historyEpoch.value
+                    ? current.messages
+                    : [],
+                  messages,
+                  hiddenMessageIds.value,
+                ),
+                hasMore:
+                  current.threadId === threadId.value && current.epoch === historyEpoch.value
+                    ? current.hasMore
+                    : undefined,
+              }));
+          })
+          .catch((cause) => {
+            if (
+              controller.signal.aborted ||
+              threadRef.value !== threadId.value ||
+              hiddenHistory.value.epoch !== historyEpoch.value
+            )
+              return;
+            if (cause instanceof ApiError && cause.status === 404) {
+              retireReplyTarget(id);
+              if (focusTarget.value?.id === id && focusRequest.value === focusVersion) {
+                setFocusTarget((current) => (current?.id === id ? null : current));
+                canReturn.value = false;
+                returnPosition.value = null;
+              }
+            } else {
+              if (replyTo.value?.id === id)
+                failedReplyValidation.value = {
+                  threadId: threadId.value,
+                  epoch: historyEpoch.value,
+                  id,
+                };
+              if (focusTarget.value?.id === id && focusRequest.value === focusVersion) {
+                setFocusTarget((current) => (current?.id === id ? null : current));
+                setError(errorMessage(cause));
+              }
+            }
+          });
+      return () => controller.abort();
+    },
+  );
+  onChanges(
+    () => [
+      unreadVisit.value,
+      unreadVisit.value?.cursor,
+      unreadPending.value,
+      unreadError.value,
+      unreadAttempt.value,
+      foreground.value,
+      historyEpoch.value,
+    ],
+    () => {
+      const activeUnreadVisit = unreadVisit.value;
+      if (
+        !foreground.value ||
+        !activeUnreadVisit?.cursor ||
+        !unreadPending.value ||
+        unreadError.value
+      )
+        return;
+      cancelHistory();
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+      const epoch = historyEpoch.value;
+      void loadUnreadChatBoundary(
+        activeUnreadVisit.messages,
+        activeUnreadVisit.hasEarlier,
+        activeUnreadVisit.cursor,
+        (before, signal) => {
+          const query = new URLSearchParams({
+            threadId: threadId.value,
+            before: before.createdAt,
+            beforeId: before.id,
+          });
+          return api<MessageHistoryPage>(`${messagesUrl.value}?${query}`, {
+            signal,
+          });
+        },
+        signal,
+      )
+        .then(async (result) => {
           if (
             controller.signal.aborted ||
-            threadRef.current !== threadId ||
-            hiddenHistory.current.epoch !== historyEpoch
+            currentUnreadVisit.value !== activeUnreadVisit ||
+            hiddenHistory.value.epoch !== epoch
           )
             return;
-          if (cause instanceof ApiError && cause.status === 404) {
-            retireReplyTarget(id);
-            if (focusTarget?.id === id && focusRequest.current === focusVersion) {
-              setFocusTarget((current) => (current?.id === id ? null : current));
-              setCanReturn(false);
-              returnPosition.current = null;
-            }
-          } else {
-            if (replyTo?.id === id) setFailedReplyValidation({ threadId, epoch: historyEpoch, id });
-            if (focusTarget?.id === id && focusRequest.current === focusVersion) {
-              setFocusTarget((current) => (current?.id === id ? null : current));
-              setError(errorMessage(cause));
-            }
-          }
-        });
-    return () => controller.abort();
-  }, [
-    threadId,
-    hiddenCount,
-    historyEpoch,
-    replyTo?.id,
-    failedReplyValidation,
-    retry.current?.replyId,
-    focusTarget?.id,
-    optimistic,
-  ]);
-  useEffect(() => {
-    if (!foreground || !unreadVisit?.cursor || !unreadPending || unreadError) return;
-    cancelHistory();
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
-    const epoch = historyEpoch;
-    void loadUnreadChatBoundary(
-      unreadVisit.messages,
-      unreadVisit.hasEarlier,
-      unreadVisit.cursor,
-      (before, signal) => {
-        const query = new URLSearchParams({
-          threadId,
-          before: before.createdAt,
-          beforeId: before.id,
-        });
-        return api<MessageHistoryPage>(`${messagesUrl}?${query}`, { signal });
-      },
-      signal,
-    )
-      .then((result) => {
-        if (
-          controller.signal.aborted ||
-          currentUnreadVisit.current !== unreadVisit ||
-          hiddenHistory.current.epoch !== epoch
-        )
-          return;
-        const element = scroll.current;
-        if (element)
-          historyAnchor.current = {
-            version: historyVersion.current,
-            position: scrollPosition(element),
-            height: element.scrollHeight,
-            following: stickToBottom.current,
-          };
-        flushSync(() => {
+          const element = scroll.value;
+          if (element)
+            historyAnchor.value = {
+              version: historyVersion.value,
+              position: scrollPosition(element),
+              height: element.scrollHeight,
+              following: stickToBottom.value,
+            };
           setHistoryPage((current) => {
             const previous =
-              current.threadId === threadId && current.epoch === epoch ? current.messages : [];
-            const messages = mergeMessages(previous, result.messages, hiddenMessageIds.current);
+              current.threadId === threadId.value && current.epoch === epoch
+                ? current.messages
+                : [];
+            const messages = mergeMessages(previous, result.messages, hiddenMessageIds.value);
             return {
-              threadId,
+              threadId: threadId.value,
               epoch,
               messages,
               hasMore:
                 messages[0]?.id === result.messages[0]?.id
                   ? result.hasMore
-                  : current.threadId === threadId && current.epoch === epoch
+                  : current.threadId === threadId.value && current.epoch === epoch
                     ? current.hasMore
                     : undefined,
             };
           });
-          setUnreadHistory({ visit: unreadVisit, messageId: result.messageId });
+          unreadHistory.value = {
+            visit: activeUnreadVisit,
+            messageId: result.messageId,
+          };
+          await nextTick();
+        })
+        .catch((cause) => {
+          if (
+            !controller.signal.aborted &&
+            currentUnreadVisit.value === activeUnreadVisit &&
+            hiddenHistory.value.epoch === epoch
+          )
+            unreadFailure.value = {
+              visit: activeUnreadVisit,
+              error: errorMessage(cause),
+            };
         });
-      })
-      .catch((cause) => {
-        if (
-          !controller.signal.aborted &&
-          currentUnreadVisit.current === unreadVisit &&
-          hiddenHistory.current.epoch === epoch
-        )
-          setUnreadFailure({ visit: unreadVisit, error: errorMessage(cause) });
-      });
-    return () => controller.abort();
-  }, [
-    unreadVisit,
-    unreadVisit?.cursor,
-    unreadPending,
-    unreadError,
-    unreadAttempt,
-    foreground,
-    historyEpoch,
-  ]);
-  useEffect(() => {
-    if (!visible || historyRequest.current?.version !== historyVersion.current) cancelHistory();
+      return () => controller.abort();
+    },
+  );
+  onEachRender(() => {
+    if (!visible.value || historyRequest.value?.version !== historyVersion.value) cancelHistory();
   });
-  useEffect(() => {
+  onMount(() => {
     const changed = () => {
       if (document.visibilityState !== 'visible') cancelHistory();
-      else latestScrollUpdate.current();
+      else latestScrollUpdate.value();
     };
     document.addEventListener('visibilitychange', changed);
     return () => {
       document.removeEventListener('visibilitychange', changed);
-      historyRequest.current?.controller.abort();
-      historyRequest.current = null;
+      historyRequest.value?.controller.abort();
+      historyRequest.value = null;
     };
-  }, []);
+  });
   async function history(retryHistory = false) {
-    const first = persistedMessages[0];
-    const element = scroll.current;
+    const first = persistedMessages.value[0];
+    const element = scroll.value;
     if (
-      !visible ||
-      !hasEarlier ||
+      !visible.value ||
+      !hasEarlier.value ||
       !first ||
       !element?.clientHeight ||
       !element.getClientRects().length ||
       document.visibilityState !== 'visible' ||
-      historyRequest.current ||
-      historyReload.current ||
-      historyPage.epoch !== historyEpoch
+      historyRequest.value ||
+      historyReload.value ||
+      historyPage.value.epoch !== historyEpoch.value
     )
       return;
-    const cursor = `${threadId}:${first.createdAt}:${first.id}`;
-    if (!retryHistory && (historyError || historyCursor.current === cursor)) return;
+    const cursor = `${threadId.value}:${first.createdAt}:${first.id}`;
+    if (!retryHistory && (historyError.value || historyCursor.value === cursor)) return;
     const request = {
-      version: ++historyVersion.current,
+      version: ++historyVersion.value,
       cursor,
       controller: new AbortController(),
     };
-    const epoch = historyEpoch;
-    historyRequest.current = request;
-    historyCursor.current = cursor;
-    setLoadingHistory(true);
-    setHistoryError('');
+    const epoch = historyEpoch.value;
+    historyRequest.value = request;
+    historyCursor.value = cursor;
+    loadingHistory.value = true;
+    historyError.value = '';
     try {
-      const query = new URLSearchParams({ threadId, before: first.createdAt, beforeId: first.id });
-      const result = await api<MessageHistoryPage>(`${messagesUrl}?${query}`, {
+      const query = new URLSearchParams({
+        threadId: threadId.value,
+        before: first.createdAt,
+        beforeId: first.id,
+      });
+      const result = await api<MessageHistoryPage>(`${messagesUrl.value}?${query}`, {
         signal: request.controller.signal,
       });
       if (
         request.controller.signal.aborted ||
-        request.version !== historyVersion.current ||
-        hiddenHistory.current.epoch !== epoch ||
-        threadRef.current !== threadId
+        request.version !== historyVersion.value ||
+        hiddenHistory.value.epoch !== epoch ||
+        threadRef.value !== threadId.value
       )
         return;
-      historyAnchor.current = {
+      historyAnchor.value = {
         version: request.version,
         position: scrollPosition(element),
         height: element.scrollHeight,
-        following: stickToBottom.current,
+        following: stickToBottom.value,
       };
       const progressed =
-        mergeMessages(persistedMessages, result.messages, hiddenMessageIds.current)[0]?.id !==
+        mergeMessages(persistedMessages.value, result.messages, hiddenMessageIds.value)[0]?.id !==
         first.id;
-      historyRequest.current = null;
-      flushSync(() => {
-        setHistoryPage((current) => ({
-          threadId,
-          epoch,
-          messages: mergeMessages(
-            current.threadId === threadId && current.epoch === epoch ? current.messages : [],
-            result.messages,
-            hiddenMessageIds.current,
-          ),
-          hasMore: result.hasMore && progressed,
-        }));
-        setLoadingHistory(false);
-      });
+      historyRequest.value = null;
+      setHistoryPage((current) => ({
+        threadId: threadId.value,
+        epoch,
+        messages: mergeMessages(
+          current.threadId === threadId.value && current.epoch === epoch ? current.messages : [],
+          result.messages,
+          hiddenMessageIds.value,
+        ),
+        hasMore: result.hasMore && progressed,
+      }));
+      loadingHistory.value = false;
+      await nextTick();
     } catch (cause) {
       if (
         !request.controller.signal.aborted &&
-        request.version === historyVersion.current &&
-        hiddenHistory.current.epoch === epoch &&
-        threadRef.current === threadId
+        request.version === historyVersion.value &&
+        hiddenHistory.value.epoch === epoch &&
+        threadRef.value === threadId.value
       )
-        setHistoryError(errorMessage(cause));
+        historyError.value = errorMessage(cause);
     } finally {
-      if (historyRequest.current === request) {
-        historyRequest.current = null;
-        if (request.controller.signal.aborted || request.version !== historyVersion.current)
-          historyCursor.current = null;
-        if (hiddenHistory.current.epoch === epoch) setLoadingHistory(false);
+      if (historyRequest.value === request) {
+        historyRequest.value = null;
+        if (request.controller.signal.aborted || request.version !== historyVersion.value)
+          historyCursor.value = null;
+        if (hiddenHistory.value.epoch === epoch) loadingHistory.value = false;
       }
     }
   }
   function loadHistoryNearTop() {
-    const element = scroll.current;
+    const element = scroll.value;
     if (
-      !visible ||
-      focusTarget ||
-      focusLoading.current ||
-      unreadPending ||
-      returning.current ||
-      historyError ||
-      !hasEarlier ||
+      !visible.value ||
+      focusTarget.value ||
+      focusLoading.value ||
+      unreadPending.value ||
+      returning.value ||
+      historyError.value ||
+      !hasEarlier.value ||
       !element ||
       element.scrollTop > 160
     )
@@ -2525,25 +2990,25 @@ export function Chat({
     void history();
   }
   function cancelReturn() {
-    returning.current = false;
-    unreadPositioned.current = currentUnreadVisit.current;
+    returning.value = false;
+    unreadPositioned.value = currentUnreadVisit.value;
   }
   function cancelFocusedMessage() {
-    focusRequest.current++;
-    focusLoading.current = false;
+    focusRequest.value++;
+    focusLoading.value = false;
     setFocusTarget(null);
     cancelHistory();
-    returnPosition.current = null;
-    unreadPositioned.current = currentUnreadVisit.current;
-    setCanReturn(false);
+    returnPosition.value = null;
+    unreadPositioned.value = currentUnreadVisit.value;
+    canReturn.value = false;
   }
   function reportRead() {
-    const element = scroll.current;
+    const element = scroll.value;
     if (
-      !visible ||
-      focusTarget ||
-      (readCursor === null && !readUnavailable) ||
-      (unreadPending && unreadPositioned.current !== unreadVisit) ||
+      !visible.value ||
+      focusTarget.value ||
+      (props.readCursor === null && !readUnavailable.value) ||
+      (unreadPending.value && unreadPositioned.value !== unreadVisit.value) ||
       !element ||
       !element.clientHeight ||
       !element.getClientRects().length ||
@@ -2558,912 +3023,1107 @@ export function Chat({
     )
       return;
     if (element.scrollHeight - element.scrollTop - element.clientHeight <= 24)
-      onReadLatest?.(threadId);
+      props.onReadLatest?.(threadId.value);
   }
   function updateAway() {
-    const element = scroll.current;
-    if (!element || !visible || !element.clientHeight) return;
-    if (unreadPending && unreadPositioned.current !== unreadVisit) return;
+    const element = scroll.value;
+    if (!element || !visible.value || !element.clientHeight) return;
+    if (unreadPending.value && unreadPositioned.value !== unreadVisit.value) return;
     if (
-      stickToBottom.current &&
-      !returning.current &&
+      stickToBottom.value &&
+      !returning.value &&
       !window.getSelection()?.toString() &&
-      (scrollSize.current.content !== element.scrollHeight ||
-        scrollSize.current.viewport !== element.clientHeight)
+      (scrollSize.value.content !== element.scrollHeight ||
+        scrollSize.value.viewport !== element.clientHeight)
     )
       element.scrollTop = element.scrollHeight;
-    scrollSize.current = { content: element.scrollHeight, viewport: element.clientHeight };
+    scrollSize.value = {
+      content: element.scrollHeight,
+      viewport: element.clientHeight,
+    };
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    if (distance > 24 && returning.current) return;
-    returning.current = false;
-    stickToBottom.current = distance <= 24;
-    const since = Date.parse(allMessages.at(-1)?.createdAt ?? '') || Date.now();
-    setAway((current) => (distance <= 24 ? null : (current ?? { since })));
+    if (distance > 24 && returning.value) return;
+    returning.value = false;
+    stickToBottom.value = distance <= 24;
+    const since = Date.parse(allMessages.value.at(-1)?.createdAt ?? '') || Date.now();
+    setAway((current) =>
+      distance <= 24
+        ? null
+        : (current ?? {
+            since,
+          }),
+    );
     reportRead();
     loadHistoryNearTop();
   }
-  useEffect(() => {
-    const frame = requestAnimationFrame(updateAway);
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateAway);
-    if (scroll.current) observer?.observe(scroll.current);
-    if (scroll.current?.firstElementChild) observer?.observe(scroll.current.firstElementChild);
-    window.addEventListener('resize', updateAway);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer?.disconnect();
-      window.removeEventListener('resize', updateAway);
-    };
-  }, [
-    state.messages,
-    historyPage,
-    optimistic,
-    visible,
-    onReadLatest,
-    focusTarget,
-    loadingHistory,
-    historyError,
-    hasEarlier,
-    unreadPending,
-  ]);
-  const updateAwayRef = useRef(updateAway);
-  updateAwayRef.current = updateAway;
-  useEffect(() => {
-    if (!visible) return;
-    const frame = requestAnimationFrame(() => updateAwayRef.current());
-    return () => cancelAnimationFrame(frame);
-  }, [streams, visible]);
+  onChanges(
+    () => [
+      props.state.messages,
+      historyPage.value,
+      optimistic.value,
+      visible.value,
+      props.onReadLatest,
+      focusTarget.value,
+      loadingHistory.value,
+      historyError.value,
+      hasEarlier.value,
+      unreadPending.value,
+    ],
+    () => {
+      const frame = requestAnimationFrame(updateAway);
+      const observer =
+        typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateAway);
+      if (scroll.value) observer?.observe(scroll.value);
+      if (scroll.value?.firstElementChild) observer?.observe(scroll.value.firstElementChild);
+      window.addEventListener('resize', updateAway);
+      return () => {
+        cancelAnimationFrame(frame);
+        observer?.disconnect();
+        window.removeEventListener('resize', updateAway);
+      };
+    },
+  );
+  const updateAwayRef = shallowRef(updateAway);
+  onChanges(
+    () => [props.streams, visible.value],
+    () => {
+      if (!visible.value) return;
+      const frame = requestAnimationFrame(() => updateAwayRef.value());
+      return () => cancelAnimationFrame(frame);
+    },
+  );
   const ensureNoReplyDraft = (messageId: string) => {
-    if (replyTo?.id === messageId && composer.current?.hasDraft()) {
-      composer.current.focus();
-      throw new Error('Send your answer from the composer to include your edits.');
+    if (replyTo.value?.id === messageId && composer.value?.hasDraft()) {
+      composer.value.focus();
+      throw new Error(chatText.sendYourAnswerFromTheComposerToInclude);
     }
   };
   const clearUneditedReply = (messageId: string) => {
-    if (replyTo?.id === messageId && !composer.current?.hasDraft())
+    if (replyTo.value?.id === messageId && !composer.value?.hasDraft())
       setReplyTo((current) => (current?.id === messageId ? null : current));
   };
-  const messageRowActionsRef = useRef<MessageRowActions>(null!);
-  messageRowActionsRef.current = {
-    async stopTask(taskId) {
-      captureAnalytics('task_action', { action: 'stop' });
-      await post(`/api/tasks/${taskId}/stop`);
-    },
-    recover(useAlternative) {
-      void recover(useAlternative ? state.configuration.modelAlternative : undefined);
-    },
-    retry(message) {
-      void send(
-        'Continue',
-        [],
-        { id: message.id, role: 'assistant', text: message.text },
-        'composer',
+  const messageRowActionsRef = shallowRef<MessageRowActions>(null!);
+  const persistedMessageElements = computed(() =>
+    visiblePersistedMessages.value.map((message, index) => {
+      const started = startedTask(message);
+      const work = started ? undefined : message.role === 'assistant' ? message.work : undefined;
+      const workItem = work
+        ? live.value.find((entry) =>
+            work.kind === 'task' ? entry.taskId === work.id : entry.runId === work.id,
+          )
+        : undefined;
+      const workMoved = work?.kind === 'task' && routedItem.value?.taskId === work.id;
+      const workStatus: MessageWork['status'] | undefined = work
+        ? message.approval?.state === 'pending' || message.answerChoicesPending
+          ? 'needs_you'
+          : workItem && !workMoved
+            ? 'working'
+            : 'idle'
+        : undefined;
+      const workTask =
+        work?.kind === 'task'
+          ? props.state.tasks?.find((entry) => entry.id === work.id)
+          : undefined;
+      const startedAnswer = started
+        ? allMessages.value.findLast(
+            (item) => item.role === 'assistant' && item.replyToMessageId === message.id,
+          )
+        : undefined;
+      const approvedTask = approvalTask(message);
+      return (
+        <Fragment key={message.streamId ?? message.id}>
+          {(!index ||
+            !isSameDay(
+              visiblePersistedMessages.value[index - 1].createdAt,
+              message.createdAt,
+              dateFormat.value,
+            )) && (
+            <div
+              class="day-divider"
+              ref={
+                !index && !hasEarlier.value && message.id === unreadBoundary.value
+                  ? unreadDivider
+                  : undefined
+              }
+            >
+              <span>{formatDayLabel(message.createdAt, dateFormat.value)}</span>
+            </div>
+          )}
+          {message.id === unreadBoundary.value && (index > 0 || hasEarlier.value) && (
+            <div
+              class="unread-divider"
+              ref={unreadDivider}
+              role="separator"
+              aria-label={chatText.newMessages}
+            >
+              <span aria-hidden="true">{chatText.newMessages}</span>
+            </div>
+          )}
+          {message.suggestions?.tasks.length &&
+          message.suggestions.tasks.every((task) => task.origin === 'helper') ? (
+            <HelperChoices
+              id={message.id}
+              grouped={
+                message.id !== unreadBoundary.value &&
+                messagesAreGrouped(
+                  visiblePersistedMessages.value[index - 1],
+                  message,
+                  dateFormat.value,
+                )
+              }
+              speakerName={props.chat?.name}
+              suggestions={message.suggestions}
+              answered={allMessages.value
+                .slice(allMessages.value.findIndex((item) => item.id === message.id) + 1)
+                .some(
+                  (item) =>
+                    item.role === 'user' && (item.turnId || persistedIds.value.has(item.id)),
+                )}
+              disabled={
+                sending.value ||
+                !props.state.configuration.llmReady ||
+                welcoming.value ||
+                spendingPaused.value
+              }
+              onPick={async (text, position) => {
+                const result = await send(
+                  text,
+                  [],
+                  null,
+                  position >= 0 ? 'task_card' : 'composer',
+                  undefined,
+                  undefined,
+                  undefined,
+                  undefined,
+                  true,
+                );
+                if (!result.sent && result.error) throw new Error(result.error);
+                if (result.sent && position >= 0)
+                  captureAnalytics('task_card_started', {
+                    origin: 'helper',
+                    position,
+                  });
+                return result.sent;
+              }}
+            />
+          ) : message.suggestions && !message.suggestions.offer ? (
+            <TaskCards
+              id={message.id}
+              grouped={
+                message.id !== unreadBoundary.value &&
+                messagesAreGrouped(
+                  visiblePersistedMessages.value[index - 1],
+                  message,
+                  dateFormat.value,
+                )
+              }
+              suggestions={message.suggestions}
+              connections={pageData.value.data ?? []}
+              status={(task) =>
+                suggestedTaskStatus(
+                  {
+                    messages: allMessages.value,
+                    tasks: props.state.tasks,
+                    turns: props.state.turns,
+                  },
+                  task.title,
+                  allMessages.value.findIndex((item) => item.id === message.id),
+                  persistedIds.value,
+                )
+              }
+              disabled={
+                !props.state.configuration.llmReady || welcoming.value || spendingPaused.value
+              }
+              onStart={(task, position) => {
+                captureAnalytics('task_card_started', {
+                  ...(task.kind
+                    ? {
+                        kind: task.kind === 'ongoing' ? 'ongoing' : 'immediate',
+                      }
+                    : {}),
+                  origin: task.origin ?? 'learned',
+                  position,
+                });
+                void send(task.title, [], null, 'task_card');
+              }}
+            />
+          ) : (
+            <MemoizedMessageRow
+              actionsRef={messageRowActionsRef}
+              key={message.streamId ?? message.id}
+              message={message}
+              speakerName={props.chat?.name}
+              replyFrom={message.replyTo?.role === 'assistant' ? props.chat?.name : undefined}
+              workTitle={work?.title}
+              workStatus={workStatus}
+              workDone={workTask?.status === 'done'}
+              workLive={workMoved ? undefined : workItem}
+              workTaskId={workTask?.id}
+              workTaskMessageId={workTask?.messageId ?? undefined}
+              startedTask={started}
+              startedTaskRunning={
+                started ? live.value.some((item) => item.taskId === started.id) : false
+              }
+              startedTaskAnswerId={startedAnswer?.id}
+              approvalTaskId={approvedTask?.id}
+              taskStopped={approvedTask?.status === 'cancelled'}
+              answersDisabled={
+                sending.value || !props.state.configuration.llmReady || welcoming.value
+              }
+              canRetry={
+                message.role === 'assistant' &&
+                Boolean(message.retryable) &&
+                !hasActiveStreams.value &&
+                index === visiblePersistedMessages.value.length - 1 &&
+                !sending.value &&
+                !props.state.turns.some(
+                  (turn) => turn.status === 'running' || turn.status === 'queued',
+                ) &&
+                props.state.configuration.llmReady
+              }
+              recovery={
+                cardRecovery.value && message.id === lastMessage.value?.id
+                  ? cardRecovery.value
+                  : undefined
+              }
+              chosenText={cardChoices.value.get(message.id)}
+              canChoose={
+                message.presentation?.type !== 'draft' ||
+                index > lastOwnerIndex.value ||
+                cardChoices.value.has(message.id)
+              }
+              canPass={
+                message.presentation?.type === 'pass' &&
+                !message.passed &&
+                index > lastOwnerIndex.value
+              }
+              canReply={Boolean(message.turnId || persistedIds.value.has(message.id))}
+              codeRequest={codeRequests.value.has(message.id)}
+              pendingAudio={optimistic.value.find((item) => item.message.id === message.id)?.audio}
+              handoffPaused={spendingPaused.value}
+              connectedAppIds={connectedAppIds.value}
+              arriving={arriving(message)}
+              grouped={
+                message.id !== unreadBoundary.value &&
+                messagesAreGrouped(
+                  visiblePersistedMessages.value[index - 1],
+                  message,
+                  dateFormat.value,
+                )
+              }
+              handoff={
+                message.role === 'assistant' &&
+                !sending.value &&
+                props.state.turns.some((turn) => turn.handoffMessageId === message.id)
+              }
+            />
+          )}
+          {message.suggestions?.offer && message.suggestions.apps?.length ? (
+            <SenderOffer apps={message.suggestions.apps} standalone />
+          ) : null}
+          {message.id === phoneOfferMessageId.value && phoneOffer.value && (
+            <PhoneOfferCard
+              offer={phoneOffer.value}
+              path="chat"
+              viewKey={message.id}
+              onAnswered={() => void props.refresh().catch(() => {})}
+            />
+          )}
+        </Fragment>
       );
-    },
-    async choose(message, value) {
-      ensureNoReplyDraft(message.id);
-      const result = await send(
-        value,
-        [],
-        { id: message.id, role: 'assistant', text: message.text },
-        'answer_choice',
-      );
-      if (!result.sent && result.error) throw new Error(result.error);
-      if (result.sent) clearUneditedReply(message.id);
-      return result.sent;
-    },
-    async answer(message, value, answer) {
-      ensureNoReplyDraft(message.id);
-      if (
-        message.interaction?.id &&
-        message.interaction.status === 'open' &&
-        'choiceIds' in answer &&
-        !answer.custom
-      ) {
-        try {
-          await post(`/api/interactions/${message.interaction.id}/select`, {
-            optionIds: answer.choiceIds,
-          });
-          clearUneditedReply(message.id);
-          return true;
-        } catch (caught) {
-          const code = (caught as { code?: string })?.code;
-          if (code === 'interaction_closed' || code === 'interaction_expired') return 'unavailable';
-          throw caught;
-        }
-      }
-      const result = await send(
-        value,
-        [],
-        { id: message.id, role: 'assistant', text: message.text },
-        'answer_choice',
-        undefined,
-        answer,
-      );
-      if (result.questionUnavailable) return 'unavailable';
-      if (!result.sent && result.error) throw new Error(result.error);
-      if (result.sent) clearUneditedReply(message.id);
-      return result.sent;
-    },
-    async dismiss(message) {
-      const clearReply = () => {
-        setUnavailableQuestions((current) => new Set([...current, message.id]));
-        setReplyTo((current) => {
-          if (current?.id !== message.id) return current;
-          if (!composer.current?.hasDraft()) return null;
-          if (!current?.answerQuestion) return current;
-          const { answerQuestion: _, ...rest } = current;
-          return rest;
-        });
+    }),
+  );
+  return () => {
+    const activeOnReturnToMemory = props.onReturnToMemory;
+    const activeOnReset = props.onReset;
+    visibleRef.value = visible.value;
+    hiddenMessageIds.value = hiddenIds.value;
+    chatVisible.value = visible.value;
+    if (!visible.value) preserveUnreadPosition.value = false;
+
+    if (unreadVisit.value && !unreadVisit.value.cursor && props.readCursor)
+      unreadVisit.value.cursor = props.readCursor;
+    currentUnreadVisit.value = unreadVisit.value;
+    if (unreadVisit.value && unreadBoundary.value !== undefined)
+      unreadVisit.value.messageId = unreadBoundary.value;
+    threadRef.value = threadId.value;
+    latestScrollUpdate.value = updateAway;
+    acknowledgedIds.value = persistedIds.value;
+    if (chatWork.value && lastChatWork.value?.item !== chatWork.value)
+      lastChatWork.value = {
+        threadId: threadId.value,
+        item: chatWork.value,
       };
-      const interactionId = message.interaction?.id;
-      const endpoint = interactionId
-        ? message.interaction?.status === 'open'
-          ? `/api/interactions/${interactionId}/dismiss`
-          : null
-        : message.answerChoicesPending
-          ? `/api/messages/${message.id}/dismiss`
-          : null;
-      if (!endpoint) {
-        clearReply();
-        return true;
-      }
-      try {
-        await post(endpoint, {});
-        clearReply();
-        return true;
-      } catch (caught) {
-        const code = (caught as { code?: string })?.code;
+    if (arrivals.value.threadId !== threadId.value)
+      arrivals.value = {
+        threadId: threadId.value,
+        keys: new Set(),
+      };
+    for (const id of streamTimes.value.keys())
+      if (!streamIds.value.has(id)) streamTimes.value.delete(id);
+    updateAwayRef.value = updateAway;
+    messageRowActionsRef.value = {
+      async stopTask(taskId) {
+        captureAnalytics('task_action', {
+          action: 'stop',
+        });
+        await post(`/api/tasks/${taskId}/stop`);
+      },
+      recover(useAlternative) {
+        void recover(useAlternative ? props.state.configuration.modelAlternative : undefined);
+      },
+      retry(message) {
+        void send(
+          commonText.continue,
+          [],
+          {
+            id: message.id,
+            role: 'assistant',
+            text: message.text,
+          },
+          'composer',
+        );
+      },
+      async choose(message, value) {
+        ensureNoReplyDraft(message.id);
+        const result = await send(
+          value,
+          [],
+          {
+            id: message.id,
+            role: 'assistant',
+            text: message.text,
+          },
+          'answer_choice',
+        );
+        if (!result.sent && result.error) throw new Error(result.error);
+        if (result.sent) clearUneditedReply(message.id);
+        return result.sent;
+      },
+      async answer(message, value, answer) {
+        ensureNoReplyDraft(message.id);
         if (
-          code === 'interaction_closed' ||
-          code === 'interaction_not_found' ||
-          code === 'question_not_found' ||
-          code === 'question_unavailable'
+          message.interaction?.id &&
+          message.interaction.status === 'open' &&
+          'choiceIds' in answer &&
+          !answer.custom
         ) {
+          try {
+            await post(`/api/interactions/${message.interaction.id}/select`, {
+              optionIds: answer.choiceIds,
+            });
+            clearUneditedReply(message.id);
+            return true;
+          } catch (caught) {
+            const code = (
+              caught as {
+                code?: string;
+              }
+            )?.code;
+            if (code === 'interaction_closed' || code === 'interaction_expired')
+              return 'unavailable';
+            throw caught;
+          }
+        }
+        const result = await send(
+          value,
+          [],
+          {
+            id: message.id,
+            role: 'assistant',
+            text: message.text,
+          },
+          'answer_choice',
+          undefined,
+          answer,
+        );
+        if (result.questionUnavailable) return 'unavailable';
+        if (!result.sent && result.error) throw new Error(result.error);
+        if (result.sent) clearUneditedReply(message.id);
+        return result.sent;
+      },
+      async dismiss(message) {
+        const clearReply = () => {
+          setUnavailableQuestions((current) => new Set([...current, message.id]));
+          setReplyTo((current) => {
+            if (current?.id !== message.id) return current;
+            if (!composer.value?.hasDraft()) return null;
+            if (!current?.answerQuestion) return current;
+            const { answerQuestion: _, ...rest } = current;
+            return rest;
+          });
+        };
+        const interactionId = message.interaction?.id;
+        const endpoint = interactionId
+          ? message.interaction?.status === 'open'
+            ? `/api/interactions/${interactionId}/dismiss`
+            : null
+          : message.answerChoicesPending
+            ? `/api/messages/${message.id}/dismiss`
+            : null;
+        if (!endpoint) {
           clearReply();
           return true;
         }
-        throw caught;
-      }
-    },
-    async approve(message, approved, label) {
-      const result = await send(
-        label,
-        [],
-        { id: message.id, role: 'assistant', text: message.text },
-        'approval_card',
-        undefined,
-        undefined,
-        undefined,
-        { approvalId: message.approval!.id, approved },
-      );
-      if (result.questionUnavailable) return 'unavailable';
-      if (!result.sent && result.error) throw new Error(result.error);
-      return result.sent;
-    },
-    async pass(message) {
-      const capture = analyticsForCurrentSession();
-      const result = await post<{ botId: string; alreadySent: boolean }>(
-        `/api/messages/${message.id}/pass`,
-        {},
-      );
-      if (!result.alreadySent) {
-        capture('presentation_action', {
-          kind: 'pass',
-          location: 'message',
-          action: 'pass',
-        });
-        capture('chat_message_sent', {
-          has_attachments: false,
-          input: 'text',
-          is_reply: false,
-          source: 'pass',
-        });
-      }
-      await refresh().catch(() => {});
-      return result;
-    },
-    reply(message, quote) {
-      taskReply.current = null;
-      const preview =
-        (message.role === 'user' ? message.displayText : undefined) ??
-        message.audioCaption ??
-        message.text;
-      const text =
-        preview.trim() || !message.presentation ? preview : presentationText(message.presentation);
-      setReplyTo({
-        ...message,
-        ...(message.answerChoicesPending ? { answerQuestion: true as const } : {}),
-        isQuote: Boolean(quote?.trim()),
-        text: quote?.trim() ? quote : text,
-      });
-      composer.current?.focus();
-    },
-    openTask(taskId, messageId) {
-      const opened = !window.dispatchEvent(
-        new CustomEvent('nod:open-task', { detail: { taskId }, cancelable: true }),
-      );
-      if (!opened)
-        window.dispatchEvent(
-          new CustomEvent('nod:focus-message', { detail: { messageId, taskId } }),
+        try {
+          await post(endpoint, {});
+          clearReply();
+          return true;
+        } catch (caught) {
+          const code = (
+            caught as {
+              code?: string;
+            }
+          )?.code;
+          if (
+            code === 'interaction_closed' ||
+            code === 'interaction_not_found' ||
+            code === 'question_not_found' ||
+            code === 'question_unavailable'
+          ) {
+            clearReply();
+            return true;
+          }
+          throw caught;
+        }
+      },
+      async approve(message, approved, label) {
+        const result = await send(
+          label,
+          [],
+          {
+            id: message.id,
+            role: 'assistant',
+            text: message.text,
+          },
+          'approval_card',
+          undefined,
+          undefined,
+          undefined,
+          {
+            approvalId: message.approval!.id,
+            approved,
+          },
         );
-    },
-  };
-  const persistedMessageElements = useMemo(
-    () =>
-      visiblePersistedMessages.map((message, index) => {
-        const started = startedTask(message);
-        const work = started ? undefined : message.role === 'assistant' ? message.work : undefined;
-        const workItem = work
-          ? live.find((entry) =>
-              work.kind === 'task' ? entry.taskId === work.id : entry.runId === work.id,
+        if (result.questionUnavailable) return 'unavailable';
+        if (!result.sent && result.error) throw new Error(result.error);
+        return result.sent;
+      },
+      async pass(message) {
+        const capture = analyticsForCurrentSession();
+        const result = await post<{
+          botId: string;
+          alreadySent: boolean;
+        }>(`/api/messages/${message.id}/pass`, {});
+        if (!result.alreadySent) {
+          capture('presentation_action', {
+            kind: 'pass',
+            location: 'message',
+            action: 'pass',
+          });
+          capture('chat_message_sent', {
+            has_attachments: false,
+            input: 'text',
+            is_reply: false,
+            source: 'pass',
+          });
+        }
+        await props.refresh().catch(() => {});
+        return result;
+      },
+      reply(message, quote) {
+        taskReply.value = null;
+        const preview =
+          (message.role === 'user' ? message.displayText : undefined) ??
+          message.audioCaption ??
+          message.text;
+        const text =
+          preview.trim() || !message.presentation
+            ? preview
+            : presentationText(message.presentation);
+        setReplyTo({
+          ...message,
+          ...(message.answerChoicesPending
+            ? {
+                answerQuestion: true as const,
+              }
+            : {}),
+          isQuote: Boolean(quote?.trim()),
+          text: quote?.trim() ? quote : text,
+        });
+        composer.value?.focus();
+      },
+      openTask(taskId, messageId) {
+        const opened = !window.dispatchEvent(
+          new CustomEvent('nod:open-task', {
+            detail: {
+              taskId,
+            },
+            cancelable: true,
+          }),
+        );
+        if (!opened)
+          window.dispatchEvent(
+            new CustomEvent('nod:focus-message', {
+              detail: {
+                messageId,
+                taskId,
+              },
+            }),
+          );
+      },
+    };
+    async function stop() {
+      if (stopping.value) return;
+      const captureAnalytics = analyticsForCurrentSession();
+      const stoppedThread = threadId.value;
+      stopping.value = true;
+      setError('');
+      try {
+        await post(
+          '/api/thread/stop',
+          props.chat
+            ? {
+                botId: props.chat.id,
+              }
+            : undefined,
+        );
+        captureAnalytics('chat_stop_requested');
+        await props.refresh();
+      } catch (cause) {
+        if (threadRef.value === stoppedThread) setError(errorMessage(cause));
+        captureAnalytics('ui_error', {
+          area: 'chat',
+          action: 'stop',
+        });
+      } finally {
+        if (threadRef.value === stoppedThread) stopping.value = false;
+      }
+    }
+    const chatActions = (
+      <>
+        <ChatTools
+          files={files.value}
+          tasks={props.state.tasks}
+          bots={props.state.bots}
+          enabled={visible.value}
+          botId={props.chat?.id}
+        />
+        {turnTraces.value && (
+          <Tooltip content={tracing.value ? chatText.hideTrace : chatText.showTrace}>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={tracing.value ? chatText.hideTrace : chatText.showTrace}
+              aria-pressed={tracing.value}
+              onClick={() => toggleTrace(!tracing.value)}
+            >
+              <Route size={16} />
+            </Button>
+          </Tooltip>
+        )}
+        {activeOnReset && <ResetChat onReset={() => activeOnReset(threadId.value)} />}
+        {props.onFeedback && (
+          <FeedbackLauncher
+            onFeedback={props.onFeedback}
+            onDismissDiscovery={visible.value ? props.onDismissFeedbackDiscovery : undefined}
+          />
+        )}
+      </>
+    );
+    return (
+      <PrivateEntryWorkspace key={`${props.ownerId}.${threadId.value}`} active={visible.value}>
+        <ArtifactWorkspace
+          className="chat-page"
+          files={files.value}
+          aside={
+            tracing.value && (
+              <Suspense fallback={null}>
+                <TraceDrawer changed={props.state.turns} onClose={() => toggleTrace(false)} />
+              </Suspense>
             )
-          : undefined;
-        const workMoved = work?.kind === 'task' && routedItem?.taskId === work.id;
-        const workStatus: MessageWork['status'] | undefined = work
-          ? message.approval?.state === 'pending' || message.answerChoicesPending
-            ? 'needs_you'
-            : workItem && !workMoved
-              ? 'working'
-              : 'idle'
-          : undefined;
-        const workTask =
-          work?.kind === 'task' ? state.tasks?.find((entry) => entry.id === work.id) : undefined;
-        const startedAnswer = started
-          ? allMessages.findLast(
-              (item) => item.role === 'assistant' && item.replyToMessageId === message.id,
-            )
-          : undefined;
-        const approvedTask = approvalTask(message);
-        return (
-          <Fragment key={message.streamId ?? message.id}>
-            {(!index ||
-              !isSameDay(
-                visiblePersistedMessages[index - 1].createdAt,
-                message.createdAt,
-                dateFormat,
-              )) && (
+          }
+        >
+          {props.toolbarActions || desktopSettingsAvailable() ? (
+            <>
+              <h1 class="sr-only">{commonText.chat}</h1>
+              {props.toolbarActions && teleport(chatActions, props.toolbarActions)}
+            </>
+          ) : (
+            <header class="chat-report-action">
+              <h1 class="sr-only">{commonText.chat}</h1>
+              {chatActions}
+            </header>
+          )}
+          <div
+            class="conversation-scroll"
+            ref={scroll}
+            onDragover={(event) => {
+              if (
+                event.dataTransfer!.types.includes('Files') ||
+                event.dataTransfer!.types.includes('application/x-nod-artifact')
+              ) {
+                event.preventDefault();
+                (event.currentTarget as HTMLDivElement).dataset.dropFiles = '';
+              }
+            }}
+            onDragleave={(event) => {
+              if (!(event.currentTarget as HTMLDivElement).contains(event.relatedTarget as Node))
+                delete (event.currentTarget as HTMLDivElement).dataset.dropFiles;
+            }}
+            onDrop={(event) => {
+              delete (event.currentTarget as HTMLDivElement).dataset.dropFiles;
+              if ((event.target as HTMLElement).closest('.browser-handoff')) return;
+              const artifact = event.dataTransfer!.getData('application/x-nod-artifact');
+              if (artifact) {
+                event.preventDefault();
+                try {
+                  const item = JSON.parse(artifact);
+                  if (item && ownedArtifactUrl(item.url)) reuseFile(item, 'composer');
+                } catch {}
+              } else if (event.dataTransfer!.files.length) {
+                event.preventDefault();
+                composer.value?.upload(Array.from(event.dataTransfer!.files));
+              }
+            }}
+            onScroll={updateAway}
+            onScrollend={() => {
+              returning.value = false;
+              updateAway();
+            }}
+            onWheel={cancelReturn}
+            onTouchstart={cancelReturn}
+            onPointerdown={cancelReturn}
+            onKeydown={cancelReturn}
+          >
+            <div class="conversation-column">
+              {unreadError.value && (
+                <div class="history-control">
+                  <Tooltip content={unreadError.value}>
+                    <span class="history-error" role="alert">
+                      {chatText.couldNotFindTheFirstUnreadMessage}
+                    </span>
+                  </Tooltip>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => {
+                      unreadFailure.value = null;
+                      setUnreadAttempt((value) => value + 1);
+                    }}
+                  >
+                    {commonText.retry}
+                  </Button>
+                </div>
+              )}
+              {unreadPending.value && !unreadError.value && props.readCursor && (
+                <div class="history-control" role="status">
+                  <LoaderCircle size={16} className="spin" aria-hidden="true" />
+                  {chatText.findingNewMessages}
+                </div>
+              )}
+              {persistedMessages.value.length > 0 &&
+                (hasEarlier.value || loadingHistory.value || historyError.value) && (
+                  <div class="history-control" aria-busy={loadingHistory.value || undefined}>
+                    {historyError.value ? (
+                      <>
+                        <Tooltip content={historyError.value}>
+                          <span class="history-error" role="alert">
+                            {historyError.value}
+                          </span>
+                        </Tooltip>
+                        <Button variant="ghost" size="sm" onClick={() => void history(true)}>
+                          {commonText.retry}
+                        </Button>
+                      </>
+                    ) : loadingHistory.value ? (
+                      <span class="history-loading" role="status">
+                        <LoaderCircle size={16} className="spin" aria-hidden="true" />
+                        {chatText.loadingEarlierMessages}
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+              {visibleMessages.value.length === 0 &&
+                !welcoming.value &&
+                !working.value &&
+                !sending.value &&
+                (props.state.configuration.llmReady
+                  ? !props.chat && <Welcome />
+                  : modelSetup.value)}
               <div
-                className="day-divider"
-                ref={
-                  !index && !hasEarlier && message.id === unreadBoundary ? unreadDivider : undefined
-                }
+                class="messages"
+                role="log"
+                aria-label={chatText.conversation}
+                aria-live="polite"
+                aria-relevant="additions"
               >
-                <span>{formatDayLabel(message.createdAt, dateFormat)}</span>
+                {[
+                  ...persistedMessageElements.value,
+                  ...streamingMessages.value.map((message, index) => {
+                    const previous =
+                      index === 0
+                        ? visiblePersistedMessages.value.at(-1)
+                        : streamingMessages.value[index - 1];
+                    return (
+                      <Fragment key={message.streamId ?? message.id}>
+                        {(!previous ||
+                          !isSameDay(previous.createdAt, message.createdAt, dateFormat.value)) && (
+                          <div class="day-divider">
+                            <span>{formatDayLabel(message.createdAt, dateFormat.value)}</span>
+                          </div>
+                        )}
+                        {false}
+                        <MessageBubble
+                          key={message.streamId ?? message.id}
+                          message={message}
+                          speakerName={props.chat?.name}
+                          replyFrom={
+                            message.replyTo?.role === 'assistant' ? props.chat?.name : undefined
+                          }
+                          answersDisabled={
+                            sending.value || !props.state.configuration.llmReady || welcoming.value
+                          }
+                          handoffPaused={spendingPaused.value}
+                          connectedAppIds={connectedAppIds.value}
+                          streaming
+                          arriving={arriving(message)}
+                          grouped={messagesAreGrouped(previous, message, dateFormat.value)}
+                          handoff={false}
+                        />
+                        {null}
+                        {false}
+                      </Fragment>
+                    );
+                  }),
+                ]}
+                {planning.value ? (
+                  <Working
+                    bot={props.chat}
+                    label={
+                      connected.value
+                        ? props.state.planningStep || chatText.pullingTogetherAFewIdeasToGet
+                        : undefined
+                    }
+                  />
+                ) : (
+                  <Working
+                    bot={props.chat}
+                    items={
+                      connected.value
+                        ? holding.value && finishing.value
+                          ? [finishing.value, ...live.value]
+                          : live.value
+                        : []
+                    }
+                    sending={sending.value}
+                    writing={
+                      Boolean(streamEntries.value.length) && finishing.value?.doing !== 'tool'
+                    }
+                    quiet={!streamEntries.value.length}
+                    routed={connected.value ? routed.value : undefined}
+                  />
+                )}
+              </div>
+              <div ref={bottom} />
+            </div>
+          </div>
+          <div class="chat-bottom conversation-column">
+            {(canReturn.value || away.value || activeOnReturnToMemory) && (
+              <div class="chat-jump-actions">
+                {activeOnReturnToMemory && (
+                  <Button
+                    className="jump-latest"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      cancelFocusedMessage();
+                      activeOnReturnToMemory();
+                    }}
+                  >
+                    <CornerUpLeft size={16} />
+                    {chatText.backToMemory}
+                  </Button>
+                )}
+                {canReturn.value && !activeOnReturnToMemory && (
+                  <Button
+                    className="jump-latest"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      if (scroll.value && returnPosition.value !== null) {
+                        stickToBottom.value = false;
+                        restoreScrollPosition(scroll.value, returnPosition.value);
+                      }
+                      cancelFocusedMessage();
+                    }}
+                  >
+                    <CornerUpLeft size={16} />
+                    {chatText.returnToPreviousPosition}
+                  </Button>
+                )}
+                {away.value && (
+                  <Button
+                    className={`jump-latest${unseen.value ? ' has-unseen' : ''}`}
+                    variant="outline"
+                    size="sm"
+                    aria-label={
+                      unseen.value
+                        ? chatText.backToLatestUnseenNewValue(
+                            String(unseen.value),
+                            String(unseen.value === 1 ? 'reply' : 'replies'),
+                          )
+                        : chatText.backToLatest
+                    }
+                    onClick={() => {
+                      unreadPositioned.value = currentUnreadVisit.value;
+                      stickToBottom.value = true;
+                      returning.value = true;
+                      setAway(null);
+                      bottom.value?.scrollIntoView({
+                        block: 'end',
+                        behavior: scrollBehavior(),
+                      });
+                    }}
+                  >
+                    <ArrowDown size={16} />
+                    {unseen.value
+                      ? chatText.valueNewValue2(
+                          String(unseen.value > 99 ? '99+' : unseen.value),
+                          String(unseen.value === 1 ? 'reply' : 'replies'),
+                        )
+                      : chatText.backToLatest}
+                  </Button>
+                )}
               </div>
             )}
-            {message.id === unreadBoundary && (index > 0 || hasEarlier) && (
-              <div
-                className="unread-divider"
-                ref={unreadDivider}
-                role="separator"
-                aria-label="New messages"
-              >
-                <span aria-hidden="true">New messages</span>
-              </div>
-            )}
-            {message.suggestions?.tasks.length &&
-            message.suggestions.tasks.every((task) => task.origin === 'helper') ? (
-              <HelperChoices
-                id={message.id}
-                grouped={
-                  message.id !== unreadBoundary &&
-                  messagesAreGrouped(visiblePersistedMessages[index - 1], message, dateFormat)
-                }
-                speakerName={chat?.name}
-                suggestions={message.suggestions}
-                answered={allMessages
-                  .slice(allMessages.findIndex((item) => item.id === message.id) + 1)
-                  .some(
-                    (item) => item.role === 'user' && (item.turnId || persistedIds.has(item.id)),
-                  )}
-                disabled={sending || !state.configuration.llmReady || welcoming || spendingPaused}
-                onPick={async (text, position) => {
-                  const result = await send(
-                    text,
-                    [],
-                    null,
-                    position >= 0 ? 'task_card' : 'composer',
-                    undefined,
-                    undefined,
-                    undefined,
-                    undefined,
-                    true,
-                  );
-                  if (!result.sent && result.error) throw new Error(result.error);
-                  if (result.sent && position >= 0)
-                    captureAnalytics('task_card_started', {
-                      origin: 'helper',
-                      position,
-                    });
-                  return result.sent;
+            <div
+              class="chat-bottom-fade"
+              data-away={Boolean(away.value) || undefined}
+              aria-hidden="true"
+            />
+            {replyNotice.value && (
+              <Notice
+                kind="info"
+                onDismiss={() => {
+                  replyNotice.value = '';
                 }}
-              />
-            ) : message.suggestions && !message.suggestions.offer ? (
-              <TaskCards
-                id={message.id}
-                grouped={
-                  message.id !== unreadBoundary &&
-                  messagesAreGrouped(visiblePersistedMessages[index - 1], message, dateFormat)
+              >
+                {replyNotice.value}
+              </Notice>
+            )}
+            {props.state.chatRecovery && (
+              <Notice kind="info">
+                <div class="chat-recovery">
+                  <span>{chatText.thisChatNeedsARestartYourMessages}</span>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      !connected.value ||
+                      sending.value ||
+                      Boolean(chatWork.value) ||
+                      recovering.value
+                    }
+                    onClick={async () => {
+                      const expectedThread = threadId.value;
+                      recovering.value = true;
+                      setError('');
+                      try {
+                        await post('/api/conversation/restart-context', {
+                          threadId: threadId.value,
+                          turnId: props.state.chatRecovery!.turnId,
+                        });
+                        await props.refresh();
+                        if (threadRef.value === expectedThread) {
+                          setReplyTo(null);
+                          replyNotice.value = chatText.chatRestartedSendYourRequestAgain;
+                          composer.value?.focus();
+                        }
+                      } catch (cause) {
+                        if (threadRef.value === expectedThread) setError(errorMessage(cause));
+                      } finally {
+                        recovering.value = false;
+                      }
+                    }}
+                  >
+                    {recovering.value ? chatText.restarting : chatText.restartChat}
+                  </Button>
+                </div>
+              </Notice>
+            )}
+            {error.value && <Notice>{error.value}</Notice>}
+            {connectionNotice.value && (
+              <Notice
+                kind={connectionNotice.value.kind}
+                onDismiss={() => {
+                  connectionNotice.value = null;
+                }}
+              >
+                {connectionNotice.value.text}
+              </Notice>
+            )}
+            {props.state.configuration.llmReady &&
+              props.state.configuration.modelChecking &&
+              !props.state.configuration.modelIssue && (
+                <div class="chat-model-check" role="status">
+                  <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                  {chatText.checkingYourModelConnection}
+                </div>
+              )}
+            {props.state.configuration.llmReady &&
+              !props.state.chatRecovery &&
+              !cardRecovery.value &&
+              (props.state.configuration.modelIssue ||
+                (modelFailed.value &&
+                  (failedRequest.value ||
+                    (modelAdvice.value && props.state.configuration.modelAlternative)))) &&
+              (() => {
+                const issueSummary = props.state.configuration.modelIssue
+                  ? describeModelFailure(props.state.configuration.modelIssue.reason)
+                  : undefined;
+                return (
+                  <Notice kind="info">
+                    {props.state.configuration.modelIssue
+                      ? issueSummary
+                        ? chatText.yourModelConnectionNeedsAttentionTitle(
+                            String(issueSummary.title),
+                          )
+                        : chatText.yourModelConnectionNeedsAttentionValue(
+                            String(
+                              props.state.configuration.modelIssue.reason.replace(
+                                /(?<![.!?])$/,
+                                '.',
+                              ),
+                            ),
+                          )
+                      : chatText.yourModelsLastRequestFailed}
+                    <span class="notice-actions">
+                      {modelAdvice.value && props.state.configuration.modelAlternative && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={recovering.value || working.value || sending.value}
+                          onClick={() => void recover(props.state.configuration.modelAlternative)}
+                        >
+                          {commonText.use}
+                          {props.state.configuration.modelAlternative.label}
+                        </Button>
+                      )}
+                      {failedRequest.value && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={recovering.value || working.value || sending.value}
+                          onClick={() => void recover()}
+                        >
+                          {commonText.tryAgain}
+                        </Button>
+                      )}
+                      {modelAdvice.value && (
+                        <a href="/settings/models">{appPages['/settings/models']}</a>
+                      )}
+                    </span>
+                  </Notice>
+                );
+              })()}
+            {spendingPaused.value && trustRequest.value.data?.limit && (
+              <Notice kind="info">
+                {chatText.youReachedYour}
+                {money(trustRequest.value.data.limit.monthlyUsd)}
+                {chatText.monthlySpendingLimitRaiseOrRemoveIt}
+                <a href="/usage">{commonText.usage}</a>
+                {chatText.orAskNodHere}
+              </Notice>
+            )}
+            <div
+              onInputCapture={() => {
+                unreadPositioned.value = currentUnreadVisit.value;
+              }}
+            >
+              <ChatComposer
+                key={`${props.ownerId}.${threadId.value}.${props.chat?.id ?? ''}`}
+                active={visible.value}
+                name={props.chat?.name ?? 'Nod'}
+                placeholder={
+                  props.chat ? chatText.messageValue(String(props.chat.name)) : undefined
                 }
-                suggestions={message.suggestions}
-                connections={connections ?? []}
-                status={(task) =>
-                  suggestedTaskStatus(
-                    { messages: allMessages, tasks: state.tasks, turns: state.turns },
-                    task.title,
-                    allMessages.findIndex((item) => item.id === message.id),
-                    persistedIds,
+                elementRef={composer}
+                draftKey={`nod.chat-draft.${props.ownerId}.${threadId.value}${props.chat ? `.${props.chat.id}` : ''}`}
+                privateReply={Boolean(props.state.verificationRequests?.length)}
+                restoreReply={(saved) => {
+                  if (!saved || !hiddenMessageIds.value.has(saved.id)) setReplyTo(saved);
+                }}
+                ready={!welcoming.value && !recovering.value}
+                modelReady={props.state.configuration.llmReady}
+                busy={connected.value && working.value}
+                onEdit={
+                  replyNotice.value
+                    ? () => {
+                        replyNotice.value = '';
+                      }
+                    : undefined
+                }
+                replyTo={
+                  replyTo.value?.role === 'assistant' && props.chat
+                    ? {
+                        ...replyTo.value,
+                        from: props.chat.name,
+                      }
+                    : replyTo.value
+                }
+                replyPreviewPending={Boolean(
+                  replyTo.value &&
+                  replyNeedsValidation(replyTo.value.id) &&
+                  !replyValidationFailed(replyTo.value.id),
+                )}
+                retryReplyPreview={
+                  replyTo.value &&
+                  replyNeedsValidation(replyTo.value.id) &&
+                  replyValidationFailed(replyTo.value.id)
+                    ? () => {
+                        failedReplyValidation.value = null;
+                      }
+                    : undefined
+                }
+                clearReply={() => {
+                  taskReply.value = null;
+                  setReplyTo(null);
+                }}
+                onSend={(value, attachments, recording, displayText) =>
+                  send(
+                    value,
+                    attachments,
+                    replyTo.value,
+                    undefined,
+                    recording,
+                    undefined,
+                    displayText,
                   )
                 }
-                disabled={!state.configuration.llmReady || welcoming || spendingPaused}
-                onStart={(task, position) => {
-                  captureAnalytics('task_card_started', {
-                    ...(task.kind
-                      ? { kind: task.kind === 'ongoing' ? 'ongoing' : 'immediate' }
-                      : {}),
-                    origin: task.origin ?? 'learned',
-                    position,
-                  });
-                  void send(task.title, [], null, 'task_card');
-                }}
+                onStop={
+                  working.value ||
+                  props.state.tasks?.some((task) =>
+                    ['queued', 'working', 'needs_you'].includes(task.status),
+                  )
+                    ? () => void stop()
+                    : undefined
+                }
+                stopping={stopping.value}
+                requestedAttachment={props.requestedAttachment}
+                onAttachmentHandled={props.onAttachmentHandled}
               />
-            ) : (
-              <MemoizedMessageRow
-                key={message.streamId ?? message.id}
-                message={message}
-                speakerName={chat?.name}
-                replyFrom={message.replyTo?.role === 'assistant' ? chat?.name : undefined}
-                workTitle={work?.title}
-                workStatus={workStatus}
-                workDone={workTask?.status === 'done'}
-                workLive={workMoved ? undefined : workItem}
-                workTaskId={workTask?.id}
-                workTaskMessageId={workTask?.messageId ?? undefined}
-                startedTask={started}
-                startedTaskRunning={
-                  started ? live.some((item) => item.taskId === started.id) : false
-                }
-                startedTaskAnswerId={startedAnswer?.id}
-                approvalTaskId={approvedTask?.id}
-                taskStopped={approvedTask?.status === 'cancelled'}
-                answersDisabled={sending || !state.configuration.llmReady || welcoming}
-                canRetry={
-                  message.role === 'assistant' &&
-                  Boolean(message.retryable) &&
-                  !hasActiveStreams &&
-                  index === visiblePersistedMessages.length - 1 &&
-                  !sending &&
-                  !state.turns.some(
-                    (turn) => turn.status === 'running' || turn.status === 'queued',
-                  ) &&
-                  state.configuration.llmReady
-                }
-                recovery={cardRecovery && message.id === lastMessage?.id ? cardRecovery : undefined}
-                chosenText={cardChoices.get(message.id)}
-                canChoose={
-                  message.presentation?.type !== 'draft' ||
-                  index > lastOwnerIndex ||
-                  cardChoices.has(message.id)
-                }
-                canPass={
-                  message.presentation?.type === 'pass' && !message.passed && index > lastOwnerIndex
-                }
-                canReply={Boolean(message.turnId || persistedIds.has(message.id))}
-                codeRequest={codeRequests.has(message.id)}
-                pendingAudio={optimistic.find((item) => item.message.id === message.id)?.audio}
-                handoffPaused={spendingPaused}
-                connectedAppIds={connectedAppIds}
-                arriving={arriving(message)}
-                grouped={
-                  message.id !== unreadBoundary &&
-                  messagesAreGrouped(visiblePersistedMessages[index - 1], message, dateFormat)
-                }
-                handoff={
-                  message.role === 'assistant' &&
-                  !sending &&
-                  state.turns.some((turn) => turn.handoffMessageId === message.id)
-                }
-                actionsRef={messageRowActionsRef}
-              />
-            )}
-            {message.suggestions?.offer && message.suggestions.apps?.length ? (
-              <SenderOffer apps={message.suggestions.apps} standalone />
-            ) : null}
-            {message.id === phoneOfferMessageId && phoneOffer && (
-              <PhoneOfferCard
-                offer={phoneOffer}
-                path="chat"
-                viewKey={message.id}
-                onAnswered={() => void refresh().catch(() => {})}
-              />
-            )}
-          </Fragment>
-        );
-      }),
-    [
-      visiblePersistedMessages,
-      allMessages,
-      persistedIds,
-      cardChoices,
-      lastOwnerIndex,
-      state.tasks,
-      state.turns,
-      state.configuration.llmReady,
-      live,
-      hasActiveStreams,
-      sending,
-      welcoming,
-      spendingPaused,
-      connectedAppIds,
-      unreadBoundary,
-      hasEarlier,
-      dateFormat,
-      connections,
-      phoneOffer,
-      phoneOfferMessageId,
-      optimistic,
-      finishing,
-      routedItem,
-      codeRequests,
-      chat?.name,
-    ],
-  );
-  async function stop() {
-    if (stopping) return;
-    const captureAnalytics = analyticsForCurrentSession();
-    const stoppedThread = threadId;
-    setStopping(true);
-    setError('');
-    try {
-      await post('/api/thread/stop', chat ? { botId: chat.id } : undefined);
-      captureAnalytics('chat_stop_requested');
-      await refresh();
-    } catch (cause) {
-      if (threadRef.current === stoppedThread) setError(errorMessage(cause));
-      captureAnalytics('ui_error', { area: 'chat', action: 'stop' });
-    } finally {
-      if (threadRef.current === stoppedThread) setStopping(false);
-    }
-  }
-  const chatActions = (
-    <>
-      <ChatTools
-        files={files}
-        tasks={state.tasks}
-        bots={state.bots}
-        enabled={visible}
-        botId={chat?.id}
-      />
-      {turnTraces && (
-        <Tooltip content={tracing ? 'Hide trace' : 'Show trace'}>
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label={tracing ? 'Hide trace' : 'Show trace'}
-            aria-pressed={tracing}
-            onClick={() => toggleTrace(!tracing)}
-          >
-            <Route size={16} />
-          </Button>
-        </Tooltip>
-      )}
-      {onReset && <ResetChat onReset={() => onReset(threadId)} />}
-      {onFeedback && (
-        <FeedbackLauncher
-          onFeedback={onFeedback}
-          onDismissDiscovery={visible ? onDismissFeedbackDiscovery : undefined}
-        />
-      )}
-    </>
-  );
-  return (
-    <PrivateEntryWorkspace key={`${ownerId}.${threadId}`} active={visible}>
-      <ArtifactWorkspace
-        className="chat-page"
-        files={files}
-        aside={
-          tracing && (
-            <Suspense fallback={null}>
-              <TraceDrawer changed={state.turns} onClose={() => toggleTrace(false)} />
-            </Suspense>
-          )
-        }
-      >
-        {toolbarActions || desktopSettingsAvailable() ? (
-          <>
-            <h1 className="sr-only">Chat</h1>
-            {toolbarActions && createPortal(chatActions, toolbarActions)}
-          </>
-        ) : (
-          <header className="chat-report-action">
-            <h1 className="sr-only">Chat</h1>
-            {chatActions}
-          </header>
-        )}
-        <div
-          className="conversation-scroll"
-          ref={scroll}
-          onDragOver={(event) => {
-            if (
-              event.dataTransfer.types.includes('Files') ||
-              event.dataTransfer.types.includes('application/x-nod-artifact')
-            ) {
-              event.preventDefault();
-              event.currentTarget.dataset.dropFiles = '';
-            }
-          }}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node))
-              delete event.currentTarget.dataset.dropFiles;
-          }}
-          onDrop={(event) => {
-            delete event.currentTarget.dataset.dropFiles;
-            if ((event.target as HTMLElement).closest('.browser-handoff')) return;
-            const artifact = event.dataTransfer.getData('application/x-nod-artifact');
-            if (artifact) {
-              event.preventDefault();
-              try {
-                const item = JSON.parse(artifact);
-                if (item && ownedArtifactUrl(item.url)) reuseFile(item, 'composer');
-              } catch {}
-            } else if (event.dataTransfer.files.length) {
-              event.preventDefault();
-              composer.current?.upload(Array.from(event.dataTransfer.files));
-            }
-          }}
-          onScroll={updateAway}
-          onScrollEnd={() => {
-            returning.current = false;
-            updateAway();
-          }}
-          onWheel={cancelReturn}
-          onTouchStart={cancelReturn}
-          onPointerDown={cancelReturn}
-          onKeyDown={cancelReturn}
-        >
-          <div className="conversation-column">
-            {unreadError && (
-              <div className="history-control">
-                <Tooltip content={unreadError}>
-                  <span className="history-error" role="alert">
-                    Could not find the first unread message.
-                  </span>
-                </Tooltip>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setUnreadFailure(null);
-                    setUnreadAttempt((value) => value + 1);
-                  }}
-                >
-                  Retry
-                </Button>
-              </div>
-            )}
-            {unreadPending && !unreadError && readCursor && (
-              <div className="history-control" role="status">
-                <LoaderCircle size={16} className="spin" aria-hidden="true" />
-                Finding new messages
-              </div>
-            )}
-            {persistedMessages.length > 0 && (hasEarlier || loadingHistory || historyError) && (
-              <div className="history-control" aria-busy={loadingHistory || undefined}>
-                {historyError ? (
-                  <>
-                    <Tooltip content={historyError}>
-                      <span className="history-error" role="alert">
-                        {historyError}
-                      </span>
-                    </Tooltip>
-                    <Button variant="ghost" size="sm" onClick={() => void history(true)}>
-                      Retry
-                    </Button>
-                  </>
-                ) : loadingHistory ? (
-                  <span className="history-loading" role="status">
-                    <LoaderCircle size={16} className="spin" aria-hidden="true" />
-                    Loading earlier messages
-                  </span>
-                ) : null}
-              </div>
-            )}
-            {visibleMessages.length === 0 &&
-              !welcoming &&
-              !working &&
-              !sending &&
-              (state.configuration.llmReady ? !chat && <Welcome /> : modelSetup)}
-            <div
-              className="messages"
-              role="log"
-              aria-label="Conversation"
-              aria-live="polite"
-              aria-relevant="additions"
-            >
-              {[
-                ...persistedMessageElements,
-                ...streamingMessages.map((message, index) => {
-                  const previous =
-                    index === 0 ? visiblePersistedMessages.at(-1) : streamingMessages[index - 1];
-                  return (
-                    <Fragment key={message.streamId ?? message.id}>
-                      {(!previous ||
-                        !isSameDay(previous.createdAt, message.createdAt, dateFormat)) && (
-                        <div className="day-divider">
-                          <span>{formatDayLabel(message.createdAt, dateFormat)}</span>
-                        </div>
-                      )}
-                      {false}
-                      <MessageBubble
-                        key={message.streamId ?? message.id}
-                        message={message}
-                        speakerName={chat?.name}
-                        replyFrom={message.replyTo?.role === 'assistant' ? chat?.name : undefined}
-                        answersDisabled={sending || !state.configuration.llmReady || welcoming}
-                        handoffPaused={spendingPaused}
-                        connectedAppIds={connectedAppIds}
-                        streaming
-                        arriving={arriving(message)}
-                        grouped={messagesAreGrouped(previous, message, dateFormat)}
-                        handoff={false}
-                      />
-                      {null}
-                      {false}
-                    </Fragment>
-                  );
-                }),
-              ]}
-              {planning ? (
-                <Working
-                  bot={chat}
-                  label={
-                    connected
-                      ? state.planningStep || 'Pulling together a few ideas to get started'
-                      : undefined
-                  }
-                />
-              ) : (
-                <Working
-                  bot={chat}
-                  items={connected ? (holding && finishing ? [finishing, ...live] : live) : []}
-                  sending={sending}
-                  writing={Boolean(streamEntries.length) && finishing?.doing !== 'tool'}
-                  quiet={!streamEntries.length}
-                  routed={connected ? routed : undefined}
-                />
-              )}
             </div>
-            <div ref={bottom} />
+            {!props.state.configuration.llmReady &&
+              !working.value &&
+              !sending.value &&
+              visibleMessages.value.length > 0 &&
+              modelSetup.value}
           </div>
-        </div>
-        <div className="chat-bottom conversation-column">
-          {(canReturn || away || onReturnToMemory) && (
-            <div className="chat-jump-actions">
-              {onReturnToMemory && (
-                <Button
-                  className="jump-latest"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    cancelFocusedMessage();
-                    onReturnToMemory();
-                  }}
-                >
-                  <CornerUpLeft size={16} />
-                  Back to Memory
-                </Button>
-              )}
-              {canReturn && !onReturnToMemory && (
-                <Button
-                  className="jump-latest"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    if (scroll.current && returnPosition.current !== null) {
-                      stickToBottom.current = false;
-                      restoreScrollPosition(scroll.current, returnPosition.current);
-                    }
-                    cancelFocusedMessage();
-                  }}
-                >
-                  <CornerUpLeft size={16} />
-                  Return to previous position
-                </Button>
-              )}
-              {away && (
-                <Button
-                  className={`jump-latest${unseen ? ' has-unseen' : ''}`}
-                  variant="outline"
-                  size="sm"
-                  aria-label={
-                    unseen
-                      ? `Back to latest, ${unseen} new ${unseen === 1 ? 'reply' : 'replies'}`
-                      : 'Back to latest'
-                  }
-                  onClick={() => {
-                    unreadPositioned.current = currentUnreadVisit.current;
-                    stickToBottom.current = true;
-                    returning.current = true;
-                    setAway(null);
-                    bottom.current?.scrollIntoView({ block: 'end', behavior: scrollBehavior() });
-                  }}
-                >
-                  <ArrowDown size={16} />
-                  {unseen
-                    ? `${unseen > 99 ? '99+' : unseen} new ${unseen === 1 ? 'reply' : 'replies'}`
-                    : 'Back to latest'}
-                </Button>
-              )}
-            </div>
-          )}
-          <div
-            className="chat-bottom-fade"
-            data-away={Boolean(away) || undefined}
-            aria-hidden="true"
-          />
-          {replyNotice && (
-            <Notice kind="info" onDismiss={() => setReplyNotice('')}>
-              {replyNotice}
-            </Notice>
-          )}
-          {state.chatRecovery && (
-            <Notice kind="info">
-              <div className="chat-recovery">
-                <span>This chat needs a restart. Your messages, files and tasks stay.</span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={!connected || sending || Boolean(chatWork) || recovering}
-                  onClick={async () => {
-                    const expectedThread = threadId;
-                    setRecovering(true);
-                    setError('');
-                    try {
-                      await post('/api/conversation/restart-context', {
-                        threadId,
-                        turnId: state.chatRecovery!.turnId,
-                      });
-                      await refresh();
-                      if (threadRef.current === expectedThread) {
-                        setReplyTo(null);
-                        setReplyNotice('Chat restarted. Send your request again.');
-                        composer.current?.focus();
-                      }
-                    } catch (cause) {
-                      if (threadRef.current === expectedThread) setError(errorMessage(cause));
-                    } finally {
-                      setRecovering(false);
-                    }
-                  }}
-                >
-                  {recovering ? 'Restarting…' : 'Restart chat'}
-                </Button>
-              </div>
-            </Notice>
-          )}
-          {error && <Notice>{error}</Notice>}
-          {connectionNotice && (
-            <Notice kind={connectionNotice.kind} onDismiss={() => setConnectionNotice(null)}>
-              {connectionNotice.text}
-            </Notice>
-          )}
-          {state.configuration.llmReady &&
-            state.configuration.modelChecking &&
-            !state.configuration.modelIssue && (
-              <div className="chat-model-check" role="status">
-                <LoaderCircle size={14} className="spin" aria-hidden="true" />
-                Checking your model connection…
-              </div>
-            )}
-          {state.configuration.llmReady &&
-            !state.chatRecovery &&
-            !cardRecovery &&
-            (state.configuration.modelIssue ||
-              (modelFailed &&
-                (failedRequest || (modelAdvice && state.configuration.modelAlternative)))) &&
-            (() => {
-              const issueSummary = state.configuration.modelIssue
-                ? describeModelFailure(state.configuration.modelIssue.reason)
-                : undefined;
-              return (
-                <Notice kind="info">
-                  {state.configuration.modelIssue
-                    ? issueSummary
-                      ? `Your model connection needs attention: ${issueSummary.title}.`
-                      : `Your model connection needs attention: ${state.configuration.modelIssue.reason.replace(/(?<![.!?])$/, '.')}`
-                    : 'Your model’s last request failed.'}
-                  <span className="notice-actions">
-                    {modelAdvice && state.configuration.modelAlternative && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        disabled={recovering || working || sending}
-                        onClick={() => void recover(state.configuration.modelAlternative)}
-                      >
-                        Use {state.configuration.modelAlternative.label}
-                      </Button>
-                    )}
-                    {failedRequest && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={recovering || working || sending}
-                        onClick={() => void recover()}
-                      >
-                        Try again
-                      </Button>
-                    )}
-                    {modelAdvice && <a href="/settings/models">{appPages['/settings/models']}</a>}
-                  </span>
-                </Notice>
-              );
-            })()}
-          {spendingPaused && trust?.limit && (
-            <Notice kind="info">
-              You reached your {money(trust.limit.monthlyUsd)} monthly spending limit. Raise or
-              remove it in <a href="/usage">Usage</a>, or ask Nod here.
-            </Notice>
-          )}
-          <div
-            onInputCapture={() => {
-              unreadPositioned.current = currentUnreadVisit.current;
-            }}
-          >
-            <ChatComposer
-              key={`${ownerId}.${threadId}.${chat?.id ?? ''}`}
-              active={visible}
-              name={chat?.name ?? 'Nod'}
-              placeholder={chat ? `Message ${chat.name}` : undefined}
-              ref={composer}
-              draftKey={`nod.chat-draft.${ownerId}.${threadId}${chat ? `.${chat.id}` : ''}`}
-              privateReply={Boolean(state.verificationRequests?.length)}
-              restoreReply={(saved) => {
-                if (!saved || !hiddenMessageIds.current.has(saved.id)) setReplyTo(saved);
-              }}
-              ready={!welcoming && !recovering}
-              modelReady={state.configuration.llmReady}
-              busy={connected && working}
-              onEdit={replyNotice ? () => setReplyNotice('') : undefined}
-              replyTo={
-                replyTo?.role === 'assistant' && chat ? { ...replyTo, from: chat.name } : replyTo
-              }
-              replyPreviewPending={Boolean(
-                replyTo && replyNeedsValidation(replyTo.id) && !replyValidationFailed(replyTo.id),
-              )}
-              retryReplyPreview={
-                replyTo && replyNeedsValidation(replyTo.id) && replyValidationFailed(replyTo.id)
-                  ? () => setFailedReplyValidation(null)
-                  : undefined
-              }
-              clearReply={() => {
-                taskReply.current = null;
-                setReplyTo(null);
-              }}
-              onSend={(value, attachments, recording, displayText) =>
-                send(value, attachments, replyTo, undefined, recording, undefined, displayText)
-              }
-              onStop={
-                working ||
-                state.tasks?.some((task) =>
-                  ['queued', 'working', 'needs_you'].includes(task.status),
-                )
-                  ? () => void stop()
-                  : undefined
-              }
-              stopping={stopping}
-              requestedAttachment={requestedAttachment}
-              onAttachmentHandled={onAttachmentHandled}
-            />
-          </div>
-          {!state.configuration.llmReady &&
-            !working &&
-            !sending &&
-            visibleMessages.length > 0 &&
-            modelSetup}
-        </div>
-      </ArtifactWorkspace>
-    </PrivateEntryWorkspace>
-  );
-}
+        </ArtifactWorkspace>
+      </PrivateEntryWorkspace>
+    );
+  };
+});

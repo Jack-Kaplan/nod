@@ -1,3 +1,4 @@
+import { settingsText } from '../strings/settings';
 import type { Schedule, Task } from '../../shared/contracts';
 import type { Bot } from '../../shared/bots';
 import {
@@ -19,7 +20,7 @@ export const workUsagePath = '/api/usage/work';
 export const kindNames: Record<WorkKind, string> = {
   chat: 'chat',
   schedule: 'schedules',
-  background: 'Nod’s own work',
+  background: settingsText.nodsOwnWork,
 };
 
 export function modelOf(data: ModelsResponse, choice: ModelSelection | null | undefined) {
@@ -60,12 +61,12 @@ export function laneTarget(
 ): ModelTarget {
   const value = data.routes?.[lane] ?? null;
   return {
-    title: 'Model for schedules and work Nod starts on its own',
+    title: settingsText.modelForSchedulesAndWorkNodStarts,
     value: value === 'light' ? value : kept(data, value),
     defaults: [
-      { value: null, label: 'The same model', model: data.selection },
+      { value: null, label: settingsText.theSameModel, model: data.selection },
       ...(data.light
-        ? [{ value: 'light' as const, label: 'The light model', model: data.light }]
+        ? [{ value: 'light' as const, label: settingsText.theLightModel, model: data.light }]
         : []),
     ],
     usage,
@@ -79,9 +80,10 @@ export function laneTarget(
 export function backupTarget(data: ModelsResponse, index: number): ModelTarget {
   const list = data.backups ?? [];
   return {
-    title: index < list.length ? `Backup model ${index + 1}` : 'Add a backup model',
+    title: index < list.length ? `Backup model ${index + 1}` : settingsText.addABackupModel,
     value: list[index] ?? null,
-    defaults: index < list.length ? [{ value: null, label: 'No backup', model: null }] : [],
+    defaults:
+      index < list.length ? [{ value: null, label: settingsText.noBackup, model: null }] : [],
     save: (choice) => {
       const next = [...list];
       if (choice && choice !== 'light') next[index] = choice;
@@ -104,7 +106,7 @@ export function scheduleTarget(
     defaults: [
       {
         value: null,
-        label: 'Same as schedules',
+        label: settingsText.sameAsSchedules,
         model: routeModel(data, 'schedule')?.selection ?? null,
       },
     ],
@@ -133,7 +135,9 @@ export function taskTarget(
     defaults: [
       {
         value: null,
-        label: task.scheduleModel ? 'Same as its schedule' : `Same as ${kindNames[task.work]}`,
+        label: task.scheduleModel
+          ? settingsText.sameAsItsSchedule
+          : `Same as ${kindNames[task.work]}`,
         model: routeModel(data, task.work, { schedule: task.scheduleModel })?.selection ?? null,
       },
     ],
@@ -154,7 +158,7 @@ export function botTarget(data: ModelsResponse, bot: Bot): ModelTarget {
     value: kept(data, bot.model),
     defaults: [],
     save: async (model) => {
-      if (!model || model === 'light') return 'Choose a model.';
+      if (!model || model === 'light') return settingsText.chooseAModel2;
       try {
         await api<Bot>(`/api/bots/${encodeURIComponent(bot.id)}`, {
           method: 'PATCH',

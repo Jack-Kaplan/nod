@@ -1,15 +1,10 @@
 .n8n-canvas {
   --n8n-line: var(--input-hover);
-  --n8n-http: oklch(0.52 0.14 250);
   position: relative;
   flex: 1;
   min-height: 0;
   overflow: hidden;
   background: var(--artifact-stage);
-}
-
-:root[data-theme='dark'] .n8n-canvas {
-  --n8n-http: oklch(0.8 0.1 250);
 }
 
 .n8n-canvas > svg {

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import pg from 'pg';
-import { createElement, act } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { h, act } from './vue.ts';
+import { renderToString } from 'vue/server-renderer';
 import type { VaultActivity } from '../src/shared/contracts.ts';
 import type { TrustView } from '../src/shared/trust.ts';
 import type { ModelsResponse } from '../src/shared/models.ts';
@@ -32,7 +32,7 @@ test('Usage uses the computer time zone for activity and opened logs', async (t)
     Node: dom.window.Node,
     Event: dom.window.Event,
     MouseEvent: dom.window.MouseEvent,
-    IS_REACT_ACT_ENVIRONMENT: true,
+
     requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(callback, 0),
     cancelAnimationFrame: (handle: number) => clearTimeout(handle),
   };
@@ -138,11 +138,11 @@ test('Usage uses the computer time zone for activity and opened logs', async (t)
     assert.ok(data.has(path), `Unexpected request: ${path}`);
     return Response.json(data.get(path));
   });
-  const { createRoot } = await import('react-dom/client');
+  const { mountView } = await import('./vue.ts');
   const { Usage } = await import('../src/web/pages/usage.tsx');
-  const root = createRoot(dom.window.document.getElementById('root')!);
+  const root = mountView(dom.window.document.getElementById('root')!);
   unmount = () => root.unmount();
-  await act(async () => root.render(createElement(Usage)));
+  await act(async () => root.render(h(Usage)));
 
   const day = dom.window.document.querySelector('.vault-day h4');
   assert.equal(day?.textContent, formatDayLabel(at, local));
@@ -153,7 +153,7 @@ test('Usage uses the computer time zone for activity and opened logs', async (t)
   assert.doesNotMatch(row.textContent ?? '', /16:30/);
   const vaultRow = dom.window.document.querySelector('.vault-day .vault-use:not(.usage-row)');
   assert.match(vaultRow?.textContent ?? '', /00:30/);
-  assert.match(renderToStaticMarkup(createElement(VaultUse, { entry: vault.entries[0] })), /16:30/);
+  assert.match(await renderToString(h(VaultUse, { entry: vault.entries[0] })), /16:30/);
 
   await act(async () => row.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })));
   const step = dom.window.document.querySelector('.usage-log-rows time');

@@ -1,5 +1,6 @@
-import { useEffect, useState, type CSSProperties } from 'react';
-
+import { mediaText } from '../strings/media';
+import { lengthStyle, onChanges, defineView } from '../lib/view';
+import { shallowRef, type CSSProperties } from 'vue';
 type Box = {
   x: number;
   y: number;
@@ -43,23 +44,58 @@ type Item =
       kind: 'shape';
       box: Box;
       fill?: string;
-      line?: { color: string; width: number };
+      line?: {
+        color: string;
+        width: number;
+      };
       radius?: number | 'round';
       text?: TextBody;
     }
-  | { kind: 'image'; box: Box; src: string }
-  | { kind: 'line'; box: Box; color: string; width: number }
+  | {
+      kind: 'image';
+      box: Box;
+      src: string;
+    }
+  | {
+      kind: 'line';
+      box: Box;
+      color: string;
+      width: number;
+    }
   | {
       kind: 'table';
       box: Box;
       columns: number[];
-      rows: { height: number; cells: { text: TextBody; fill?: string; span: number }[] }[];
+      rows: {
+        height: number;
+        cells: {
+          text: TextBody;
+          fill?: string;
+          span: number;
+        }[];
+      }[];
     };
-type Slide = { background: string; image?: string; items: Item[] };
-type Deck = { width: number; height: number; slides: Slide[]; urls: string[] };
-
-type Part = { path: string; doc: Document; rels: Map<string, string> };
-type Theme = { colors: Record<string, string>; major: string; minor: string };
+type Slide = {
+  background: string;
+  image?: string;
+  items: Item[];
+};
+type Deck = {
+  width: number;
+  height: number;
+  slides: Slide[];
+  urls: string[];
+};
+type Part = {
+  path: string;
+  doc: Document;
+  rels: Map<string, string>;
+};
+type Theme = {
+  colors: Record<string, string>;
+  major: string;
+  minor: string;
+};
 type Context = {
   theme: Theme;
   map: Record<string, string>;
@@ -68,7 +104,6 @@ type Context = {
   layout?: Part;
   master?: Part;
 };
-
 const relationshipNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const colorTags = new Set(['srgbClr', 'schemeClr', 'sysClr', 'prstClr', 'scrgbClr']);
 const presetColors: Record<string, string> = {
@@ -88,7 +123,6 @@ const imageTypes: Record<string, string> = {
   bmp: 'image/bmp',
   webp: 'image/webp',
 };
-
 const child = (node: Element | null | undefined, name: string) =>
   node ? Array.from(node.children).find((item) => item.localName === name) : undefined;
 const children = (node: Element | null | undefined, name: string) =>
@@ -99,7 +133,6 @@ const numeric = (node: Element | null | undefined, name: string) => {
   const value = node?.getAttribute(name);
   return value === null || value === undefined || value === '' ? undefined : Number(value);
 };
-
 function resolvePath(directory: string, target: string) {
   const output: string[] = [];
   for (const part of (target.startsWith('/') ? target.slice(1) : `${directory}/${target}`).split(
@@ -109,7 +142,6 @@ function resolvePath(directory: string, target: string) {
     else if (part && part !== '.') output.push(part);
   return output.join('/');
 }
-
 function hsl(hex: string) {
   const [r, g, b] = [0, 2, 4].map((index) => parseInt(hex.slice(index, index + 2), 16) / 255);
   const max = Math.max(r, g, b);
@@ -122,7 +154,6 @@ function hsl(hex: string) {
     max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
   return [h / 6, s, l];
 }
-
 function rgb([h, s, l]: number[]) {
   const channel = (t: number) => {
     const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
@@ -138,7 +169,6 @@ function rgb([h, s, l]: number[]) {
   };
   return s === 0 ? [l, l, l] : [channel(h + 1 / 3), channel(h), channel(h - 1 / 3)];
 }
-
 function color(node: Element | undefined, context: Context): string | undefined {
   const element =
     node && colorTags.has(node.localName)
@@ -186,7 +216,6 @@ function color(node: Element | undefined, context: Context): string | undefined 
   );
   return alpha < 1 ? `rgb(${r} ${g} ${b} / ${alpha})` : `rgb(${r} ${g} ${b})`;
 }
-
 function fill(properties: Element | undefined, context: Context, style?: Element) {
   for (const item of properties ? Array.from(properties.children) : []) {
     if (item.localName === 'noFill') return 'transparent';
@@ -207,19 +236,24 @@ function fill(properties: Element | undefined, context: Context, style?: Element
   const reference = descend(style, 'fillRef');
   return reference && numeric(reference, 'idx') ? color(reference, context) : undefined;
 }
-
 function outline(properties: Element | undefined, context: Context, style?: Element) {
   const line = child(properties, 'ln');
   if (child(line, 'noFill')) return undefined;
   const width = numeric(line, 'w') ?? 9525;
   const solid = color(child(line, 'solidFill'), context);
-  if (solid) return { color: solid, width };
+  if (solid)
+    return {
+      color: solid,
+      width,
+    };
   const reference = descend(style, 'lnRef');
   return reference && numeric(reference, 'idx') && !line
-    ? { color: color(reference, context) ?? '#000', width }
+    ? {
+        color: color(reference, context) ?? '#000',
+        width,
+      }
     : undefined;
 }
-
 function frame(transform: Element | undefined): Box | undefined {
   const offset = child(transform, 'off');
   const extent = child(transform, 'ext');
@@ -234,12 +268,15 @@ function frame(transform: Element | undefined): Box | undefined {
     flipV: transform?.getAttribute('flipV') === '1',
   };
 }
-
 function placeholderOf(shape: Element) {
   const ph = descend(shape, 'nvSpPr', 'nvPr', 'ph') ?? descend(shape, 'nvPicPr', 'nvPr', 'ph');
-  return ph ? { type: ph.getAttribute('type') ?? 'body', idx: ph.getAttribute('idx') } : undefined;
+  return ph
+    ? {
+        type: ph.getAttribute('type') ?? 'body',
+        idx: ph.getAttribute('idx'),
+      }
+    : undefined;
 }
-
 function findPlaceholder(part: Part | undefined, type: string, idx: string | null, master = false) {
   const shapes = children(descend(part?.doc.documentElement, 'cSld', 'spTree'), 'sp');
   const normal = (value: string) =>
@@ -260,7 +297,6 @@ function findPlaceholder(part: Part | undefined, type: string, idx: string | nul
     })
   );
 }
-
 function textStyle(type: string | undefined, context: Context) {
   const styles = descend(context.master?.doc.documentElement, 'txStyles');
   if (!type) return context.defaults ?? child(styles, 'otherStyle');
@@ -268,7 +304,6 @@ function textStyle(type: string | undefined, context: Context) {
   if (['body', 'subTitle', 'obj'].includes(type)) return child(styles, 'bodyStyle');
   return child(styles, 'otherStyle');
 }
-
 function readText(
   chain: Element[],
   type: string | undefined,
@@ -331,7 +366,11 @@ function readText(
           ...runProperties(child(item, 'rPr')),
         });
       else if (item.localName === 'br')
-        runs.push({ text: '', breakLine: true, ...runProperties(child(item, 'rPr')) });
+        runs.push({
+          text: '',
+          breakLine: true,
+          ...runProperties(child(item, 'rPr')),
+        });
     }
     const end = runProperties(child(paragraph, 'endParaRPr'));
     const bulletNode = levels
@@ -364,8 +403,12 @@ function readText(
     const linePoints = numeric(child(lineSpacing, 'spcPts'), 'val');
     return {
       align:
-        { ctr: 'center', r: 'right', just: 'justify', dist: 'justify' }[pick('algn') ?? ''] ??
-        'left',
+        {
+          ctr: 'center',
+          r: 'right',
+          just: 'justify',
+          dist: 'justify',
+        }[pick('algn') ?? ''] ?? 'left',
       marginLeft: Number(pick('marL') ?? 0),
       indent: Number(pick('indent') ?? 0),
       bullet,
@@ -394,7 +437,6 @@ function readText(
     wrap: attribute('wrap') !== 'none',
   };
 }
-
 function readShapes(
   tree: Element | undefined,
   part: Part,
@@ -447,10 +489,20 @@ function readShapes(
       const embed =
         descend(shape, 'blipFill', 'blip')?.getAttributeNS(relationshipNs, 'embed') ?? null;
       const src = context.media(part, embed);
-      if (src) items.push({ kind: 'image', box: placed, src });
+      if (src)
+        items.push({
+          kind: 'image',
+          box: placed,
+          src,
+        });
     } else if (shape.localName === 'cxnSp') {
       const line = outline(properties, context, style);
-      if (line) items.push({ kind: 'line', box: placed, ...line });
+      if (line)
+        items.push({
+          kind: 'line',
+          box: placed,
+          ...line,
+        });
     } else if (shape.localName === 'graphicFrame') {
       const table = descend(shape, 'graphic', 'graphicData', 'tbl');
       if (!table) continue;
@@ -503,17 +555,22 @@ function readShapes(
   }
   return items;
 }
-
 function background(part: Part | undefined, context: Context) {
   const node = descend(part?.doc.documentElement, 'cSld', 'bg');
   if (!node || !part) return undefined;
   const properties = child(node, 'bgPr');
   const embed = descend(properties, 'blipFill', 'blip')?.getAttributeNS(relationshipNs, 'embed');
-  if (embed) return { image: context.media(part, embed) };
+  if (embed)
+    return {
+      image: context.media(part, embed),
+    };
   const value = properties ? fill(properties, context) : color(child(node, 'bgRef'), context);
-  return value ? { color: value } : undefined;
+  return value
+    ? {
+        color: value,
+      }
+    : undefined;
 }
-
 async function readDeck(buffer: ArrayBuffer): Promise<Deck> {
   const { unzipSync, strFromU8 } = await import('fflate');
   const files = unzipSync(new Uint8Array(buffer), {
@@ -553,7 +610,7 @@ async function readDeck(buffer: ArrayBuffer): Promise<Deck> {
     return parts.get(path);
   };
   const presentation = part('ppt/presentation.xml');
-  if (!presentation) throw new Error('Not a presentation.');
+  if (!presentation) throw new Error(mediaText.notAPresentation);
   const size = child(presentation.doc.documentElement, 'sldSz');
   const width = numeric(size, 'cx') ?? 12_192_000;
   const height = numeric(size, 'cy') ?? 6_858_000;
@@ -594,7 +651,13 @@ async function readDeck(buffer: ArrayBuffer): Promise<Deck> {
         major: descend(fonts, 'majorFont', 'latin')?.getAttribute('typeface') ?? 'Calibri',
         minor: descend(fonts, 'minorFont', 'latin')?.getAttribute('typeface') ?? 'Calibri',
       },
-      map: { bg1: 'lt1', tx1: 'dk1', bg2: 'lt2', tx2: 'dk2', ...map },
+      map: {
+        bg1: 'lt1',
+        tx1: 'dk1',
+        bg2: 'lt2',
+        tx2: 'dk2',
+        ...map,
+      },
       defaults: child(presentation.doc.documentElement, 'defaultTextStyle'),
       layout,
       master,
@@ -603,7 +666,11 @@ async function readDeck(buffer: ArrayBuffer): Promise<Deck> {
         const type = imageTypes[target?.split('.').pop()?.toLowerCase() ?? ''];
         if (!target || !type || !files[target]) return undefined;
         if (!media.has(target)) {
-          const url = URL.createObjectURL(new Blob([files[target]], { type }));
+          const url = URL.createObjectURL(
+            new Blob([files[target]], {
+              type,
+            }),
+          );
           urls.push(url);
           media.set(target, url);
         }
@@ -638,15 +705,19 @@ async function readDeck(buffer: ArrayBuffer): Promise<Deck> {
       ],
     });
   }
-  return { width, height, slides, urls };
+  return {
+    width,
+    height,
+    slides,
+    urls,
+  };
 }
-
 function SlideText({ text, deck }: { text: TextBody; deck: Deck }) {
   const unit = (emu: number) => `${(emu / deck.width) * 100}cqw`;
   const points = (value: number) => unit(value * 12_700);
   return (
     <span
-      className="slide-text"
+      class="slide-text"
       style={{
         justifyContent:
           text.anchor === 'ctr' ? 'center' : text.anchor === 'b' ? 'flex-end' : 'flex-start',
@@ -656,25 +727,27 @@ function SlideText({ text, deck }: { text: TextBody; deck: Deck }) {
     >
       {text.paragraphs.map((paragraph, index) => (
         <span
-          className="slide-paragraph"
+          class="slide-paragraph"
           key={index}
           style={{
             textAlign: paragraph.align as CSSProperties['textAlign'],
-            paddingLeft: unit(paragraph.marginLeft),
+            paddingLeft: lengthStyle(unit(paragraph.marginLeft)),
             textIndent: unit(paragraph.indent),
-            fontSize: points(paragraph.size),
+            fontSize: lengthStyle(points(paragraph.size)),
             color: paragraph.color,
             lineHeight: paragraph.lineHeight.endsWith('pt')
               ? points(Number(paragraph.lineHeight.slice(0, -2)))
               : paragraph.lineHeight,
-            marginTop: points(paragraph.before),
+            marginTop: lengthStyle(points(paragraph.before)),
             marginBottom: points(paragraph.after),
           }}
         >
           {paragraph.bullet && (
             <span
-              className="slide-bullet"
-              style={{ minWidth: unit(Math.max(0, -paragraph.indent)) }}
+              class="slide-bullet"
+              style={{
+                minWidth: lengthStyle(unit(Math.max(0, -paragraph.indent))),
+              }}
             >
               {paragraph.bullet}
             </span>
@@ -687,7 +760,7 @@ function SlideText({ text, deck }: { text: TextBody; deck: Deck }) {
               <span
                 key={position}
                 style={{
-                  fontSize: points(run.size),
+                  fontSize: lengthStyle(points(run.size)),
                   fontWeight: run.bold ? 700 : undefined,
                   fontStyle: run.italic ? 'italic' : undefined,
                   textDecoration: run.underline ? 'underline' : undefined,
@@ -705,7 +778,6 @@ function SlideText({ text, deck }: { text: TextBody; deck: Deck }) {
     </span>
   );
 }
-
 function SlideItem({ item, deck }: { item: Item; deck: Deck }) {
   const unit = (emu: number) => `${(emu / deck.width) * 100}cqw`;
   const { box } = item;
@@ -725,12 +797,15 @@ function SlideItem({ item, deck }: { item: Item; deck: Deck }) {
         .trim() || undefined,
   };
   if (item.kind === 'image')
-    return <img className="slide-item" src={item.src} alt="" style={position} />;
+    return <img class="slide-item" src={item.src} alt="" style={position} />;
   if (item.kind === 'line')
     return (
       <svg
-        className="slide-item"
-        style={{ ...position, overflow: 'visible' }}
+        class="slide-item"
+        style={{
+          ...position,
+          overflow: 'visible',
+        }}
         viewBox="0 0 100 100"
         preserveAspectRatio="none"
       >
@@ -740,25 +815,41 @@ function SlideItem({ item, deck }: { item: Item; deck: Deck }) {
           x2="100"
           y2="100"
           stroke={item.color}
-          strokeWidth={unit(item.width)}
-          vectorEffect="non-scaling-stroke"
+          stroke-width={unit(item.width)}
+          vector-effect="non-scaling-stroke"
         />
       </svg>
     );
   if (item.kind === 'table') {
     const total = item.columns.reduce((sum, value) => sum + value, 0) || 1;
     return (
-      <table className="slide-item slide-table" style={position}>
+      <table class="slide-item slide-table" style={position}>
         <colgroup>
           {item.columns.map((column, index) => (
-            <col key={index} style={{ width: `${(column / total) * 100}%` }} />
+            <col
+              key={index}
+              style={{
+                width: `${(column / total) * 100}%`,
+              }}
+            />
           ))}
         </colgroup>
         <tbody>
           {item.rows.map((row, rowIndex) => (
-            <tr key={rowIndex} style={{ height: unit(row.height) }}>
+            <tr
+              key={rowIndex}
+              style={{
+                height: lengthStyle(unit(row.height)),
+              }}
+            >
               {row.cells.map((cell, cellIndex) => (
-                <td key={cellIndex} colSpan={cell.span} style={{ background: cell.fill }}>
+                <td
+                  key={cellIndex}
+                  colspan={cell.span}
+                  style={{
+                    background: cell.fill,
+                  }}
+                >
                   <SlideText text={cell.text} deck={deck} />
                 </td>
               ))}
@@ -770,71 +861,77 @@ function SlideItem({ item, deck }: { item: Item; deck: Deck }) {
   }
   return (
     <span
-      className="slide-item slide-shape"
+      class="slide-item slide-shape"
       style={{
         ...position,
         background: item.fill && item.fill !== 'transparent' ? item.fill : undefined,
         border: item.line ? `${unit(item.line.width)} solid ${item.line.color}` : undefined,
-        borderRadius: item.radius === 'round' ? '50%' : item.radius ? unit(item.radius) : undefined,
+        borderRadius: lengthStyle(
+          item.radius === 'round' ? '50%' : item.radius ? unit(item.radius) : undefined,
+        ),
       }}
     >
       {item.text && <SlideText text={item.text} deck={deck} />}
     </span>
   );
 }
-
-export function SlidesView({
-  buffer,
-  onDetail,
-  onError,
-}: {
+export const SlidesView = defineView(function SlidesView(props: {
   buffer: ArrayBuffer;
   onDetail(detail: string): void;
   onError(): void;
 }) {
-  const [deck, setDeck] = useState<Deck | null>(null);
-  useEffect(() => {
-    let active = true;
-    let loaded: Deck | undefined;
-    void readDeck(buffer)
-      .then((value) => {
-        loaded = value;
-        if (!active) return value.urls.forEach((url) => URL.revokeObjectURL(url));
-        if (!value.slides.length) return onError();
-        setDeck(value);
-        onDetail(`${value.slides.length} ${value.slides.length === 1 ? 'slide' : 'slides'}`);
-      })
-      .catch(() => {
-        if (active) onError();
-      });
-    return () => {
-      active = false;
-      loaded?.urls.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [buffer, onDetail, onError]);
-  if (!deck) return null;
-  return (
-    <div className="artifact-slides" tabIndex={0} data-artifact-scroll="">
-      {deck.slides.map((slide, index) => (
-        <figure className="artifact-slide" key={index}>
-          <div
-            className="slide-canvas"
-            role="img"
-            aria-label={`Slide ${index + 1}`}
-            style={{
-              aspectRatio: `${deck.width} / ${deck.height}`,
-              background: slide.image
-                ? `center / cover no-repeat url("${slide.image}")`
-                : slide.background,
-            }}
-          >
-            {slide.items.map((item, position) => (
-              <SlideItem key={position} item={item} deck={deck} />
-            ))}
-          </div>
-          <figcaption>{index + 1}</figcaption>
-        </figure>
-      ))}
-    </div>
+  const deck = shallowRef<Deck | null>(null);
+
+  onChanges(
+    () => [props.buffer, props.onDetail, props.onError],
+    () => {
+      let active = true;
+      let loaded: Deck | undefined;
+      void readDeck(props.buffer)
+        .then((value) => {
+          loaded = value;
+          if (!active) return value.urls.forEach((url) => URL.revokeObjectURL(url));
+          if (!value.slides.length) return props.onError();
+          deck.value = value;
+          props.onDetail(
+            `${value.slides.length} ${value.slides.length === 1 ? 'slide' : 'slides'}`,
+          );
+        })
+        .catch(() => {
+          if (active) props.onError();
+        });
+      return () => {
+        active = false;
+        loaded?.urls.forEach((url) => URL.revokeObjectURL(url));
+      };
+    },
   );
-}
+  return () => {
+    const activeDeck = deck.value;
+    if (!activeDeck) return null;
+    return (
+      <div class="artifact-slides" tabindex={0} data-artifact-scroll="">
+        {activeDeck.slides.map((slide, index) => (
+          <figure class="artifact-slide" key={index}>
+            <div
+              class="slide-canvas"
+              role="img"
+              aria-label={mediaText.slideValue(String(index + 1))}
+              style={{
+                aspectRatio: `${activeDeck.width} / ${activeDeck.height}`,
+                background: slide.image
+                  ? `center / cover no-repeat url("${slide.image}")`
+                  : slide.background,
+              }}
+            >
+              {slide.items.map((item, position) => (
+                <SlideItem key={position} item={item} deck={activeDeck} />
+              ))}
+            </div>
+            <figcaption>{index + 1}</figcaption>
+          </figure>
+        ))}
+      </div>
+    );
+  };
+});

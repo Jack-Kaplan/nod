@@ -5,7 +5,7 @@
 .search-picker-trigger:where(.input) {
   width: 100%;
 }
-.search-picker-trigger[data-popup-open] {
+.search-picker-trigger[aria-expanded='true'] {
   border-color: var(--accent-border);
 }
 .search-picker-trigger[data-filtered] {

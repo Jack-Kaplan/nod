@@ -1,3 +1,4 @@
+import { workspaceText } from '../strings/workspace';
 import type { AccountPreferences } from '../../shared/account';
 import { api } from './api';
 import { setDateFormat } from './date-format';
@@ -25,7 +26,7 @@ export function savePreferences(
   function checkAccount() {
     signal?.throwIfAborted();
     if (epoch !== sessionStore.getSnapshot().epoch)
-      throw new DOMException('The account changed.', 'AbortError');
+      throw new DOMException(workspaceText.theAccountChanged, 'AbortError');
   }
   const write = writes
     .catch(() => {})

@@ -1,493 +1,576 @@
-import { Tooltip } from './tooltip';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Menu } from '@base-ui/react/menu';
-import { Popover } from '@base-ui/react/popover';
-import { Meter } from '@base-ui/react/meter';
-import { Slider } from '@base-ui/react/slider';
-import type { useVoiceRecorder } from '../hooks/use-voice-recorder';
-import { Check, LoaderCircle, Mic, Pause, Play, Trash2, X } from './icons';
-import { Button, keepFocusInside, PopoverPositioner, PopoverRoot } from './ui';
-import { ActionMenuItem, ActionMenuPopup, focusMenuItem, useActionMenu } from './action-menu';
+import { commonText } from '../strings/common';
+import { mediaText } from '../strings/media';
+import { setter, onChanges, onMount, defineView } from '../lib/view';
+import { computed, shallowRef, useId, type VNodeChild } from 'vue';
+import { Tooltip } from '../design/tooltip';
+import { Menu, Popover, Meter, Slider } from '../design/controls';
 
-export function MicrophonePicker({
-  recorder,
-  disabled,
-  triggerDisabled,
-  hint,
-  shortcut,
-  children,
-  setup,
-  setupOpen = false,
-  onSetupOpenChange,
-}: {
-  recorder: ReturnType<typeof useVoiceRecorder>;
-  disabled: boolean;
-  triggerDisabled: boolean;
-  hint: string;
-  shortcut?: string;
-  children: ReactNode;
-  setup?: ReactNode;
-  setupOpen?: boolean;
-  onSetupOpenChange?(open: boolean): void;
-}) {
-  const [open, setOpen] = useState(false);
-  const anchor = useRef<HTMLSpanElement>(null);
-  const restoreSetupFocus = useRef(true);
-  const awaitSelected = useRef(false);
-  const currentlyDisabled = useRef(disabled);
-  currentlyDisabled.current = disabled;
-  const selected = recorder.microphones.find((device) => device.deviceId === recorder.microphoneId);
-  const microphoneAccess = recorder.microphoneAccess;
-  const choices = microphoneAccess
-    ? [
-        { id: '', label: 'System default' },
-        ...recorder.microphones.map((device, index) => ({
-          id: device.deviceId,
-          label: device.label || `Microphone ${index + 1}`,
-        })),
-      ]
-    : [];
-  const recordButton = () => anchor.current?.querySelector('button');
+import type { useVoiceRecorder } from '../hooks/use-voice-recorder';
+import { Check, LoaderCircle, Mic, Pause, Play, Trash2, X } from '../design/icons';
+import { Button, keepFocusInside, PopoverPositioner, PopoverRoot } from '../design/ui';
+import {
+  ActionMenuItem,
+  ActionMenuPopup,
+  focusMenuItem,
+  useActionMenu,
+} from '../design/action-menu';
+export const MicrophonePicker = defineView(function MicrophonePicker(
+  props: {
+    recorder: ReturnType<typeof useVoiceRecorder>['value'];
+    disabled: boolean;
+    triggerDisabled: boolean;
+    hint: string;
+    shortcut?: string;
+    children: VNodeChild;
+    setup?: VNodeChild;
+    setupOpen?: boolean;
+    onSetupOpenChange?(open: boolean): void;
+  },
+  renderSlotContent,
+) {
+  const setupOpen = computed(() => props.setupOpen ?? false);
+  const open = shallowRef(false);
+
+  const anchor = shallowRef<HTMLSpanElement | null>(null);
+  const restoreSetupFocus = shallowRef(true);
+  const awaitSelected = shallowRef(false);
+  const currentlyDisabled = shallowRef(props.disabled);
+  const selected = computed(() =>
+    props.recorder.microphones.find((device) => device.deviceId === props.recorder.microphoneId),
+  );
+  const microphoneAccess = computed(() => props.recorder.microphoneAccess);
+  const choices = computed(() =>
+    microphoneAccess.value
+      ? [
+          {
+            id: '',
+            label: commonText.systemDefault,
+          },
+          ...props.recorder.microphones.map((device, index) => ({
+            id: device.deviceId,
+            label: device.label || `Microphone ${index + 1}`,
+          })),
+        ]
+      : [],
+  );
+  const recordButton = () => anchor.value?.querySelector('button');
   function changeOpen(value: boolean) {
-    awaitSelected.current = value;
-    setOpen(value);
-    if (value) void recorder.refreshMicrophones();
-    else recorder.cancelMicrophoneDiscovery();
+    awaitSelected.value = value;
+    open.value = value;
+    if (value) void props.recorder.refreshMicrophones();
+    else props.recorder.cancelMicrophoneDiscovery();
   }
-  const menu = useActionMenu({
-    open,
+  const menu = useActionMenu(() => ({
+    open: open.value,
     onOpenChange: changeOpen,
     control: recordButton,
-    restoreFocus: () => !currentlyDisabled.current,
+    restoreFocus: () => !currentlyDisabled.value,
     onOpened(popup) {
       focusMenuItem(
         popup.querySelector<HTMLElement>(
           '[aria-checked="true"], [aria-label="Allow microphone access"]',
         ),
       );
-      if (microphoneAccess && (!recorder.microphoneId || selected)) awaitSelected.current = false;
+      if (microphoneAccess.value && (!props.recorder.microphoneId || selected.value))
+        awaitSelected.value = false;
     },
-  });
+  }));
   const stopWaiting = () => {
-    awaitSelected.current = false;
+    awaitSelected.value = false;
   };
-  useEffect(() => {
-    if (disabled) changeOpen(false);
-  }, [disabled]);
-  useEffect(() => {
-    if (setupOpen) changeOpen(false);
-  }, [setupOpen]);
-  useEffect(() => {
-    if (!triggerDisabled && document.activeElement === anchor.current)
-      anchor.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-  }, [triggerDisabled]);
-  useEffect(() => {
-    const popup = menu.popup.ref.current;
-    if (
-      !open ||
-      !awaitSelected.current ||
-      !microphoneAccess ||
-      (recorder.microphoneId && !selected) ||
-      !popup ||
-      (!popup.contains(document.activeElement) && document.activeElement !== document.body)
-    )
-      return;
-    awaitSelected.current = false;
-    focusMenuItem(popup.querySelector<HTMLElement>('[aria-checked="true"]'));
-  }, [open, recorder.microphoneId, selected?.deviceId, microphoneAccess]);
-  useEffect(() => () => recorder.cancelMicrophoneDiscovery(), []);
-  return (
-    <>
-      <Tooltip content={hint} shortcut={shortcut}>
-        <span
-          ref={anchor}
-          className="composer-microphone tooltip-disabled-trigger"
-          tabIndex={triggerDisabled ? 0 : undefined}
-          aria-label={triggerDisabled ? hint : undefined}
-          onContextMenu={(event) => {
-            if (disabled) return;
-            event.preventDefault();
-            onSetupOpenChange?.(false);
-            changeOpen(true);
-          }}
-          onKeyDown={(event) => {
-            if (
-              !disabled &&
-              (event.key === 'ContextMenu' ||
-                (event.shiftKey && event.key === 'F10') ||
-                (event.altKey && event.key === 'ArrowDown'))
-            ) {
-              event.preventDefault();
-              onSetupOpenChange?.(false);
-              changeOpen(true);
-            }
-          }}
-        >
-          {children}
-        </span>
-      </Tooltip>
-      <Menu.Root {...menu.root}>
-        <ActionMenuPopup
-          menu={menu}
-          label="Microphone"
-          className="microphone-picker"
-          anchor={anchor}
-          side="top"
-          data-analytics-private
-          onKeyDown={stopWaiting}
-          onPointerDownCapture={stopWaiting}
-          onWheelCapture={stopWaiting}
-        >
-          <p className="microphone-picker-heading">Microphone</p>
-          {choices.map((choice) => (
-            <ActionMenuItem
-              key={choice.id}
-              aria-label={choice.label}
-              checked={choice.id === (selected?.deviceId ?? '')}
-              onClick={() => {
-                recorder.selectMicrophone(choice.id);
-                changeOpen(false);
-              }}
-            >
-              <span>{choice.label}</span>
-              {choice.id === (selected?.deviceId ?? '') && <Check size={14} aria-hidden="true" />}
-            </ActionMenuItem>
-          ))}
-          {!microphoneAccess && (
-            <ActionMenuItem
-              aria-label="Allow microphone access"
-              aria-disabled={recorder.discovering}
-              onClick={() => {
-                awaitSelected.current = true;
-                void recorder.discoverMicrophones();
-              }}
-            >
-              {recorder.discovering ? (
-                <LoaderCircle size={14} className="spin" />
-              ) : (
-                <Mic size={14} />
-              )}
-              {recorder.discovering ? 'Waiting for permission…' : 'Allow microphone access'}
-            </ActionMenuItem>
-          )}
-          {recorder.microphoneFailure && <p role="alert">{recorder.microphoneFailure}</p>}
-        </ActionMenuPopup>
-      </Menu.Root>
-      <PopoverRoot
-        open={setupOpen}
-        onOpenChange={(value, details) => {
-          if (!value && (details.reason === 'outside-press' || details.reason === 'focus-out'))
-            restoreSetupFocus.current = false;
-          onSetupOpenChange?.(value);
-        }}
-      >
-        <Popover.Portal>
-          <PopoverPositioner
-            className="microphone-setup-positioner"
-            anchor={anchor}
-            align="end"
-            side="top"
-            sideOffset={8}
-            collisionPadding={12}
-          >
-            <Popover.Popup
-              className="microphone-setup"
-              data-analytics-private
-              aria-label="Audio messages"
-              initialFocus={() => {
-                restoreSetupFocus.current = true;
-                return true;
-              }}
-              finalFocus={() =>
-                restoreSetupFocus.current && !currentlyDisabled.current
-                  ? (recordButton() ?? false)
-                  : false
-              }
-              onKeyDown={keepFocusInside}
-            >
-              {setup}
-            </Popover.Popup>
-          </PopoverPositioner>
-        </Popover.Portal>
-      </PopoverRoot>
-    </>
+  onChanges(
+    () => [props.disabled],
+    () => {
+      if (props.disabled) changeOpen(false);
+    },
   );
-}
-
+  onChanges(
+    () => [setupOpen.value],
+    () => {
+      if (setupOpen.value) changeOpen(false);
+    },
+  );
+  onChanges(
+    () => [props.triggerDisabled],
+    () => {
+      if (!props.triggerDisabled && document.activeElement === anchor.value)
+        anchor.value?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    },
+  );
+  onChanges(
+    () => [
+      open.value,
+      props.recorder.microphoneId,
+      selected.value?.deviceId,
+      microphoneAccess.value,
+    ],
+    () => {
+      const popup = menu.value.popup.elementRef.value;
+      if (
+        !open.value ||
+        !awaitSelected.value ||
+        !microphoneAccess.value ||
+        (props.recorder.microphoneId && !selected.value) ||
+        !popup ||
+        (!popup.contains(document.activeElement) && document.activeElement !== document.body)
+      )
+        return;
+      awaitSelected.value = false;
+      focusMenuItem(popup.querySelector<HTMLElement>('[aria-checked="true"]'));
+    },
+  );
+  onMount(() => () => props.recorder.cancelMicrophoneDiscovery());
+  return () => {
+    currentlyDisabled.value = props.disabled;
+    return (
+      <>
+        <Tooltip content={props.hint} shortcut={props.shortcut}>
+          <span
+            ref={anchor}
+            class="composer-microphone tooltip-disabled-trigger"
+            tabindex={props.triggerDisabled ? 0 : undefined}
+            aria-label={props.triggerDisabled ? props.hint : undefined}
+            onContextmenu={(event) => {
+              if (props.disabled) return;
+              event.preventDefault();
+              props.onSetupOpenChange?.(false);
+              changeOpen(true);
+            }}
+            onKeydown={(event) => {
+              if (
+                !props.disabled &&
+                (event.key === 'ContextMenu' ||
+                  (event.shiftKey && event.key === 'F10') ||
+                  (event.altKey && event.key === 'ArrowDown'))
+              ) {
+                event.preventDefault();
+                props.onSetupOpenChange?.(false);
+                changeOpen(true);
+              }
+            }}
+          >
+            {renderSlotContent()}
+          </span>
+        </Tooltip>
+        <Menu.Root {...menu.value.root}>
+          <ActionMenuPopup
+            menu={menu.value}
+            label={commonText.microphone}
+            className="microphone-picker"
+            anchor={anchor}
+            side="top"
+            data-analytics-private
+            onKeydown={stopWaiting}
+            onPointerdownCapture={stopWaiting}
+            onWheelCapture={stopWaiting}
+          >
+            <p class="microphone-picker-heading">{commonText.microphone}</p>
+            {choices.value.map((choice) => (
+              <ActionMenuItem
+                key={choice.id}
+                aria-label={choice.label}
+                checked={choice.id === (selected.value?.deviceId ?? '')}
+                onClick={() => {
+                  props.recorder.selectMicrophone(choice.id);
+                  changeOpen(false);
+                }}
+              >
+                <span>{choice.label}</span>
+                {choice.id === (selected.value?.deviceId ?? '') && (
+                  <Check size={14} aria-hidden="true" />
+                )}
+              </ActionMenuItem>
+            ))}
+            {!microphoneAccess.value && (
+              <ActionMenuItem
+                aria-label={commonText.allowMicrophoneAccess}
+                aria-disabled={props.recorder.discovering}
+                onClick={() => {
+                  awaitSelected.value = true;
+                  void props.recorder.discoverMicrophones();
+                }}
+              >
+                {props.recorder.discovering ? (
+                  <LoaderCircle size={14} className="spin" />
+                ) : (
+                  <Mic size={14} />
+                )}
+                {props.recorder.discovering
+                  ? commonText.waitingForPermission
+                  : commonText.allowMicrophoneAccess}
+              </ActionMenuItem>
+            )}
+            {props.recorder.microphoneFailure && (
+              <p role="alert">{props.recorder.microphoneFailure}</p>
+            )}
+          </ActionMenuPopup>
+        </Menu.Root>
+        <PopoverRoot
+          open={setupOpen.value}
+          onOpenChange={(value, details) => {
+            if (!value && (details.reason === 'outside-press' || details.reason === 'focus-out'))
+              restoreSetupFocus.value = false;
+            props.onSetupOpenChange?.(value);
+          }}
+        >
+          <Popover.Portal>
+            <PopoverPositioner
+              className="microphone-setup-positioner"
+              anchor={anchor}
+              align="end"
+              side="top"
+              sideOffset={8}
+              collisionPadding={12}
+            >
+              <Popover.Popup
+                class="microphone-setup"
+                data-analytics-private
+                aria-label={mediaText.audioMessages}
+                initialFocus={() => {
+                  restoreSetupFocus.value = true;
+                  return true;
+                }}
+                finalFocus={() =>
+                  restoreSetupFocus.value && !currentlyDisabled.value
+                    ? (recordButton() ?? false)
+                    : false
+                }
+                onKeydown={keepFocusInside}
+              >
+                {props.setup}
+              </Popover.Popup>
+            </PopoverPositioner>
+          </Popover.Portal>
+        </PopoverRoot>
+      </>
+    );
+  };
+});
 function recordingTime(milliseconds: number) {
   const seconds = Math.floor(milliseconds / 1000);
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
-
-function RecordingWaveform({ levels, progress = 1 }: { levels: number[]; progress?: number }) {
+const RecordingWaveform = defineView(function RecordingWaveform(props: {
+  levels: number[];
+  progress?: number;
+}) {
+  const progress = computed(() => props.progress ?? 1);
   const clip = useId();
-  const bars = Array.from({ length: 64 }, (_, index) => {
-    const start = Math.floor((index * levels.length) / 64);
-    const end = Math.max(start + 1, Math.floor(((index + 1) * levels.length) / 64));
-    const peak = Math.max(0.12, Math.sqrt(Math.min(1, Math.max(0, ...levels.slice(start, end)))));
-    return (
-      <rect key={index} x={index * 5} y={16 - peak * 14} width="3" height={peak * 28} rx="1.5" />
+  return () => {
+    const bars = Array.from(
+      {
+        length: 64,
+      },
+      (_, index) => {
+        const start = Math.floor((index * props.levels.length) / 64);
+        const end = Math.max(start + 1, Math.floor(((index + 1) * props.levels.length) / 64));
+        const peak = Math.max(
+          0.12,
+          Math.sqrt(Math.min(1, Math.max(0, ...props.levels.slice(start, end)))),
+        );
+        return (
+          <rect
+            key={index}
+            x={index * 5}
+            y={16 - peak * 14}
+            width="3"
+            height={peak * 28}
+            rx="1.5"
+          />
+        );
+      },
     );
-  });
-  return (
-    <svg viewBox="0 0 320 32" preserveAspectRatio="none" aria-hidden="true">
-      <defs>
-        <clipPath id={clip}>
-          <rect width={320 * progress} height="32" />
-        </clipPath>
-      </defs>
-      <g className="recording-waveform-base">{bars}</g>
-      <g className="recording-waveform-progress" clipPath={`url(#${clip})`}>
-        {bars}
-      </g>
-    </svg>
-  );
-}
-
-function RecordingPreview({
-  recording,
-  sending,
-  levels,
-}: {
-  recording: NonNullable<ReturnType<typeof useVoiceRecorder>['recording']>;
+    return (
+      <svg viewBox="0 0 320 32" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <clipPath id={clip}>
+            <rect width={320 * progress.value} height="32" />
+          </clipPath>
+        </defs>
+        <g class="recording-waveform-base">{bars}</g>
+        <g class="recording-waveform-progress" clip-path={`url(#${clip})`}>
+          {bars}
+        </g>
+      </svg>
+    );
+  };
+});
+const RecordingPreview = defineView(function RecordingPreview(props: {
+  recording: NonNullable<ReturnType<typeof useVoiceRecorder>['value']['recording']>;
   sending: boolean;
   levels: number[];
 }) {
-  const audio = useRef<HTMLAudioElement>(null);
-  const playButton = useRef<HTMLButtonElement>(null);
-  const [playing, setPlaying] = useState(false);
-  const [waiting, setWaiting] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [current, setCurrent] = useState(0);
-  const [duration, setDuration] = useState(recording.duration / 1000);
-  const progress = duration ? Math.min(1, current / duration) : 0;
-  useEffect(() => {
-    const element = audio.current;
-    if (element) element.src = recording.url;
-    playButton.current?.focus();
+  const audio = shallowRef<HTMLAudioElement | null>(null);
+  const playButton = shallowRef<HTMLButtonElement | null>(null);
+  const playing = shallowRef(false);
+
+  const waiting = shallowRef(false);
+
+  const failed = shallowRef(false);
+
+  const current = shallowRef(0);
+
+  const duration = shallowRef(props.recording.duration / 1000);
+
+  const progress = computed(() =>
+    duration.value ? Math.min(1, current.value / duration.value) : 0,
+  );
+  onMount(() => {
+    const element = audio.value;
+    if (element) element.src = props.recording.url;
+    playButton.value?.focus();
     return () => {
       element?.pause();
       element?.removeAttribute('src');
       element?.load();
     };
-  }, []);
-  useEffect(() => {
-    if (sending) audio.current?.pause();
-  }, [sending]);
-  function pause() {
-    setPlaying(false);
-    setWaiting(false);
-  }
-  return (
-    <div className="recording-preview" role="group" aria-label="Preview recording">
-      <audio
-        ref={audio}
-        src={recording.url}
-        preload="metadata"
-        onDurationChange={(event) => {
-          const value = event.currentTarget.duration;
-          if (Number.isFinite(value) && value > 0) setDuration(value);
-        }}
-        onPlay={(event) => {
-          document.querySelectorAll('audio').forEach((other) => {
-            if (other !== event.currentTarget) other.pause();
-          });
-          setPlaying(true);
-        }}
-        onPlaying={() => setWaiting(false)}
-        onWaiting={() => setWaiting(true)}
-        onPause={pause}
-        onEnded={() => {
-          pause();
-          setCurrent(Math.ceil(duration));
-        }}
-        onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
-        onError={() => {
-          pause();
-          setFailed(true);
-        }}
-      />
-      <button
-        ref={playButton}
-        type="button"
-        className="audio-player-play"
-        aria-label={playing ? 'Pause recording' : 'Play recording'}
-        disabled={sending}
-        onClick={() => {
-          const element = audio.current;
-          if (!element) return;
-          if (!element.paused) {
-            element.pause();
-            return;
-          }
-          setFailed(false);
-          setWaiting(true);
-          if (element.error) element.load();
-          if (element.ended || element.currentTime >= duration) element.currentTime = 0;
-          void element.play().catch(() => {
-            if (audio.current !== element) return;
-            pause();
-            setFailed(true);
-          });
-        }}
-      >
-        {waiting ? (
-          <LoaderCircle size={20} className="spin" />
-        ) : playing ? (
-          <Pause size={20} fill="currentColor" />
-        ) : (
-          <Play size={20} solid />
-        )}
-      </button>
-      <Tooltip
-        content={`${recordingTime(current * 1000)} / ${recordingTime(Math.ceil(duration) * 1000)}`}
-      >
-        <span
-          className="recording-preview-time"
-          aria-label={`${recordingTime(current * 1000)} of ${recordingTime(Math.ceil(duration) * 1000)}`}
-        >
-          {recordingTime((current > 0 || playing ? current : Math.ceil(duration)) * 1000)}
-        </span>
-      </Tooltip>
-      <Slider.Root
-        className="recording-preview-position"
-        value={Math.min(current, duration)}
-        max={duration || 1}
-        step={0.05}
-        disabled={sending || !duration || failed}
-        onValueChange={(value) => {
-          if (!audio.current) return;
-          audio.current.currentTime = value;
-          setCurrent(audio.current.currentTime);
-        }}
-      >
-        <Slider.Control className="recording-preview-seek">
-          <RecordingWaveform levels={levels} progress={progress} />
-          <Slider.Thumb
-            aria-label="Seek recording"
-            getAriaValueText={() =>
-              `${recordingTime(current * 1000)} of ${recordingTime(Math.ceil(duration) * 1000)}`
-            }
-          />
-        </Slider.Control>
-      </Slider.Root>
-      {failed && <p role="alert">Preview unavailable. You can still send this recording.</p>}
-    </div>
+  });
+  onChanges(
+    () => [props.sending],
+    () => {
+      if (props.sending) audio.value?.pause();
+    },
   );
-}
-
-export function VoiceRecorder({
-  recorder,
-  sending,
-  preparing = false,
-  progress,
-  onCancel,
-  onDiscard,
-}: {
-  recorder: ReturnType<typeof useVoiceRecorder>;
+  return () => {
+    function pause() {
+      playing.value = false;
+      waiting.value = false;
+    }
+    return (
+      <div class="recording-preview" role="group" aria-label={mediaText.previewRecording}>
+        <audio
+          ref={audio}
+          src={props.recording.url}
+          preload="metadata"
+          onDurationchange={(event) => {
+            const value = (event.currentTarget as HTMLAudioElement).duration;
+            if (Number.isFinite(value) && value > 0) duration.value = value;
+          }}
+          onPlay={(event) => {
+            document.querySelectorAll('audio').forEach((other) => {
+              if (other !== (event.currentTarget as HTMLAudioElement)) other.pause();
+            });
+            playing.value = true;
+          }}
+          onPlaying={() => {
+            waiting.value = false;
+          }}
+          onWaiting={() => {
+            waiting.value = true;
+          }}
+          onPause={pause}
+          onEnded={() => {
+            pause();
+            current.value = Math.ceil(duration.value);
+          }}
+          onTimeupdate={(event) => {
+            current.value = (event.currentTarget as HTMLAudioElement).currentTime;
+          }}
+          onError={() => {
+            pause();
+            failed.value = true;
+          }}
+        />
+        <button
+          ref={playButton}
+          type="button"
+          class="audio-player-play"
+          aria-label={playing.value ? mediaText.pauseRecording : mediaText.playRecording}
+          disabled={props.sending}
+          onClick={() => {
+            const element = audio.value;
+            if (!element) return;
+            if (!element.paused) {
+              element.pause();
+              return;
+            }
+            failed.value = false;
+            waiting.value = true;
+            if (element.error) element.load();
+            if (element.ended || element.currentTime >= duration.value) element.currentTime = 0;
+            void element.play().catch(() => {
+              if (audio.value !== element) return;
+              pause();
+              failed.value = true;
+            });
+          }}
+        >
+          {waiting.value ? (
+            <LoaderCircle size={20} className="spin" />
+          ) : playing.value ? (
+            <Pause size={20} fill="currentColor" />
+          ) : (
+            <Play size={20} solid />
+          )}
+        </button>
+        <Tooltip
+          content={`${recordingTime(current.value * 1000)} / ${recordingTime(Math.ceil(duration.value) * 1000)}`}
+        >
+          <span
+            class="recording-preview-time"
+            aria-label={mediaText.valueOfValue2(
+              String(recordingTime(current.value * 1000)),
+              String(recordingTime(Math.ceil(duration.value) * 1000)),
+            )}
+          >
+            {recordingTime(
+              (current.value > 0 || playing.value ? current.value : Math.ceil(duration.value)) *
+                1000,
+            )}
+          </span>
+        </Tooltip>
+        <Slider.Root
+          class="recording-preview-position"
+          value={Math.min(current.value, duration.value)}
+          max={duration.value || 1}
+          step={0.05}
+          disabled={props.sending || !duration.value || failed.value}
+          onValueChange={(value) => {
+            if (!audio.value) return;
+            audio.value.currentTime = value;
+            current.value = audio.value.currentTime;
+          }}
+        >
+          <Slider.Control class="recording-preview-seek">
+            <RecordingWaveform levels={props.levels} progress={progress.value} />
+            <Slider.Thumb
+              aria-label={mediaText.seekRecording}
+              aria-valuetext={`${recordingTime(current.value * 1000)} of ${recordingTime(Math.ceil(duration.value) * 1000)}`}
+            />
+          </Slider.Control>
+        </Slider.Root>
+        {failed.value && <p role="alert">{mediaText.previewUnavailableYouCanStillSendThis}</p>}
+      </div>
+    );
+  };
+});
+export const VoiceRecorder = defineView(function VoiceRecorder(props: {
+  recorder: ReturnType<typeof useVoiceRecorder>['value'];
   sending: boolean;
   preparing?: boolean;
   progress?: number;
   onCancel?(): void;
   onDiscard(): void;
 }) {
-  const discardButton = useRef<HTMLButtonElement>(null);
-  const sampledAt = useRef(-1);
-  const [levels, setLevels] = useState<number[]>([]);
-  const { phase, recording, elapsed, level } = recorder;
-  const preview = phase === 'preview' && recording && !sending;
-  useEffect(() => {
-    if (phase === 'requesting') discardButton.current?.focus();
-  }, [phase]);
-  useEffect(() => {
-    if (phase !== 'recording' || elapsed === sampledAt.current) return;
-    const restart = elapsed < sampledAt.current;
-    sampledAt.current = elapsed;
-    setLevels((current) =>
-      elapsed === 0 ? [] : [...(restart ? [] : current), level].slice(-3000),
-    );
-  }, [phase, elapsed, level]);
-  if (phase === 'idle') return null;
-  return (
-    <section
-      className="voice-recorder voice-recorder-inline"
-      aria-label="Audio message"
-      data-analytics-private
-    >
-      <div className="voice-recorder-bar">
-        {preview ? (
-          <RecordingPreview
-            key={recording.url}
-            recording={recording}
-            sending={sending}
-            levels={levels}
-          />
-        ) : phase === 'recording' ? (
-          <div className="voice-recorder-input">
-            <span className="voice-recorder-dot" aria-hidden="true" />
-            <span className="voice-recorder-time" role="timer" aria-label="Recording duration">
-              {recordingTime(elapsed)}
-            </span>
-            <Meter.Root
-              className="voice-recorder-level"
-              aria-label="Microphone input level"
-              value={Math.round(level * 100)}
-            >
-              <RecordingWaveform levels={[...Array<number>(64).fill(0), ...levels].slice(-64)} />
-            </Meter.Root>
-          </div>
-        ) : (
-          <div className="voice-recorder-status" role="status">
-            <LoaderCircle size={16} className="spin" />
-            <span>
-              {phase === 'requesting'
-                ? 'Waiting for microphone…'
-                : preparing
-                  ? `Preparing audio messages${progress === undefined ? '…' : ` · ${progress}%`}`
-                  : sending
-                    ? 'Sending…'
-                    : 'Preparing audio…'}
-            </span>
-          </div>
-        )}
-        <div className="voice-recorder-actions">
-          <Button
-            ref={discardButton}
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={
-              preparing
-                ? 'Cancel sending'
-                : phase === 'requesting'
-                  ? 'Cancel recording'
-                  : 'Discard recording'
-            }
-            title={
-              preparing
-                ? 'Cancel sending'
-                : phase === 'requesting'
-                  ? 'Cancel recording'
-                  : 'Discard recording'
-            }
-            onClick={preparing ? onCancel : onDiscard}
-            disabled={sending && !preparing}
-          >
-            {preparing ? <X size={16} /> : <Trash2 size={16} />}
-          </Button>
-        </div>
-      </div>
-      {preview && recorder.notice && <p>{recorder.notice}</p>}
-    </section>
+  const preparing = computed(() => props.preparing ?? false);
+  const discardButton = shallowRef<HTMLButtonElement | null>(null);
+  const sampledAt = shallowRef(-1);
+  const levels = shallowRef<number[]>([]);
+  const setLevels = setter(levels);
+  const group = computed(() => props.recorder);
+  const preview = computed(
+    () => group.value.phase === 'preview' && group.value.recording && !props.sending,
   );
-}
-
+  onChanges(
+    () => [group.value.phase],
+    () => {
+      if (group.value.phase === 'requesting') discardButton.value?.focus();
+    },
+  );
+  onChanges(
+    () => [group.value.phase, group.value.elapsed, group.value.level],
+    () => {
+      if (group.value.phase !== 'recording' || group.value.elapsed === sampledAt.value) return;
+      const restart = group.value.elapsed < sampledAt.value;
+      sampledAt.value = group.value.elapsed;
+      setLevels((current) =>
+        group.value.elapsed === 0
+          ? []
+          : [...(restart ? [] : current), group.value.level].slice(-3000),
+      );
+    },
+  );
+  return () => {
+    const activeGroup = group.value;
+    if (activeGroup.phase === 'idle') return null;
+    return (
+      <section
+        class="voice-recorder voice-recorder-inline"
+        aria-label={mediaText.audioMessage}
+        data-analytics-private
+      >
+        <div class="voice-recorder-bar">
+          {preview.value && activeGroup.recording ? (
+            <RecordingPreview
+              key={activeGroup.recording.url}
+              recording={activeGroup.recording}
+              sending={props.sending}
+              levels={levels.value}
+            />
+          ) : activeGroup.phase === 'recording' ? (
+            <div class="voice-recorder-input">
+              <span class="voice-recorder-dot" aria-hidden="true" />
+              <span
+                class="voice-recorder-time"
+                role="timer"
+                aria-label={mediaText.recordingDuration}
+              >
+                {recordingTime(activeGroup.elapsed)}
+              </span>
+              <Meter.Root
+                class="voice-recorder-level"
+                aria-label={mediaText.microphoneInputLevel}
+                value={Math.round(activeGroup.level * 100)}
+              >
+                <RecordingWaveform
+                  levels={[...Array<number>(64).fill(0), ...levels.value].slice(-64)}
+                />
+              </Meter.Root>
+            </div>
+          ) : (
+            <div class="voice-recorder-status" role="status">
+              <LoaderCircle size={16} className="spin" />
+              <span>
+                {activeGroup.phase === 'requesting'
+                  ? mediaText.waitingForMicrophone
+                  : preparing.value
+                    ? commonText.preparingAudioMessagesValue(
+                        String(props.progress === undefined ? '…' : ` · ${props.progress}%`),
+                      )
+                    : props.sending
+                      ? commonText.sending
+                      : mediaText.preparingAudio}
+              </span>
+            </div>
+          )}
+          <div class="voice-recorder-actions">
+            <Button
+              elementRef={discardButton}
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={
+                preparing.value
+                  ? mediaText.cancelSending
+                  : activeGroup.phase === 'requesting'
+                    ? mediaText.cancelRecording
+                    : mediaText.discardRecording
+              }
+              title={
+                preparing.value
+                  ? mediaText.cancelSending
+                  : activeGroup.phase === 'requesting'
+                    ? mediaText.cancelRecording
+                    : mediaText.discardRecording
+              }
+              onClick={preparing.value ? props.onCancel : props.onDiscard}
+              disabled={props.sending && !preparing.value}
+            >
+              {preparing.value ? <X size={16} /> : <Trash2 size={16} />}
+            </Button>
+          </div>
+        </div>
+        {preview.value && props.recorder.notice && <p>{props.recorder.notice}</p>}
+      </section>
+    );
+  };
+});
 export function VoiceSetup({ error, onRetry }: { error: string; onRetry(): void }) {
   return (
-    <div className="voice-setup">
+    <div class="voice-setup">
       <p role="alert">{error}</p>
       <Button type="button" size="sm" onClick={onRetry}>
-        Try again
+        {commonText.tryAgain}
       </Button>
     </div>
   );

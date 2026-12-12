@@ -1,11 +1,14 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useSnapshot, onMount } from '../lib/view';
+import { computed } from 'vue';
 import { sessionStore } from '../lib/session';
-
 export function useSession() {
-  const state = useSyncExternalStore(sessionStore.subscribe, sessionStore.getSnapshot);
-  useEffect(() => {
+  const state = useSnapshot(sessionStore.subscribe, sessionStore.getSnapshot);
+  onMount(() => {
     void sessionStore.refresh();
-    const unauthorized = () => void sessionStore.refresh({ conceal: true });
+    const unauthorized = () =>
+      void sessionStore.refresh({
+        conceal: true,
+      });
     const focus = () => void sessionStore.refresh();
     const channel =
       typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('nod.auth');
@@ -24,8 +27,14 @@ export function useSession() {
           if (!data.enabled) {
             sessionStore.revokeUsageData(data.owner, false);
             void sessionStore.refresh();
-          } else void sessionStore.refresh({ grantUsageData: data.owner });
-        } else void sessionStore.refresh({ conceal: true });
+          } else
+            void sessionStore.refresh({
+              grantUsageData: data.owner,
+            });
+        } else
+          void sessionStore.refresh({
+            conceal: true,
+          });
       };
     const changed = (event: Event) =>
       channel?.postMessage(event instanceof CustomEvent ? event.detail : 'changed');
@@ -39,9 +48,9 @@ export function useSession() {
       window.removeEventListener('focus', focus);
       sessionStore.invalidate();
     };
-  }, []);
-  return {
-    ...state,
+  });
+  return computed(() => ({
+    ...state.value,
     refresh: sessionStore.refresh,
     update: async (...args: Parameters<typeof sessionStore.update>) => {
       const owner = sessionStore.getSnapshot().session?.user?.id;
@@ -49,7 +58,11 @@ export function useSession() {
         sessionStore.revokeUsageData(owner);
         window.dispatchEvent(
           new CustomEvent('nod:session-changed', {
-            detail: { type: 'usage-data', owner, enabled: false },
+            detail: {
+              type: 'usage-data',
+              owner,
+              enabled: false,
+            },
           }),
         );
       }
@@ -63,9 +76,13 @@ export function useSession() {
       )
         window.dispatchEvent(
           new CustomEvent('nod:session-changed', {
-            detail: { type: 'usage-data', owner, enabled: true },
+            detail: {
+              type: 'usage-data',
+              owner,
+              enabled: true,
+            },
           }),
         );
     },
-  };
+  }));
 }

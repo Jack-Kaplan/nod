@@ -1,11 +1,7 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from 'react';
+import { commonText } from '../../../strings/common';
+import { onboardingText } from '../../../strings/onboarding';
+import { defineView, setter, onMount, onChanges } from '../../../lib/view';
+import { computed, shallowRef, type VNodeChild } from 'vue';
 import {
   profileAsksWhoFor,
   profileCompanySizes,
@@ -22,15 +18,14 @@ import {
   onboardingPersonProperties,
   onboardingProfileAnswers,
 } from '../../../../shared/onboarding-analytics';
-import { Check, Pencil, X } from '../../../components/icons';
+import { Check, Pencil, X } from '../../../design/icons';
 import { prefersReducedMotion, Rise } from '../../../components/motion';
-import { Notice } from '../../../components/ui';
+import { Notice } from '../../../design/ui';
 import { api, ApiError, errorMessage } from '../../../lib/api';
 import { analyticsForCurrentSession } from '../../../lib/analytics';
 import type { StepProps } from '..';
 import { Bubble, Footer, Messages, useReveal } from '../motion';
 import { readStored, writeStored } from '../storage';
-
 type Question = 'scope' | 'roles' | 'whoFor' | 'size' | 'jobs';
 type State = {
   current: Question | 'done';
@@ -39,23 +34,23 @@ type State = {
   editing: 'roles' | 'jobs' | null;
   canContinue: boolean;
 };
-
 const prompts: Record<Question, string> = {
-  scope: 'Where would you like my help?',
-  roles: 'What do you do?',
-  whoFor: 'Who is it for?',
-  size: 'How big is your company?',
-  jobs: 'What would you like to take off your plate?',
+  scope: onboardingText.whereWouldYouLikeMyHelp,
+  roles: onboardingText.whatDoYouDo,
+  whoFor: onboardingText.whoIsItFor,
+  size: onboardingText.howBigIsYourCompany,
+  jobs: onboardingText.whatWouldYouLikeToTakeOffYour,
 };
-
 const fresh: State = {
   current: 'scope',
   seen: [],
-  profile: { roles: [], jobs: [] },
+  profile: {
+    roles: [],
+    jobs: [],
+  },
   editing: null,
   canContinue: false,
 };
-
 function questions(profile: OnboardingProfile): Question[] {
   const items: Question[] = ['scope', 'roles'];
   if (profileAsksWhoFor(profile.scope, profile.roles)) items.push('whoFor');
@@ -63,7 +58,6 @@ function questions(profile: OnboardingProfile): Question[] {
   items.push('jobs');
   return items;
 }
-
 function applicable(profile: OnboardingProfile): OnboardingProfile {
   const roles =
     profile.scope === 'personal'
@@ -76,7 +70,6 @@ function applicable(profile: OnboardingProfile): OnboardingProfile {
     companySize: profile.scope === 'personal' ? undefined : profile.companySize,
   };
 }
-
 function trimmed(profile: OnboardingProfile): OnboardingProfile {
   return applicable({
     ...profile,
@@ -84,11 +77,15 @@ function trimmed(profile: OnboardingProfile): OnboardingProfile {
     jobsText: profile.jobsText?.trim() || undefined,
   });
 }
-
-function label(list: readonly { id: string; label: string }[], id?: string) {
+function label(
+  list: readonly {
+    id: string;
+    label: string;
+  }[],
+  id?: string,
+) {
   return list.find((item) => item.id === id)?.label;
 }
-
 function answer(question: Question, profile: OnboardingProfile) {
   if (question === 'scope') return label(profileScopes, profile.scope);
   if (question === 'roles')
@@ -105,7 +102,6 @@ function answer(question: Question, profile: OnboardingProfile) {
       .join(', ') || undefined
   );
 }
-
 function restore(): State | undefined {
   const stored = readStored<State>('about');
   if (
@@ -132,30 +128,27 @@ function restore(): State | undefined {
     canContinue: current === 'done' && stored.canContinue === true,
   };
 }
-
-function Chip({
-  on,
-  check = false,
-  onClick,
-  children,
-}: {
-  on: boolean;
-  check?: boolean;
-  onClick(): void;
-  children: ReactNode;
-}) {
-  return (
-    <button type="button" className="ob-chip" aria-pressed={on} onClick={onClick}>
-      {check && (
-        <span className="ob-chip-mark" aria-hidden="true">
-          {on && <Check size={12} strokeWidth={3} />}
+const Chip = defineView(function Chip(
+  props: {
+    on: boolean;
+    check?: boolean;
+    onClick(): void;
+    children: VNodeChild;
+  },
+  renderSlotContent,
+) {
+  const check = computed(() => props.check ?? false);
+  return () => (
+    <button type="button" class="ob-chip" aria-pressed={props.on} onClick={props.onClick}>
+      {check.value && (
+        <span class="ob-chip-mark" aria-hidden="true">
+          {props.on && <Check size={12} stroke-width={3} />}
         </span>
       )}
-      {children}
+      {renderSlotContent()}
     </button>
   );
-}
-
+});
 function Other({
   open,
   value,
@@ -173,26 +166,26 @@ function Other({
 }) {
   if (!open)
     return (
-      <button type="button" className="ob-chip" onClick={onOpen}>
+      <button type="button" class="ob-chip" onClick={onOpen}>
         <Pencil size={16} aria-hidden="true" />
-        Something else
+        {onboardingText.somethingElse}
       </button>
     );
   return (
-    <span className="ob-chip-input">
+    <span class="ob-chip-input">
       <Pencil size={16} aria-hidden="true" />
       <input
         type="text"
-        aria-label="Something else"
-        placeholder="Something else"
+        aria-label={onboardingText.somethingElse}
+        placeholder={onboardingText.somethingElse}
         value={value}
-        maxLength={profileTextChars}
-        autoFocus
+        maxlength={profileTextChars}
+        autofocus
         data-analytics-private
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event: KeyboardEvent) => {
+        onInput={(event) => onChange((event.currentTarget as HTMLInputElement).value)}
+        onKeydown={(event: KeyboardEvent) => {
           if (event.key === 'Enter') {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (event.isComposing || event.keyCode === 229) return;
             event.preventDefault();
             onEnter();
           }
@@ -200,8 +193,8 @@ function Other({
       />
       <button
         type="button"
-        className="ob-chip-action"
-        aria-label="Clear something else"
+        class="ob-chip-action"
+        aria-label={onboardingText.clearSomethingElse}
         onClick={onAction}
       >
         <X size={16} aria-hidden="true" />
@@ -209,344 +202,447 @@ function Other({
     </span>
   );
 }
-
 function Reply({ text, onEdit, disabled }: { text: string; onEdit(): void; disabled?: boolean }) {
   return (
-    <div className="ob-reply">
+    <div class="ob-reply">
       <button
         type="button"
-        className="ob-reply-edit"
-        aria-label="Edit answer"
+        class="ob-reply-edit"
+        aria-label={onboardingText.editAnswer}
         onClick={onEdit}
         disabled={disabled}
       >
         <Pencil size={16} aria-hidden="true" />
       </button>
-      <div className="ob-bubble ob-user-bubble" data-analytics-private>
+      <div class="ob-bubble ob-user-bubble" data-analytics-private>
         {text}
       </div>
     </div>
   );
 }
+export const About = defineView(function About(props: StepProps) {
+  const restored = shallowRef(restore());
+  const state = shallowRef<State>(restored.value ?? fresh);
+  const setState = setter(state);
+  const typing = shallowRef(false);
 
-export function About({ arrived, quiet, onNext, onBack, usageShared }: StepProps) {
-  const [restored] = useState(restore);
-  const [state, setState] = useState<State>(() => restored ?? fresh);
-  const [typing, setTyping] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const timer = useRef<number | undefined>(undefined);
-  const end = useRef<HTMLDivElement>(null);
-  const moved = useRef(false);
-  const intro = useReveal([{ typing: 450 }, { wait: 200 }, { wait: 200 }], {
-    enabled: arrived === 'forward' && !quiet && !restored,
-  });
-  const { profile, current, editing, canContinue } = state;
-  const list = questions(profile);
-  const has = (job: ProfileJob) => profile.jobs.includes(job);
+  const saving = shallowRef(false);
 
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  useEffect(() => writeStored('about', state), [state]);
-  useLayoutEffect(() => {
-    if (!moved.current) return void (moved.current = true);
-    end.current?.scrollIntoView({
-      block: 'end',
-      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-    });
-  }, [current, typing, error]);
+  const error = shallowRef('');
 
-  function settle(question: Question, next: OnboardingProfile) {
-    const profile = trimmed(next);
-    const list = questions(profile);
-    let seen = (state.seen.includes(question) ? state.seen : [...state.seen, question]).filter(
-      (item) => list.includes(item),
-    );
-    if (
-      question === 'scope' &&
-      state.profile.roles.some((role) => !profile.roles.includes(role)) &&
-      !profile.roles.length &&
-      !profile.roleText
-    )
-      seen = seen.filter((item) => item !== 'roles');
-    const upcoming = list.find((item) => !seen.includes(item)) ?? 'done';
-    setError('');
-    const nextState: State = {
-      current: upcoming,
-      seen,
-      profile,
-      editing: null,
-      canContinue: false,
-    };
-    setState(nextState);
-    if (upcoming === 'done') {
-      writeStored('about', nextState);
-      return void finish(profile);
-    }
-    if (prefersReducedMotion()) return;
-    window.clearTimeout(timer.current);
-    setTyping(true);
-    timer.current = window.setTimeout(() => setTyping(false), 900);
-  }
-
-  function edit(question: Question) {
-    window.clearTimeout(timer.current);
-    setTyping(false);
-    setError('');
-    setState((value) => ({ ...value, current: question, editing: null, canContinue: false }));
-  }
-
-  function skip(question: Question) {
-    if (question === 'scope') return settle(question, { ...profile, scope: undefined });
-    if (question === 'roles')
-      return settle(question, { ...profile, roles: [], roleText: undefined, whoFor: undefined });
-    if (question === 'whoFor') return settle(question, { ...profile, whoFor: undefined });
-    if (question === 'size') return settle(question, { ...profile, companySize: undefined });
-    return settle(question, { ...profile, jobs: [], jobsText: undefined });
-  }
-
-  function sendRoles() {
-    if (profile.roles.length || profile.roleText?.trim()) settle('roles', profile);
-  }
-
-  function sendJobs() {
-    if (profile.jobs.length || profile.jobsText?.trim()) settle('jobs', profile);
-  }
-
-  function toggleRole(role: ProfileRole) {
-    setError('');
-    setState((value) => {
-      const profile = applicable({
-        ...value.profile,
-        roles: value.profile.roles.includes(role)
-          ? value.profile.roles.filter((item) => item !== role)
-          : [...value.profile.roles, role],
-      });
-      return {
-        ...value,
-        seen: profileAsksWhoFor(profile.scope, profile.roles)
-          ? value.seen
-          : value.seen.filter((item) => item !== 'whoFor'),
-        profile,
-      };
-    });
-  }
-
-  function toggleJob(job: ProfileJob) {
-    setError('');
-    setState((value) => ({
-      ...value,
-      profile: {
-        ...value.profile,
-        jobs: value.profile.jobs.includes(job)
-          ? value.profile.jobs.filter((item) => item !== job)
-          : [...value.profile.jobs, job],
+  const timer = shallowRef<number | undefined>(undefined);
+  const end = shallowRef<HTMLDivElement | null>(null);
+  const moved = shallowRef(false);
+  const intro = useReveal(() => ({
+    steps: [
+      {
+        typing: 450,
       },
-    }));
-  }
-
-  async function finish(final: OnboardingProfile) {
-    if (saving) return;
-    setSaving(true);
-    setError('');
-    if (canContinue) writeStored('about', { ...state, canContinue: false });
-    setState((value) => ({ ...value, canContinue: false }));
-    const capture = analyticsForCurrentSession();
-    const saved = trimmed(final);
-    writeStored('about-shared', null);
-    try {
-      const result = await api<{ shared?: boolean }>('/api/onboarding/profile', {
-        method: 'POST',
-        body: JSON.stringify(saved),
+      {
+        wait: 200,
+      },
+      {
+        wait: 200,
+      },
+    ],
+    options: {
+      enabled: props.arrived === 'forward' && !props.quiet && !restored.value,
+    },
+  }));
+  const group = computed(() => state.value);
+  const list = computed(() => questions(group.value.profile));
+  const has = (job: ProfileJob) => group.value.profile.jobs.includes(job);
+  onMount(() => () => window.clearTimeout(timer.value));
+  onChanges(
+    () => [state.value],
+    () => writeStored('about', state.value),
+  );
+  onChanges(
+    () => [group.value.current, typing.value, error.value],
+    () => {
+      if (!moved.value) return void (moved.value = true);
+      end.value?.scrollIntoView({
+        block: 'end',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
       });
-      if (result?.shared === true) writeStored('about-shared', onboardingPersonProperties(saved));
-      capture('onboarding_profile_answered', onboardingProfileAnswers(saved));
-      onNext();
-    } catch (cause) {
-      capture('ui_error', { area: 'onboarding', action: 'save' });
-      setError(errorMessage(cause));
+    },
+  );
+  return () => {
+    const activeGroup = group.value;
+    function settle(question: Question, next: OnboardingProfile) {
+      const profile = trimmed(next);
+      const list = questions(profile);
+      let seen = (
+        state.value.seen.includes(question) ? state.value.seen : [...state.value.seen, question]
+      ).filter((item) => list.includes(item));
+      if (
+        question === 'scope' &&
+        state.value.profile.roles.some((role) => !profile.roles.includes(role)) &&
+        !profile.roles.length &&
+        !profile.roleText
+      )
+        seen = seen.filter((item) => item !== 'roles');
+      const upcoming = list.find((item) => !seen.includes(item)) ?? 'done';
+      error.value = '';
+      const nextState: State = {
+        current: upcoming,
+        seen,
+        profile,
+        editing: null,
+        canContinue: false,
+      };
+      setState(nextState);
+      if (upcoming === 'done') {
+        writeStored('about', nextState);
+        return void finish(profile);
+      }
+      if (prefersReducedMotion()) return;
+      window.clearTimeout(timer.value);
+      typing.value = true;
+      timer.value = window.setTimeout(() => {
+        typing.value = false;
+      }, 900);
+    }
+    function edit(question: Question) {
+      window.clearTimeout(timer.value);
+      typing.value = false;
+      error.value = '';
       setState((value) => ({
         ...value,
-        canContinue: cause instanceof ApiError && cause.status === 502,
+        current: question,
+        editing: null,
+        canContinue: false,
       }));
-    } finally {
-      setSaving(false);
     }
-  }
-
-  function choices(question: Question) {
-    if (question === 'scope')
-      return profileScopes.map((option) => (
-        <Chip
-          key={option.id}
-          on={profile.scope === option.id}
-          onClick={() => settle('scope', { ...profile, scope: option.id })}
-        >
-          {option.label}
-        </Chip>
-      ));
-    if (question === 'size')
-      return profileCompanySizes.map((option) => (
-        <Chip
-          key={option.id}
-          on={profile.companySize === option.id}
-          onClick={() => settle('size', { ...profile, companySize: option.id })}
-        >
-          {option.label}
-        </Chip>
-      ));
-    if (question === 'whoFor')
-      return profileWhoFor.map((option) => (
-        <Chip
-          key={option.id}
-          on={profile.whoFor === option.id}
-          onClick={() => settle('whoFor', { ...profile, whoFor: option.id })}
-        >
-          {option.label}
-        </Chip>
-      ));
-    if (question === 'roles')
+    function skip(question: Question) {
+      if (question === 'scope')
+        return settle(question, {
+          ...activeGroup.profile,
+          scope: undefined,
+        });
+      if (question === 'roles')
+        return settle(question, {
+          ...activeGroup.profile,
+          roles: [],
+          roleText: undefined,
+          whoFor: undefined,
+        });
+      if (question === 'whoFor')
+        return settle(question, {
+          ...activeGroup.profile,
+          whoFor: undefined,
+        });
+      if (question === 'size')
+        return settle(question, {
+          ...activeGroup.profile,
+          companySize: undefined,
+        });
+      return settle(question, {
+        ...activeGroup.profile,
+        jobs: [],
+        jobsText: undefined,
+      });
+    }
+    function sendRoles() {
+      if (activeGroup.profile.roles.length || activeGroup.profile.roleText?.trim())
+        settle('roles', activeGroup.profile);
+    }
+    function sendJobs() {
+      if (activeGroup.profile.jobs.length || activeGroup.profile.jobsText?.trim())
+        settle('jobs', activeGroup.profile);
+    }
+    function toggleRole(role: ProfileRole) {
+      error.value = '';
+      setState((value) => {
+        const profile = applicable({
+          ...value.profile,
+          roles: value.profile.roles.includes(role)
+            ? value.profile.roles.filter((item) => item !== role)
+            : [...value.profile.roles, role],
+        });
+        return {
+          ...value,
+          seen: profileAsksWhoFor(profile.scope, profile.roles)
+            ? value.seen
+            : value.seen.filter((item) => item !== 'whoFor'),
+          profile,
+        };
+      });
+    }
+    function toggleJob(job: ProfileJob) {
+      error.value = '';
+      setState((value) => ({
+        ...value,
+        profile: {
+          ...value.profile,
+          jobs: value.profile.jobs.includes(job)
+            ? value.profile.jobs.filter((item) => item !== job)
+            : [...value.profile.jobs, job],
+        },
+      }));
+    }
+    async function finish(final: OnboardingProfile) {
+      if (saving.value) return;
+      saving.value = true;
+      error.value = '';
+      if (activeGroup.canContinue)
+        writeStored('about', {
+          ...state.value,
+          canContinue: false,
+        });
+      setState((value) => ({
+        ...value,
+        canContinue: false,
+      }));
+      const capture = analyticsForCurrentSession();
+      const saved = trimmed(final);
+      writeStored('about-shared', null);
+      try {
+        const result = await api<{
+          shared?: boolean;
+        }>('/api/onboarding/profile', {
+          method: 'POST',
+          body: JSON.stringify(saved),
+        });
+        if (result?.shared === true) writeStored('about-shared', onboardingPersonProperties(saved));
+        capture('onboarding_profile_answered', onboardingProfileAnswers(saved));
+        props.onNext();
+      } catch (cause) {
+        capture('ui_error', {
+          area: 'onboarding',
+          action: 'save',
+        });
+        error.value = errorMessage(cause);
+        setState((value) => ({
+          ...value,
+          canContinue: cause instanceof ApiError && cause.status === 502,
+        }));
+      } finally {
+        saving.value = false;
+      }
+    }
+    function choices(question: Question) {
+      if (question === 'scope')
+        return profileScopes.map((option) => (
+          <Chip
+            key={option.id}
+            on={activeGroup.profile.scope === option.id}
+            onClick={() =>
+              settle('scope', {
+                ...activeGroup.profile,
+                scope: option.id,
+              })
+            }
+          >
+            {option.label}
+          </Chip>
+        ));
+      if (question === 'size')
+        return profileCompanySizes.map((option) => (
+          <Chip
+            key={option.id}
+            on={activeGroup.profile.companySize === option.id}
+            onClick={() =>
+              settle('size', {
+                ...activeGroup.profile,
+                companySize: option.id,
+              })
+            }
+          >
+            {option.label}
+          </Chip>
+        ));
+      if (question === 'whoFor')
+        return profileWhoFor.map((option) => (
+          <Chip
+            key={option.id}
+            on={activeGroup.profile.whoFor === option.id}
+            onClick={() =>
+              settle('whoFor', {
+                ...activeGroup.profile,
+                whoFor: option.id,
+              })
+            }
+          >
+            {option.label}
+          </Chip>
+        ));
+      if (question === 'roles')
+        return [
+          ...profileRoles
+            .filter((option) => !('personal' in option) || activeGroup.profile.scope === 'personal')
+            .map((option) => (
+              <Chip
+                key={option.id}
+                check
+                on={activeGroup.profile.roles.includes(option.id)}
+                onClick={() => toggleRole(option.id)}
+              >
+                {option.label}
+              </Chip>
+            )),
+          <Other
+            key="other"
+            open={activeGroup.editing === 'roles' || Boolean(activeGroup.profile.roleText)}
+            value={activeGroup.profile.roleText ?? ''}
+            onOpen={() =>
+              setState((value) => ({
+                ...value,
+                editing: 'roles',
+              }))
+            }
+            onChange={(roleText) =>
+              setState((value) => ({
+                ...value,
+                profile: {
+                  ...value.profile,
+                  roleText,
+                },
+              }))
+            }
+            onEnter={sendRoles}
+            onAction={() =>
+              setState((value) => ({
+                ...value,
+                editing: null,
+                profile: {
+                  ...value.profile,
+                  roleText: undefined,
+                },
+              }))
+            }
+          />,
+        ];
       return [
-        ...profileRoles
-          .filter((option) => !('personal' in option) || profile.scope === 'personal')
-          .map((option) => (
-            <Chip
-              key={option.id}
-              check
-              on={profile.roles.includes(option.id)}
-              onClick={() => toggleRole(option.id)}
-            >
-              {option.label}
-            </Chip>
-          )),
+        ...profileJobs.map((option) => (
+          <Chip key={option.id} check on={has(option.id)} onClick={() => toggleJob(option.id)}>
+            {option.label}
+          </Chip>
+        )),
         <Other
           key="other"
-          open={editing === 'roles' || Boolean(profile.roleText)}
-          value={profile.roleText ?? ''}
-          onOpen={() => setState((value) => ({ ...value, editing: 'roles' }))}
-          onChange={(roleText) =>
-            setState((value) => ({ ...value, profile: { ...value.profile, roleText } }))
+          open={activeGroup.editing === 'jobs' || Boolean(activeGroup.profile.jobsText)}
+          value={activeGroup.profile.jobsText ?? ''}
+          onOpen={() =>
+            setState((value) => ({
+              ...value,
+              editing: 'jobs',
+            }))
           }
-          onEnter={sendRoles}
+          onChange={(jobsText) =>
+            setState((value) => ({
+              ...value,
+              profile: {
+                ...value.profile,
+                jobsText,
+              },
+            }))
+          }
+          onEnter={sendJobs}
           onAction={() =>
             setState((value) => ({
               ...value,
               editing: null,
-              profile: { ...value.profile, roleText: undefined },
+              profile: {
+                ...value.profile,
+                jobsText: undefined,
+              },
             }))
           }
         />,
       ];
-    return [
-      ...profileJobs.map((option) => (
-        <Chip key={option.id} check on={has(option.id)} onClick={() => toggleJob(option.id)}>
-          {option.label}
-        </Chip>
-      )),
-      <Other
-        key="other"
-        open={editing === 'jobs' || Boolean(profile.jobsText)}
-        value={profile.jobsText ?? ''}
-        onOpen={() => setState((value) => ({ ...value, editing: 'jobs' }))}
-        onChange={(jobsText) =>
-          setState((value) => ({ ...value, profile: { ...value.profile, jobsText } }))
-        }
-        onEnter={sendJobs}
-        onAction={() =>
-          setState((value) => ({
-            ...value,
-            editing: null,
-            profile: { ...value.profile, jobsText: undefined },
-          }))
-        }
-      />,
-    ];
-  }
-
-  const turns: ReactNode[] = [];
-  for (const [index, question] of list.entries()) {
-    const live = question === current;
-    if (!live && !state.seen.includes(question)) break;
-    if (live && typing) break;
-    const first = index === 0;
-    turns.push(
-      <Messages
-        key={`${question}-asked`}
-        revealed={first ? intro.revealed : undefined}
-        typing={first ? intro.typing : false}
-        items={[
-          ...(first
-            ? [
-                <Bubble>
-                  <strong>Tell me a bit about yourself so I can help from day one.</strong>
-                  {usageShared &&
-                    ' I also share your answers with the Nod team to improve Nod. You can turn that off in Settings.'}
-                </Bubble>,
-              ]
-            : []),
-          <Bubble>
-            <strong>{prompts[question]}</strong>
-            {(question === 'roles' || question === 'jobs') && ' Pick as many as you like.'}
-          </Bubble>,
-        ]}
-      />,
-    );
-    if (live) {
-      turns.push(
-        <Rise key="choices" show={!first || intro.done} className="ob-chips">
-          {choices(question)}
-        </Rise>,
-      );
-      break;
     }
-    turns.push(
-      <Reply
-        key={`${question}-answered`}
-        text={answer(question, profile) ?? 'Skipped'}
-        onEdit={() => edit(question)}
-        disabled={saving}
-      />,
+    const turns: VNodeChild[] = [];
+    for (const [index, question] of list.value.entries()) {
+      const live = question === activeGroup.current;
+      if (!live && !state.value.seen.includes(question)) break;
+      if (live && typing.value) break;
+      const first = index === 0;
+      turns.push(
+        <Messages
+          key={`${question}-asked`}
+          revealed={first ? intro.value.revealed : undefined}
+          typing={first ? intro.value.typing : false}
+          items={[
+            ...(first
+              ? [
+                  <Bubble>
+                    <strong>{onboardingText.tellMeABitAboutYourselfSo}</strong>
+                    {props.usageShared && onboardingText.iAlsoShareYourAnswersWithThe}
+                  </Bubble>,
+                ]
+              : []),
+            <Bubble>
+              <strong>{prompts[question]}</strong>
+              {(question === 'roles' || question === 'jobs') && onboardingText.pickAsManyAsYouLike}
+            </Bubble>,
+          ]}
+        />,
+      );
+      if (live) {
+        turns.push(
+          <Rise key="choices" show={!first || intro.value.done} className="ob-chips">
+            {choices(question)}
+          </Rise>,
+        );
+        break;
+      }
+      turns.push(
+        <Reply
+          key={`${question}-answered`}
+          text={answer(question, activeGroup.profile) ?? onboardingText.skipped}
+          onEdit={() => edit(question)}
+          disabled={saving.value}
+        />,
+      );
+    }
+    if (typing.value) turns.push(<Messages key="typing" items={[]} typing />);
+    const ready =
+      activeGroup.current === 'done'
+        ? activeGroup.canContinue
+          ? props.onNext
+          : () => void finish(activeGroup.profile)
+        : activeGroup.current === 'jobs' &&
+            (activeGroup.profile.jobs.length || activeGroup.profile.jobsText?.trim())
+          ? sendJobs
+          : activeGroup.current === 'roles' &&
+              (activeGroup.profile.roles.length || activeGroup.profile.roleText?.trim())
+            ? sendRoles
+            : undefined;
+    return (
+      <section
+        class="ob-step ob-about"
+        data-analytics-public
+        onClick={intro.value.done ? undefined : intro.value.skip}
+      >
+        {turns}
+        {error.value && (
+          <div class="ob-about-error">
+            <Notice>{error.value}</Notice>
+          </div>
+        )}
+        <div ref={end} />
+        <Footer
+          onBack={props.onBack}
+          onSkip={
+            activeGroup.current === 'done'
+              ? activeGroup.canContinue
+                ? () => void finish(activeGroup.profile)
+                : undefined
+              : () => {
+                  if (activeGroup.current !== 'done') skip(activeGroup.current);
+                }
+          }
+          skipLabel={
+            activeGroup.current === 'done' ? onboardingText.retrySharing : commonText.notNow
+          }
+          onNext={ready}
+          nextLabel={
+            activeGroup.canContinue ? onboardingText.continueWithoutRetrying : commonText.continue
+          }
+          busy={saving.value}
+        />
+      </section>
     );
-  }
-  if (typing) turns.push(<Messages key="typing" items={[]} typing />);
-
-  const ready =
-    current === 'done'
-      ? canContinue
-        ? onNext
-        : () => void finish(profile)
-      : current === 'jobs' && (profile.jobs.length || profile.jobsText?.trim())
-        ? sendJobs
-        : current === 'roles' && (profile.roles.length || profile.roleText?.trim())
-          ? sendRoles
-          : undefined;
-
-  return (
-    <section
-      className="ob-step ob-about"
-      data-analytics-public
-      onClick={intro.done ? undefined : intro.skip}
-    >
-      {turns}
-      {error && (
-        <div className="ob-about-error">
-          <Notice>{error}</Notice>
-        </div>
-      )}
-      <div ref={end} />
-      <Footer
-        onBack={onBack}
-        onSkip={
-          current === 'done'
-            ? canContinue
-              ? () => void finish(profile)
-              : undefined
-            : () => skip(current)
-        }
-        skipLabel={current === 'done' ? 'Retry sharing' : 'Not now'}
-        onNext={ready}
-        nextLabel={canContinue ? 'Continue without retrying' : 'Continue'}
-        busy={saving}
-      />
-    </section>
-  );
-}
+  };
+});

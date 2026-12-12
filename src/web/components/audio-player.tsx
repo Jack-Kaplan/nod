@@ -1,255 +1,298 @@
-import { Tooltip } from './tooltip';
-import { useEffect, useId, useRef, useState } from 'react';
-import { Slider } from '@base-ui/react/slider';
-import { Download, LoaderCircle, Pause, Play, RotateCcw } from './icons';
+import { commonText } from '../strings/common';
+import { mediaText } from '../strings/media';
+import { onMount, onChanges, defineView } from '../lib/view';
+import { computed, shallowRef, useId } from 'vue';
+import { Tooltip } from '../design/tooltip';
+import { Slider } from '../design/controls';
+import { Download, LoaderCircle, Pause, Play, RotateCcw } from '../design/icons';
 import { loadAudioWaveform } from '../lib/audio-waveform';
 import { localPreviewUrl, ownedArtifactUrl } from '../lib/attachment-url';
 import type { ImagePreview } from './attachment-images';
-import { Button } from './ui';
-
+import { Button } from '../design/ui';
 function audioTime(seconds: number) {
   const value = Math.max(0, Math.floor(seconds));
   return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
 }
-
 type AudioPlayerProps = {
   item: ImagePreview;
   selected?: boolean;
   onDuration?(duration: number): void;
 };
-
 export function AudioPlayer(props: AudioPlayerProps) {
   if (!ownedArtifactUrl(props.item.url) && !localPreviewUrl(props.item.url)) return null;
   return <Player key={props.item.url} {...props} />;
 }
-
-function Player({ item, selected = false, onDuration }: AudioPlayerProps) {
-  const container = useRef<HTMLDivElement>(null);
-  const audio = useRef<HTMLAudioElement>(null);
-  const frame = useRef(0);
+const Player = defineView(function Player(props: AudioPlayerProps) {
+  const selected = computed(() => props.selected ?? false);
+  const container = shallowRef<HTMLDivElement | null>(null);
+  const audio = shallowRef<HTMLAudioElement | null>(null);
+  const frame = shallowRef(0);
   const clip = useId();
-  const [visible, setVisible] = useState(false);
-  const [peaks, setPeaks] = useState<number[] | null>(null);
-  const [duration, setDuration] = useState(0);
-  const [current, setCurrent] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [waiting, setWaiting] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const [rate, setRate] = useState(1);
-  useEffect(() => {
-    const element = container.current;
+  const visible = shallowRef(false);
+
+  const peaks = shallowRef<number[] | null>(null);
+
+  const duration = shallowRef(0);
+
+  const current = shallowRef(0);
+
+  const playing = shallowRef(false);
+
+  const waiting = shallowRef(false);
+
+  const failed = shallowRef(false);
+
+  const rate = shallowRef(1);
+
+  onMount(() => {
+    const element = container.value;
     if (!element) return;
     if (typeof IntersectionObserver === 'undefined') {
-      setVisible(true);
+      visible.value = true;
       return;
     }
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
-        setVisible(true);
+        visible.value = true;
         observer.disconnect();
       },
-      { rootMargin: '100px' },
+      {
+        rootMargin: '100px',
+      },
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
-  useEffect(() => {
-    if (!visible || failed) return;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
-    void loadAudioWaveform(item.url, item.size, 0, signal)
-      .then((value) => {
-        if (signal.aborted) return;
-        setPeaks(value.peaks);
-        setDuration(value.duration);
-      })
-      .catch(() => {});
-    return () => controller.abort();
-  }, [visible, item.url, item.size, failed]);
-  useEffect(() => {
-    if (duration > 0) onDuration?.(duration);
-  }, [duration, onDuration]);
-  useEffect(() => {
-    const element = audio.current;
+  });
+  onChanges(
+    () => [visible.value, props.item.url, props.item.size, failed.value],
+    () => {
+      if (!visible.value || failed.value) return;
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+      void loadAudioWaveform(props.item.url, props.item.size, 0, signal)
+        .then((value) => {
+          if (signal.aborted) return;
+          peaks.value = value.peaks;
+          duration.value = value.duration;
+        })
+        .catch(() => {});
+      return () => controller.abort();
+    },
+  );
+  onChanges(
+    () => [duration.value, props.onDuration],
+    () => {
+      if (duration.value > 0) props.onDuration?.(duration.value);
+    },
+  );
+  onMount(() => {
+    const element = audio.value;
     return () => {
-      cancelAnimationFrame(frame.current);
+      cancelAnimationFrame(frame.value);
       element?.pause();
       element?.removeAttribute('src');
       element?.load();
     };
-  }, []);
-  const follow = () => {
-    const element = audio.current;
-    if (!element) return;
-    setCurrent(element.currentTime);
-    if (!element.paused) frame.current = requestAnimationFrame(follow);
-  };
-  const stopFollowing = () => {
-    cancelAnimationFrame(frame.current);
-    setPlaying(false);
-    setWaiting(false);
-  };
-  const seek = (value: number) => {
-    const element = audio.current;
-    if (!element || !duration) return;
-    element.currentTime = Math.max(0, Math.min(duration, value));
-    setCurrent(element.currentTime);
-  };
-  const progress = duration ? Math.min(1, current / duration) : 0;
-  const playLabel = failed ? 'Retry audio' : playing ? 'Pause audio' : 'Play audio';
-  const bars = peaks ? (
-    peaks.map((peak, index) => (
-      <rect key={index} x={index * 5} y={24 - peak * 16} width="3" height={peak * 32} rx="1.5" />
-    ))
-  ) : (
-    <rect y="22.5" width="320" height="3" rx="1.5" />
-  );
-  return (
-    <div
-      className="audio-player"
-      ref={container}
-      role="group"
-      aria-label={item.name}
-      aria-current={selected || undefined}
-    >
-      <audio
-        ref={audio}
-        src={visible ? item.url : undefined}
-        preload="metadata"
-        onDurationChange={(event) => {
-          const value = event.currentTarget.duration;
-          const seconds = Number.isFinite(value) && value > 0 ? value : 0;
-          if (seconds > 0) {
-            setDuration(seconds);
-          }
-        }}
-        onPlay={(event) => {
-          document.querySelectorAll('audio').forEach((other) => {
-            if (other !== event.currentTarget) other.pause();
-          });
-          cancelAnimationFrame(frame.current);
-          setPlaying(true);
-          follow();
-        }}
-        onPlaying={() => setWaiting(false)}
-        onWaiting={() => setWaiting(true)}
-        onPause={stopFollowing}
-        onEnded={stopFollowing}
-        onRateChange={(event) => setRate(event.currentTarget.playbackRate)}
-        onTimeUpdate={(event) => setCurrent(event.currentTarget.currentTime)}
-        onError={() => {
-          stopFollowing();
-          setFailed(true);
-        }}
-      />
-      <Tooltip content={playLabel}>
-        <button
-          type="button"
-          className="audio-player-play"
-          disabled={!visible}
-          aria-label={playLabel}
-          onClick={() => {
-            const element = audio.current;
-            if (!element) return;
-            if (failed) {
-              setFailed(false);
-              setCurrent(0);
-              setDuration(0);
-              setPeaks(null);
-              element.load();
-              element.playbackRate = rate;
-            }
-            if (element.paused)
-              void element.play().catch(() => {
-                if (element.error) setFailed(true);
-              });
-            else element.pause();
-          }}
-        >
-          {failed ? (
-            <RotateCcw size={20} aria-hidden="true" />
-          ) : waiting && playing ? (
-            <LoaderCircle size={20} className="audio-player-loading" aria-hidden="true" />
-          ) : playing ? (
-            <Pause size={20} fill="currentColor" aria-hidden="true" />
-          ) : (
-            <Play size={20} solid aria-hidden="true" />
-          )}
-        </button>
-      </Tooltip>
-      <Slider.Root
-        className="audio-player-track"
-        data-waveform-ready={Boolean(peaks)}
-        value={Math.min(current, duration)}
-        max={duration || 1}
-        step={0.1}
-        disabled={!duration || failed}
-        onValueChange={seek}
+  });
+  return () => {
+    const activeDuration = duration.value;
+    const follow = () => {
+      const element = audio.value;
+      if (!element) return;
+      current.value = element.currentTime;
+      if (!element.paused) frame.value = requestAnimationFrame(follow);
+    };
+    const stopFollowing = () => {
+      cancelAnimationFrame(frame.value);
+      playing.value = false;
+      waiting.value = false;
+    };
+    const seek = (value: number) => {
+      const element = audio.value;
+      if (!element || !activeDuration) return;
+      element.currentTime = Math.max(0, Math.min(activeDuration, value));
+      current.value = element.currentTime;
+    };
+    const progress = activeDuration ? Math.min(1, current.value / activeDuration) : 0;
+    const playLabel = failed.value
+      ? mediaText.retryAudio
+      : playing.value
+        ? mediaText.pauseAudio
+        : mediaText.playAudio;
+    const bars = peaks.value ? (
+      peaks.value.map((peak, index) => (
+        <rect key={index} x={index * 5} y={24 - peak * 16} width="3" height={peak * 32} rx="1.5" />
+      ))
+    ) : (
+      <rect y="22.5" width="320" height="3" rx="1.5" />
+    );
+    return (
+      <div
+        class="audio-player"
+        ref={container}
+        role="group"
+        aria-label={props.item.name}
+        aria-current={selected.value || undefined}
       >
-        <Slider.Control className="audio-player-seek">
-          <svg viewBox="0 0 320 48" preserveAspectRatio="none" aria-hidden="true">
-            <defs>
-              <clipPath id={clip}>
-                <rect width={320 * progress} height="48" />
-              </clipPath>
-            </defs>
-            <g className="audio-player-bars">{bars}</g>
-            <g className="audio-player-progress" clipPath={`url(#${clip})`}>
-              {bars}
-            </g>
-          </svg>
-          <Slider.Thumb
-            className="audio-player-position"
-            aria-label="Seek audio"
-            getAriaValueText={() => `${audioTime(current)} of ${audioTime(duration)}`}
-            onKeyDown={(event) => {
-              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-              event.preventDefault();
-              seek(current + (event.key === 'ArrowLeft' ? -5 : 5));
-            }}
-          />
-        </Slider.Control>
-      </Slider.Root>
-      <div className="audio-player-info">
-        <span
-          className="audio-player-time"
-          aria-label={`${audioTime(current)} of ${audioTime(duration)}`}
-        >
-          <span className="audio-player-current">{audioTime(current)}</span>
-          <span className="audio-player-separator"> / </span>
-          <span className="audio-player-total">{duration ? audioTime(duration) : '–:––'}</span>
-        </span>
-        <Tooltip content="Change playback speed">
+        <audio
+          ref={audio}
+          src={visible.value ? props.item.url : undefined}
+          preload="metadata"
+          onDurationchange={(event) => {
+            const value = (event.currentTarget as HTMLAudioElement).duration;
+            const seconds = Number.isFinite(value) && value > 0 ? value : 0;
+            if (seconds > 0) {
+              duration.value = seconds;
+            }
+          }}
+          onPlay={(event) => {
+            document.querySelectorAll('audio').forEach((other) => {
+              if (other !== (event.currentTarget as HTMLAudioElement)) other.pause();
+            });
+            cancelAnimationFrame(frame.value);
+            playing.value = true;
+            follow();
+          }}
+          onPlaying={() => {
+            waiting.value = false;
+          }}
+          onWaiting={() => {
+            waiting.value = true;
+          }}
+          onPause={stopFollowing}
+          onEnded={stopFollowing}
+          onRatechange={(event) => {
+            rate.value = (event.currentTarget as HTMLAudioElement).playbackRate;
+          }}
+          onTimeupdate={(event) => {
+            current.value = (event.currentTarget as HTMLAudioElement).currentTime;
+          }}
+          onError={() => {
+            stopFollowing();
+            failed.value = true;
+          }}
+        />
+        <Tooltip content={playLabel}>
           <button
             type="button"
-            className="audio-player-rate"
-            disabled={failed}
-            aria-label={`Playback speed ${rate}×. Change speed`}
+            class="audio-player-play"
+            disabled={!visible.value}
+            aria-label={playLabel}
             onClick={() => {
-              const speeds = [1, 1.25, 1.5, 2, 0.75];
-              if (audio.current)
-                audio.current.playbackRate = speeds[(speeds.indexOf(rate) + 1) % speeds.length];
+              const element = audio.value;
+              if (!element) return;
+              if (failed.value) {
+                failed.value = false;
+                current.value = 0;
+                duration.value = 0;
+                peaks.value = null;
+                element.load();
+                element.playbackRate = rate.value;
+              }
+              if (element.paused)
+                void element.play().catch(() => {
+                  if (element.error) failed.value = true;
+                });
+              else element.pause();
             }}
           >
-            {rate}×
+            {failed.value ? (
+              <RotateCcw size={20} aria-hidden="true" />
+            ) : waiting.value && playing.value ? (
+              <LoaderCircle size={20} className="audio-player-loading" aria-hidden="true" />
+            ) : playing.value ? (
+              <Pause size={20} fill="currentColor" aria-hidden="true" />
+            ) : (
+              <Play size={20} solid aria-hidden="true" />
+            )}
           </button>
         </Tooltip>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="audio-player-download"
-          title="Download audio"
-          render={<a href={item.url} download={item.name} aria-label={`Download ${item.name}`} />}
+        <Slider.Root
+          class="audio-player-track"
+          data-waveform-ready={Boolean(peaks.value)}
+          value={Math.min(current.value, activeDuration)}
+          max={activeDuration || 1}
+          step={0.1}
+          disabled={!activeDuration || failed.value}
+          onValueChange={seek}
         >
-          <Download size={16} aria-hidden="true" />
-        </Button>
+          <Slider.Control class="audio-player-seek">
+            <svg viewBox="0 0 320 48" preserveAspectRatio="none" aria-hidden="true">
+              <defs>
+                <clipPath id={clip}>
+                  <rect width={320 * progress} height="48" />
+                </clipPath>
+              </defs>
+              <g class="audio-player-bars">{bars}</g>
+              <g class="audio-player-progress" clip-path={`url(#${clip})`}>
+                {bars}
+              </g>
+            </svg>
+            <Slider.Thumb
+              class="audio-player-position"
+              aria-label={mediaText.seekAudio}
+              aria-valuetext={`${audioTime(current.value)} of ${audioTime(activeDuration)}`}
+              onKeydown={(event) => {
+                if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+                event.preventDefault();
+                seek(current.value + (event.key === 'ArrowLeft' ? -5 : 5));
+              }}
+            />
+          </Slider.Control>
+        </Slider.Root>
+        <div class="audio-player-info">
+          <span
+            class="audio-player-time"
+            aria-label={mediaText.valueOfValue2(
+              String(audioTime(current.value)),
+              String(audioTime(activeDuration)),
+            )}
+          >
+            <span class="audio-player-current">{audioTime(current.value)}</span>
+            <span class="audio-player-separator"> / </span>
+            <span class="audio-player-total">
+              {activeDuration ? audioTime(activeDuration) : '–:––'}
+            </span>
+          </span>
+          <Tooltip content={mediaText.changePlaybackSpeed}>
+            <button
+              type="button"
+              class="audio-player-rate"
+              disabled={failed.value}
+              aria-label={mediaText.playbackSpeedRateChangeSpeed(String(rate.value))}
+              onClick={() => {
+                const speeds = [1, 1.25, 1.5, 2, 0.75];
+                if (audio.value)
+                  audio.value.playbackRate =
+                    speeds[(speeds.indexOf(rate.value) + 1) % speeds.length];
+              }}
+            >
+              {rate.value}×
+            </button>
+          </Tooltip>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="audio-player-download"
+            title={mediaText.downloadAudio}
+            render={
+              <a
+                href={props.item.url}
+                download={props.item.name}
+                aria-label={commonText.downloadValue(String(props.item.name))}
+              />
+            }
+          >
+            <Download size={16} aria-hidden="true" />
+          </Button>
+        </div>
+        {failed.value && (
+          <p class="audio-player-error" role="status">
+            {mediaText.audioUnavailableRetryOrDownloadTheFile}
+          </p>
+        )}
       </div>
-      {failed && (
-        <p className="audio-player-error" role="status">
-          Audio unavailable. Retry or download the file.
-        </p>
-      )}
-    </div>
-  );
-}
+    );
+  };
+});

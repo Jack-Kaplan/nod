@@ -1,13 +1,9 @@
-import { Tooltip } from './tooltip';
-import {
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type PointerEvent,
-} from 'react';
+import { feedbackText } from '../strings/feedback';
+import { commonText } from '../strings/common';
+import { mediaText } from '../strings/media';
+import { lengthStyle, setter, onChanges, onMount, defineView } from '../lib/view';
+import { computed, shallowRef, useId } from 'vue';
+import { Tooltip } from '../design/tooltip';
 import {
   FileJson,
   FileSpreadsheet,
@@ -25,7 +21,7 @@ import {
   Trash2,
   Undo2,
   X,
-} from './icons';
+} from '../design/icons';
 import { feedbackLimits } from '../../shared/feedback';
 import {
   feedbackAnnotationColors as annotationColors,
@@ -36,22 +32,51 @@ import {
   type FeedbackMark as Mark,
   type FeedbackPoint as Point,
 } from '../lib/feedback-attachment';
-import { AlertDialog, Button, Dialog, DialogContent, DialogTitle, Toggle, ToggleGroup } from './ui';
+import {
+  AlertDialog,
+  Button,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  Toggle,
+  ToggleGroup,
+} from '../design/ui';
 import { isPrimaryModifier } from '../lib/navigation';
-
-type Bounds = { x: number; y: number; width: number; height: number };
+type Bounds = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
 type Corner = 'nw' | 'ne' | 'sw' | 'se';
-const resizeCorners: { corner: Corner; label: string }[] = [
-  { corner: 'nw', label: 'top left' },
-  { corner: 'ne', label: 'top right' },
-  { corner: 'sw', label: 'bottom left' },
-  { corner: 'se', label: 'bottom right' },
+const resizeCorners: {
+  corner: Corner;
+  label: string;
+}[] = [
+  {
+    corner: 'nw',
+    label: mediaText.topLeft,
+  },
+  {
+    corner: 'ne',
+    label: mediaText.topRight,
+  },
+  {
+    corner: 'sw',
+    label: mediaText.bottomLeft,
+  },
+  {
+    corner: 'se',
+    label: mediaText.bottomRight,
+  },
 ];
-
 function commentLayout(
   context: CanvasRenderingContext2D,
   mark: CommentMark,
-  bounds: { width: number; height: number },
+  bounds: {
+    width: number;
+    height: number;
+  },
 ) {
   const padding = mark.fontSize * 0.7;
   const lineHeight = mark.fontSize * 1.4;
@@ -98,7 +123,6 @@ function commentLayout(
       lines.every((line) => context.measureText(line).width <= textWidth),
   };
 }
-
 function markBounds(
   context: CanvasRenderingContext2D,
   mark: Mark,
@@ -129,7 +153,6 @@ function markBounds(
     height: bottom - top + mark.width,
   };
 }
-
 function hitMark(
   context: CanvasRenderingContext2D,
   mark: Mark,
@@ -160,7 +183,6 @@ function hitMark(
     );
   });
 }
-
 function translateMark(
   context: CanvasRenderingContext2D,
   mark: Mark,
@@ -177,12 +199,29 @@ function translateMark(
     Math.min(delta.y, canvas.height - Math.min(canvas.height, box.y + box.height)),
   );
   if (!dx && !dy) return mark;
-  const move = (point: Point) => ({ x: point.x + dx, y: point.y + dy });
-  if (mark.tool === 'comment') return { ...mark, point: { x: box.x + dx, y: box.y + dy } };
-  if (mark.tool === 'redact') return { ...mark, from: move(mark.from), to: move(mark.to) };
-  return { ...mark, points: mark.points.map(move) };
+  const move = (point: Point) => ({
+    x: point.x + dx,
+    y: point.y + dy,
+  });
+  if (mark.tool === 'comment')
+    return {
+      ...mark,
+      point: {
+        x: box.x + dx,
+        y: box.y + dy,
+      },
+    };
+  if (mark.tool === 'redact')
+    return {
+      ...mark,
+      from: move(mark.from),
+      to: move(mark.to),
+    };
+  return {
+    ...mark,
+    points: mark.points.map(move),
+  };
 }
-
 function resizeMark(
   context: CanvasRenderingContext2D,
   mark: Mark,
@@ -194,7 +233,10 @@ function resizeMark(
   const box = markBounds(context, mark, canvas);
   const east = corner.includes('e');
   const south = corner.includes('s');
-  const anchor = { x: east ? box.x : box.x + box.width, y: south ? box.y : box.y + box.height };
+  const anchor = {
+    x: east ? box.x : box.x + box.width,
+    y: south ? box.y : box.y + box.height,
+  };
   const maxWidth = east
     ? Math.max(canvas.width, box.x + box.width) - anchor.x
     : anchor.x - Math.min(0, box.x);
@@ -213,8 +255,18 @@ function resizeMark(
       Math.min(box.height + vertical, maxHeight),
     );
     if (width === box.width && height === box.height) return mark;
-    const from = { x: east ? anchor.x : anchor.x - width, y: south ? anchor.y : anchor.y - height };
-    return { ...mark, from, to: { x: from.x + width, y: from.y + height } };
+    const from = {
+      x: east ? anchor.x : anchor.x - width,
+      y: south ? anchor.y : anchor.y - height,
+    };
+    return {
+      ...mark,
+      from,
+      to: {
+        x: from.x + width,
+        y: from.y + height,
+      },
+    };
   }
   const minScale = Math.min(
     1,
@@ -240,7 +292,11 @@ function resizeMark(
       width: mark.width * scale,
     };
   for (let attempt = 0; attempt < 4; attempt++) {
-    const next = { ...mark, fontSize: mark.fontSize * scale, width: box.width * scale };
+    const next = {
+      ...mark,
+      fontSize: mark.fontSize * scale,
+      width: box.width * scale,
+    };
     const note = commentLayout(context, next, canvas);
     if (note.fits && note.width <= maxWidth && note.height <= maxHeight)
       return {
@@ -255,20 +311,29 @@ function resizeMark(
   }
   return mark;
 }
+function useImageUrl(source: () => File) {
+  const file = computed(source);
+  const image = shallowRef<{
+    file: File;
+    url: string;
+  }>();
 
-function useImageUrl(file: File) {
-  const [image, setImage] = useState<{ file: File; url: string }>();
-  useEffect(() => {
-    const url = URL.createObjectURL(file);
-    setImage({ file, url });
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-  return image?.file === file ? image.url : undefined;
+  onChanges(
+    () => [file.value],
+    () => {
+      const url = URL.createObjectURL(file.value);
+      image.value = {
+        file: file.value,
+        url,
+      };
+      return () => URL.revokeObjectURL(url);
+    },
+  );
+  return computed(() => (image.value?.file === file.value ? image.value.url : undefined));
 }
-
 function paint(canvas: HTMLCanvasElement, image: HTMLImageElement, marks: Mark[]) {
   const context = canvas.getContext('2d');
-  if (!context) throw new Error('Image editing is unavailable in this browser.');
+  if (!context) throw new Error(feedbackText.imageEditingIsUnavailableInThisBrowser);
   context.clearRect(0, 0, canvas.width, canvas.height);
   context.drawImage(image, 0, 0);
   for (const mark of marks) {
@@ -320,12 +385,11 @@ function paint(canvas: HTMLCanvasElement, image: HTMLImageElement, marks: Mark[]
     context.restore();
   }
 }
-
 async function encodeImage(canvas: HTMLCanvasElement, name: string) {
   const encode = (target: HTMLCanvasElement, type: string, quality?: number) =>
     new Promise<Blob>((resolve, reject) =>
       target.toBlob(
-        (blob) => (blob ? resolve(blob) : reject(new Error('Couldn’t save this image.'))),
+        (blob) => (blob ? resolve(blob) : reject(new Error(feedbackText.couldntSaveThisImage))),
         type,
         quality,
       ),
@@ -336,7 +400,7 @@ async function encodeImage(canvas: HTMLCanvasElement, name: string) {
     opaque.width = canvas.width;
     opaque.height = canvas.height;
     const context = opaque.getContext('2d');
-    if (!context) throw new Error('Couldn’t save this image.');
+    if (!context) throw new Error(feedbackText.couldntSaveThisImage);
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, opaque.width, opaque.height);
     context.drawImage(canvas, 0, 0);
@@ -346,7 +410,7 @@ async function encodeImage(canvas: HTMLCanvasElement, name: string) {
     }
   }
   if (blob.size > feedbackLimits.attachmentBytes)
-    throw new Error('The edited image is larger than 2 MB. Your original is unchanged.');
+    throw new Error(feedbackText.theEditedImageIsLargerThan2Mb);
   const base = name
     .replace(/\.[^.]*$/, '')
     .replace(/[/\\\u0000-\u001f]/g, '-')
@@ -355,32 +419,29 @@ async function encodeImage(canvas: HTMLCanvasElement, name: string) {
     type: blob.type,
   });
 }
-
-function AttachmentEditor({
-  attachment,
-  disabled,
-  onClose,
-  onSave,
-}: {
+const AttachmentEditor = defineView(function AttachmentEditor(props: {
   attachment: FeedbackAttachment;
   disabled: boolean;
   onClose(): void;
   onSave(attachment: FeedbackAttachment): boolean;
 }) {
-  const file = attachment.image?.original ?? attachment.file;
-  const url = useImageUrl(file);
+  const file = computed(() => props.attachment.image?.original ?? props.attachment.file);
+  const url = useImageUrl(() => file.value);
   const description = useId();
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const stage = useRef<HTMLDivElement>(null);
-  const commentEditor = useRef<HTMLDivElement>(null);
-  const commentInput = useRef<HTMLTextAreaElement>(null);
-  const image = useRef<HTMLImageElement | null>(null);
-  const marks = useRef<Mark[]>(attachment.image?.marks ?? []);
-  const savedMarks = useRef(JSON.stringify(marks.current));
-  const history = useRef<Mark[][]>([]);
-  const future = useRef<Mark[][]>([]);
-  const drawing = useRef<{ pointer: number; mark: DrawingMark } | null>(null);
-  const moving = useRef<{
+  const canvas = shallowRef<HTMLCanvasElement | null>(null);
+  const stage = shallowRef<HTMLDivElement | null>(null);
+  const commentEditor = shallowRef<HTMLDivElement | null>(null);
+  const commentInput = shallowRef<HTMLTextAreaElement | null>(null);
+  const image = shallowRef<HTMLImageElement | null>(null);
+  const marks = shallowRef<Mark[]>(props.attachment.image?.marks ?? []);
+  const savedMarks = shallowRef(JSON.stringify(marks.value));
+  const history = shallowRef<Mark[][]>([]);
+  const future = shallowRef<Mark[][]>([]);
+  const drawing = shallowRef<{
+    pointer: number;
+    mark: DrawingMark;
+  } | null>(null);
+  const moving = shallowRef<{
     pointer: number;
     index: number;
     from: Point;
@@ -389,276 +450,345 @@ function AttachmentEditor({
     moved: boolean;
     corner?: Corner;
   } | null>(null);
-  const pan = useRef<{ pointer: number; from: Point; scroll: Point } | null>(null);
-  const zoomAnchor = useRef<{ image: Point; viewport: Point } | null>(null);
-  const zoomValue = useRef(1);
-  const toolColors = useRef<Partial<Record<Mark['tool'], AnnotationColor>>>({
+  const pan = shallowRef<{
+    pointer: number;
+    from: Point;
+    scroll: Point;
+  } | null>(null);
+  const zoomAnchor = shallowRef<{
+    image: Point;
+    viewport: Point;
+  } | null>(null);
+  const zoomValue = shallowRef(1);
+  const toolColors = shallowRef<Partial<Record<Mark['tool'], AnnotationColor>>>({
     highlight: annotationColors[0],
     pen: annotationColors[4],
     comment: annotationColors[0],
   });
-  const mounted = useRef(true);
-  const [tool, setTool] = useState<Mark['tool'] | 'move'>('highlight');
-  const [selectedMark, setSelectedMark] = useState<number>();
-  const [movePreview, setMovePreview] = useState<{ index: number; mark: Mark; corner?: Corner }>();
-  const [color, setColor] = useState<AnnotationColor>(annotationColors[0]);
-  const [draft, setDraft] = useState<{ mark: CommentMark; index?: number }>();
-  const [editorPosition, setEditorPosition] = useState<Point>({ x: 0, y: 0 });
-  const [ready, setReady] = useState(false);
-  const [zoom, setZoom] = useState(1);
-  const [spaceHeld, setSpaceHeld] = useState(false);
-  const [panMode, setPanMode] = useState(false);
-  const [panning, setPanning] = useState(false);
-  const [scroll, setScroll] = useState<Point>({ x: 0, y: 0 });
-  const [fit, setFit] = useState<{
+  const mounted = shallowRef(true);
+  const tool = shallowRef<Mark['tool'] | 'move'>('highlight');
+
+  const selectedMark = shallowRef<number>();
+  const setSelectedMark = setter(selectedMark);
+  const movePreview = shallowRef<{
+    index: number;
+    mark: Mark;
+    corner?: Corner;
+  }>();
+
+  const color = shallowRef<AnnotationColor>(annotationColors[0]);
+
+  const draft = shallowRef<{
+    mark: CommentMark;
+    index?: number;
+  }>();
+  const setDraft = setter(draft);
+  const editorPosition = shallowRef<Point>({
+    x: 0,
+    y: 0,
+  });
+
+  const ready = shallowRef(false);
+
+  const zoom = shallowRef(1);
+
+  const spaceHeld = shallowRef(false);
+
+  const panMode = shallowRef(false);
+
+  const panning = shallowRef(false);
+
+  const scroll = shallowRef<Point>({
+    x: 0,
+    y: 0,
+  });
+
+  const fit = shallowRef<{
     width: number;
     height: number;
     areaWidth: number;
     areaHeight: number;
   }>();
-  const [historySize, setHistorySize] = useState(0);
-  const [futureSize, setFutureSize] = useState(0);
-  const [discard, setDiscard] = useState<'editor' | 'comment'>();
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  const locked = disabled || saving || !ready;
-  const dirty = JSON.stringify(marks.current) !== savedMarks.current;
-  const draftChanged =
-    !!draft &&
-    (draft.index === undefined
-      ? !!draft.mark.text.trim()
-      : JSON.stringify(draft.mark) !== JSON.stringify(marks.current[draft.index]));
-  const fitted = useMemo(
+  const setFit = setter(fit);
+  const historySize = shallowRef(0);
+
+  const futureSize = shallowRef(0);
+
+  const discard = shallowRef<'editor' | 'comment'>();
+  const setDiscard = setter(discard);
+  const saving = shallowRef(false);
+
+  const error = shallowRef('');
+
+  const locked = computed(() => props.disabled || saving.value || !ready.value);
+  const dirty = computed(() => JSON.stringify(marks.value) !== savedMarks.value);
+  const draftChanged = computed(
     () =>
-      fit && {
-        width: fit.width * zoom,
-        height: fit.height * zoom,
-        areaWidth: Math.max(fit.areaWidth, fit.width * zoom),
-        areaHeight: Math.max(fit.areaHeight, fit.height * zoom),
-      },
-    [fit, zoom],
+      !!draft.value &&
+      (draft.value.index === undefined
+        ? !!draft.value.mark.text.trim()
+        : JSON.stringify(draft.value.mark) !== JSON.stringify(marks.value[draft.value.index])),
   );
-  const fitScale = fit && canvas.current ? fit.width / canvas.current.width : 1;
-  const minZoom = Math.min(1, 0.25 / fitScale);
-  const maxZoom = Math.max(1, 4 / fitScale);
-
-  useEffect(() => {
-    mounted.current = true;
+  const fitted = computed(
+    () =>
+      fit.value && {
+        width: fit.value.width * zoom.value,
+        height: fit.value.height * zoom.value,
+        areaWidth: Math.max(fit.value.areaWidth, fit.value.width * zoom.value),
+        areaHeight: Math.max(fit.value.areaHeight, fit.value.height * zoom.value),
+      },
+  );
+  const fitScale = computed(() =>
+    fit.value && canvas.value ? fit.value.width / canvas.value.width : 1,
+  );
+  const minZoom = computed(() => Math.min(1, 0.25 / fitScale.value));
+  const maxZoom = computed(() => Math.max(1, 4 / fitScale.value));
+  onMount(() => {
+    mounted.value = true;
     return () => {
-      mounted.current = false;
+      mounted.value = false;
     };
-  }, []);
-
-  useEffect(() => {
-    const beforeUnload = (event: BeforeUnloadEvent) => {
-      if (
-        draftChanged ||
-        JSON.stringify(marks.current) !== savedMarks.current ||
-        drawing.current ||
-        moving.current?.moved
-      ) {
-        event.preventDefault();
-        event.returnValue = '';
-      }
-    };
-    window.addEventListener('beforeunload', beforeUnload);
-    return () => window.removeEventListener('beforeunload', beforeUnload);
-  }, [draftChanged]);
-
-  useEffect(() => {
-    if (!url) return;
-    let active = true;
-    const source = new Image();
-    source.onload = () => {
-      if (!active || !canvas.current) return;
-      if (
-        source.naturalWidth > 16_384 ||
-        source.naturalHeight > 16_384 ||
-        source.naturalWidth * source.naturalHeight > 32_000_000
-      ) {
-        setError('This image is too large to edit. Your original is unchanged.');
-        return;
-      }
-      try {
-        canvas.current.width = source.naturalWidth;
-        canvas.current.height = source.naturalHeight;
-        image.current = source;
-        paint(canvas.current, source, marks.current);
-        setReady(true);
-      } catch {
-        setError('Couldn’t open this image for editing. Your original is unchanged.');
-      }
-    };
-    source.onerror = () => {
-      if (active) setError('Couldn’t open this image. Your original is unchanged.');
-    };
-    source.src = url;
-    return () => {
-      active = false;
-      image.current = null;
-    };
-  }, [url]);
-
-  useLayoutEffect(() => {
-    const area = stage.current;
-    const target = canvas.current;
-    if (!ready || !area || !target) return;
-    const fit = () => {
-      if (!area.clientWidth || !area.clientHeight) return;
-      const scale = Math.min(area.clientWidth / target.width, area.clientHeight / target.height);
-      const next = {
-        width: target.width * scale,
-        height: target.height * scale,
-        areaWidth: area.clientWidth,
-        areaHeight: area.clientHeight,
+  });
+  onChanges(
+    () => [draftChanged.value],
+    () => {
+      const beforeUnload = (event: BeforeUnloadEvent) => {
+        if (
+          draftChanged.value ||
+          JSON.stringify(marks.value) !== savedMarks.value ||
+          drawing.value ||
+          moving.value?.moved
+        ) {
+          event.preventDefault();
+          event.returnValue = '';
+        }
       };
-      setFit((current) =>
-        current?.width === next.width &&
-        current.height === next.height &&
-        current.areaWidth === next.areaWidth &&
-        current.areaHeight === next.areaHeight
-          ? current
-          : next,
+      window.addEventListener('beforeunload', beforeUnload);
+      return () => window.removeEventListener('beforeunload', beforeUnload);
+    },
+  );
+  onChanges(
+    () => [url.value],
+    () => {
+      if (!url.value) return;
+      let active = true;
+      const source = new Image();
+      source.onload = () => {
+        if (!active || !canvas.value) return;
+        if (
+          source.naturalWidth > 16_384 ||
+          source.naturalHeight > 16_384 ||
+          source.naturalWidth * source.naturalHeight > 32_000_000
+        ) {
+          error.value = mediaText.thisImageIsTooLargeToEdit;
+          return;
+        }
+        try {
+          canvas.value.width = source.naturalWidth;
+          canvas.value.height = source.naturalHeight;
+          image.value = source;
+          paint(canvas.value, source, marks.value);
+          ready.value = true;
+        } catch {
+          error.value = mediaText.couldntOpenThisImageForEditingYour;
+        }
+      };
+      source.onerror = () => {
+        if (active) error.value = mediaText.couldntOpenThisImageYourOriginalIs;
+      };
+      source.src = url.value;
+      return () => {
+        active = false;
+        image.value = null;
+      };
+    },
+  );
+  onChanges(
+    () => [ready.value],
+    () => {
+      const area = stage.value;
+      const target = canvas.value;
+      if (!ready.value || !area || !target) return;
+      const fit = () => {
+        if (!area.clientWidth || !area.clientHeight) return;
+        const scale = Math.min(area.clientWidth / target.width, area.clientHeight / target.height);
+        const next = {
+          width: target.width * scale,
+          height: target.height * scale,
+          areaWidth: area.clientWidth,
+          areaHeight: area.clientHeight,
+        };
+        setFit((current) =>
+          current?.width === next.width &&
+          current.height === next.height &&
+          current.areaWidth === next.areaWidth &&
+          current.areaHeight === next.areaHeight
+            ? current
+            : next,
+        );
+      };
+      fit();
+      const observer = new ResizeObserver(fit);
+      observer.observe(area);
+      return () => observer.disconnect();
+    },
+  );
+  onChanges(
+    () => [fitted.value],
+    () => {
+      const area = stage.value;
+      const anchor = zoomAnchor.value;
+      if (!area || !fitted.value || !anchor) return;
+      area.scrollLeft = Math.max(
+        0,
+        Math.min(
+          fitted.value.areaWidth - area.clientWidth,
+          (fitted.value.areaWidth - fitted.value.width) / 2 +
+            anchor.image.x * fitted.value.width -
+            anchor.viewport.x,
+        ),
       );
-    };
-    fit();
-    const observer = new ResizeObserver(fit);
-    observer.observe(area);
-    return () => observer.disconnect();
-  }, [ready]);
-
-  useLayoutEffect(() => {
-    const area = stage.current;
-    const anchor = zoomAnchor.current;
-    if (!area || !fitted || !anchor) return;
-    area.scrollLeft = Math.max(
-      0,
-      Math.min(
-        fitted.areaWidth - area.clientWidth,
-        (fitted.areaWidth - fitted.width) / 2 + anchor.image.x * fitted.width - anchor.viewport.x,
-      ),
-    );
-    area.scrollTop = Math.max(
-      0,
-      Math.min(
-        fitted.areaHeight - area.clientHeight,
-        (fitted.areaHeight - fitted.height) / 2 +
-          anchor.image.y * fitted.height -
-          anchor.viewport.y,
-      ),
-    );
-    zoomAnchor.current = null;
-    setScroll({ x: area.scrollLeft, y: area.scrollTop });
-  }, [fitted]);
-
-  useEffect(() => {
-    const area = stage.current;
-    if (!area) return;
-    const wheel = (event: WheelEvent) => {
-      if (
-        (!event.metaKey && !event.ctrlKey) ||
-        event.target instanceof HTMLTextAreaElement ||
-        event.target instanceof HTMLInputElement
-      )
-        return;
-      event.preventDefault();
-      event.stopPropagation();
-      const delta =
-        event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? area.clientHeight : 1);
-      changeZoom(zoomValue.current * Math.exp(-delta * 0.005), {
-        x: event.clientX,
-        y: event.clientY,
+      area.scrollTop = Math.max(
+        0,
+        Math.min(
+          fitted.value.areaHeight - area.clientHeight,
+          (fitted.value.areaHeight - fitted.value.height) / 2 +
+            anchor.image.y * fitted.value.height -
+            anchor.viewport.y,
+        ),
+      );
+      zoomAnchor.value = null;
+      scroll.value = {
+        x: area.scrollLeft,
+        y: area.scrollTop,
+      };
+    },
+  );
+  onChanges(
+    () => [fitted.value, locked.value, draft.value],
+    () => {
+      const area = stage.value;
+      if (!area) return;
+      const wheel = (event: WheelEvent) => {
+        if (
+          (!event.metaKey && !event.ctrlKey) ||
+          event.target instanceof HTMLTextAreaElement ||
+          event.target instanceof HTMLInputElement
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        const delta =
+          event.deltaY *
+          (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? area.clientHeight : 1);
+        changeZoom(zoomValue.value * Math.exp(-delta * 0.005), {
+          x: event.clientX,
+          y: event.clientY,
+        });
+      };
+      area.addEventListener('wheel', wheel, {
+        passive: false,
       });
-    };
-    area.addEventListener('wheel', wheel, { passive: false });
-    return () => area.removeEventListener('wheel', wheel);
-  }, [fitted, locked, draft]);
-
-  useEffect(() => {
+      return () => area.removeEventListener('wheel', wheel);
+    },
+  );
+  onMount(() => {
     const release = () => {
-      setSpaceHeld(false);
+      spaceHeld.value = false;
       endPan();
     };
     window.addEventListener('blur', release);
     return () => window.removeEventListener('blur', release);
-  }, []);
-
-  useLayoutEffect(() => {
-    const editor = commentEditor.current;
-    const target = canvas.current;
-    const area = stage.current;
-    if (!draft || !fitted || !editor || !target || !area) return;
-    const x =
-      (fitted.areaWidth - fitted.width) / 2 + (draft.mark.point.x / target.width) * fitted.width;
-    const y =
-      (fitted.areaHeight - fitted.height) / 2 +
-      (draft.mark.point.y / target.height) * fitted.height;
-    setEditorPosition({
-      x: Math.max(
-        area.scrollLeft,
-        Math.min(x, area.scrollLeft + area.clientWidth - editor.offsetWidth),
-      ),
-      y: Math.max(
-        area.scrollTop,
-        Math.min(y, area.scrollTop + area.clientHeight - editor.offsetHeight),
-      ),
-    });
-  }, [draft, fitted, scroll]);
-
-  useEffect(() => {
-    if (draft) commentInput.current?.focus({ preventScroll: true });
-  }, [!!draft]);
-
-  function changeTool(next: typeof tool) {
-    setPanMode(false);
-    setTool(next);
+  });
+  onChanges(
+    () => [draft.value, fitted.value, scroll.value],
+    () => {
+      const editor = commentEditor.value;
+      const target = canvas.value;
+      const area = stage.value;
+      if (!draft.value || !fitted.value || !editor || !target || !area) return;
+      const x =
+        (fitted.value.areaWidth - fitted.value.width) / 2 +
+        (draft.value.mark.point.x / target.width) * fitted.value.width;
+      const y =
+        (fitted.value.areaHeight - fitted.value.height) / 2 +
+        (draft.value.mark.point.y / target.height) * fitted.value.height;
+      editorPosition.value = {
+        x: Math.max(
+          area.scrollLeft,
+          Math.min(x, area.scrollLeft + area.clientWidth - editor.offsetWidth),
+        ),
+        y: Math.max(
+          area.scrollTop,
+          Math.min(y, area.scrollTop + area.clientHeight - editor.offsetHeight),
+        ),
+      };
+    },
+  );
+  onChanges(
+    () => [!!draft.value],
+    () => {
+      if (draft.value)
+        commentInput.value?.focus({
+          preventScroll: true,
+        });
+    },
+  );
+  function changeTool(next: typeof tool.value) {
+    panMode.value = false;
+    tool.value = next;
     if (next !== 'move' && next !== 'comment') setSelectedMark(undefined);
-    if (next !== 'move' && toolColors.current[next]) setColor(toolColors.current[next]!);
-    canvas.current?.focus({ preventScroll: true });
+    if (next !== 'move' && toolColors.value[next]) color.value = toolColors.value[next]!;
+    canvas.value?.focus({
+      preventScroll: true,
+    });
   }
-
   function changeZoom(value: number, pointer?: Point) {
-    const area = stage.current;
-    const target = canvas.current;
+    const area = stage.value;
+    const target = canvas.value;
     if (
-      locked ||
-      draft ||
-      drawing.current ||
-      moving.current ||
-      pan.current ||
+      locked.value ||
+      draft.value ||
+      drawing.value ||
+      moving.value ||
+      pan.value ||
       !area ||
       !target ||
-      !fitted
+      !fitted.value
     )
       return;
-    const next = Math.max(minZoom, Math.min(maxZoom, value));
-    if (next === zoomValue.current) return;
+    const next = Math.max(minZoom.value, Math.min(maxZoom.value, value));
+    if (next === zoomValue.value) return;
     const viewport = area.getBoundingClientRect();
     const screen = pointer ?? {
       x: viewport.left + area.clientWidth / 2,
       y: viewport.top + area.clientHeight / 2,
     };
     const rect = target.getBoundingClientRect();
-    zoomAnchor.current = {
+    zoomAnchor.value = {
       image: {
         x: Math.max(0, Math.min(1, (screen.x - rect.left) / rect.width)),
         y: Math.max(0, Math.min(1, (screen.y - rect.top) / rect.height)),
       },
-      viewport: { x: screen.x - viewport.left, y: screen.y - viewport.top },
+      viewport: {
+        x: screen.x - viewport.left,
+        y: screen.y - viewport.top,
+      },
     };
-    zoomValue.current = next;
-    setZoom(next);
-    target.focus({ preventScroll: true });
+    zoomValue.value = next;
+    zoom.value = next;
+    target.focus({
+      preventScroll: true,
+    });
   }
-
-  function beginPan(event: PointerEvent<HTMLElement>) {
-    const area = stage.current;
+  function beginPan(event: PointerEvent) {
+    const area = stage.value;
     if (
-      locked ||
-      draft ||
-      drawing.current ||
-      moving.current ||
-      pan.current ||
+      locked.value ||
+      draft.value ||
+      drawing.value ||
+      moving.value ||
+      pan.value ||
       !area ||
       event.isPrimary === false ||
       (event.button !== 0 && event.button !== 1) ||
@@ -667,1044 +797,1237 @@ function AttachmentEditor({
       return;
     event.preventDefault();
     event.stopPropagation();
-    pan.current = {
+    pan.value = {
       pointer: event.pointerId,
-      from: { x: event.clientX, y: event.clientY },
-      scroll: { x: area.scrollLeft, y: area.scrollTop },
+      from: {
+        x: event.clientX,
+        y: event.clientY,
+      },
+      scroll: {
+        x: area.scrollLeft,
+        y: area.scrollTop,
+      },
     };
-    setPanning(true);
-    canvas.current?.focus({ preventScroll: true });
+    panning.value = true;
+    canvas.value?.focus({
+      preventScroll: true,
+    });
     area.setPointerCapture(event.pointerId);
   }
-
-  function movePan(event: PointerEvent<HTMLDivElement>) {
-    const current = pan.current;
-    if (!current || current.pointer !== event.pointerId || locked) return;
+  function movePan(event: PointerEvent) {
+    const current = pan.value;
+    if (!current || current.pointer !== event.pointerId || locked.value) return;
     event.preventDefault();
     event.stopPropagation();
-    const area = event.currentTarget;
+    const area = event.currentTarget as HTMLDivElement;
     area.scrollLeft = current.scroll.x - event.clientX + current.from.x;
     area.scrollTop = current.scroll.y - event.clientY + current.from.y;
-    setScroll({ x: area.scrollLeft, y: area.scrollTop });
+    scroll.value = {
+      x: area.scrollLeft,
+      y: area.scrollTop,
+    };
   }
-
   function endPan(cancel = false) {
-    const current = pan.current;
-    const area = stage.current;
-    pan.current = null;
-    setPanning(false);
+    const current = pan.value;
+    const area = stage.value;
+    pan.value = null;
+    panning.value = false;
     if (!current || !area) return;
     if (cancel) {
       area.scrollLeft = current.scroll.x;
       area.scrollTop = current.scroll.y;
-      setScroll(current.scroll);
+      scroll.value = current.scroll;
     }
     if (area.hasPointerCapture(current.pointer)) area.releasePointerCapture(current.pointer);
   }
-
-  function redraw() {
-    if (canvas.current && image.current)
-      paint(canvas.current, image.current, [
-        ...marks.current.map((mark, index) =>
-          moving.current?.index === index ? moving.current.mark : mark,
+  return () => {
+    const activeFitted = fitted.value;
+    const activeDraft = draft.value;
+    function redraw() {
+      if (canvas.value && image.value)
+        paint(canvas.value, image.value, [
+          ...marks.value.map((mark, index) =>
+            moving.value?.index === index ? moving.value.mark : mark,
+          ),
+          ...(drawing.value ? [drawing.value.mark] : []),
+        ]);
+    }
+    function position(
+      target: HTMLCanvasElement,
+      event: {
+        clientX: number;
+        clientY: number;
+      },
+    ): Point {
+      const rect = target.getBoundingClientRect();
+      return {
+        x: Math.max(
+          0,
+          Math.min(target.width, ((event.clientX - rect.left) / rect.width) * target.width),
         ),
-        ...(drawing.current ? [drawing.current.mark] : []),
-      ]);
-  }
-
-  function position(target: HTMLCanvasElement, event: { clientX: number; clientY: number }): Point {
-    const rect = target.getBoundingClientRect();
-    return {
-      x: Math.max(
-        0,
-        Math.min(target.width, ((event.clientX - rect.left) / rect.width) * target.width),
-      ),
-      y: Math.max(
-        0,
-        Math.min(target.height, ((event.clientY - rect.top) / rect.height) * target.height),
-      ),
-    };
-  }
-
-  function move(event: PointerEvent<HTMLCanvasElement>) {
-    if (moving.current) {
-      const current = moving.current;
-      const target = canvas.current;
-      const context = target?.getContext('2d');
-      if (locked || current.pointer !== event.pointerId || !target || !context || !fitted) return;
-      const point = position(target, event);
-      const delta = { x: point.x - current.from.x, y: point.y - current.from.y };
-      if (!current.moved && Math.hypot(delta.x, delta.y) < (3 * target.width) / fitted.width)
-        return;
-      current.moved = true;
-      current.mark = current.corner
-        ? resizeMark(
-            context,
-            current.original,
-            target,
-            current.corner,
-            delta,
-            (12 * target.width) / fitted.width,
-          )
-        : translateMark(context, current.original, target, delta);
-      setMovePreview({ index: current.index, mark: current.mark, corner: current.corner });
-      redraw();
-      return;
+        y: Math.max(
+          0,
+          Math.min(target.height, ((event.clientY - rect.top) / rect.height) * target.height),
+        ),
+      };
     }
-    const current = drawing.current;
-    if (locked || !current || current.pointer !== event.pointerId) return;
-    const samples = event.nativeEvent.getCoalescedEvents?.() ?? [];
-    for (const sample of [...samples, event]) {
-      const point = position(event.currentTarget, sample);
-      if (current.mark.tool !== 'redact') {
-        const previous = current.mark.points.at(-1)!;
-        if (point.x !== previous.x || point.y !== previous.y) current.mark.points.push(point);
-      } else current.mark.to = point;
-    }
-    redraw();
-  }
-
-  function finish(event: PointerEvent<HTMLCanvasElement>, cancelled = false) {
-    if (moving.current?.pointer === event.pointerId) {
-      const cancel = cancelled || locked || event.type === 'lostpointercapture';
-      if (!cancel) move(event);
-      const current = moving.current;
-      endMove();
-      if (!cancel && current.moved && current.mark !== current.original)
-        changeMarks(
-          marks.current.map((mark, index) => (index === current.index ? current.mark : mark)),
-          current.index,
-        );
-      redraw();
-      if (
-        !cancel &&
-        !current.moved &&
-        !current.corner &&
-        tool === 'comment' &&
-        current.original.tool === 'comment'
-      )
-        openComment(current.original.point, current.index);
-      return;
-    }
-    if (drawing.current?.pointer !== event.pointerId) return;
-    if (!cancelled && !locked) {
-      if (event.type === 'pointerup') move(event);
-      const mark = drawing.current.mark;
-      if (mark.tool !== 'redact' || (mark.from.x !== mark.to.x && mark.from.y !== mark.to.y))
-        changeMarks([...marks.current, mark]);
-    }
-    drawing.current = null;
-    if (event.currentTarget.hasPointerCapture(event.pointerId))
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    redraw();
-  }
-
-  function changeMarks(next: Mark[], selected?: number) {
-    history.current.push(marks.current);
-    future.current = [];
-    marks.current = next;
-    setSelectedMark(selected);
-    setHistorySize(history.current.length);
-    setFutureSize(0);
-  }
-
-  function beginMove(event: PointerEvent<HTMLElement>, index: number, corner?: Corner) {
-    const target = canvas.current;
-    if (
-      locked ||
-      draft ||
-      moving.current ||
-      drawing.current ||
-      event.button !== 0 ||
-      event.isPrimary === false ||
-      !target
-    )
-      return;
-    event.preventDefault();
-    const mark = marks.current[index];
-    moving.current = {
-      pointer: event.pointerId,
-      index,
-      from: position(target, event),
-      original: mark,
-      mark,
-      moved: false,
-      corner,
-    };
-    setSelectedMark(index);
-    setMovePreview({ index, mark, corner });
-    target.focus({ preventScroll: true });
-    target.setPointerCapture(event.pointerId);
-  }
-
-  function endMove() {
-    const current = moving.current;
-    moving.current = null;
-    setMovePreview(undefined);
-    if (current && canvas.current?.hasPointerCapture(current.pointer))
-      canvas.current.releasePointerCapture(current.pointer);
-  }
-
-  function cancelMove() {
-    endMove();
-    redraw();
-  }
-
-  function closeComment() {
-    setDraft(undefined);
-    canvas.current?.focus({ preventScroll: true });
-  }
-
-  function requestClose(target: 'editor' | 'comment' = 'editor') {
-    if (saving) return;
-    if (
-      draftChanged ||
-      (target === 'editor' && (dirty || drawing.current || moving.current?.moved))
-    ) {
-      setDiscard(target);
-      return;
-    }
-    if (target === 'comment') closeComment();
-    else onClose();
-  }
-
-  function openComment(point: Point, index?: number) {
-    const target = canvas.current;
-    if (locked || draft || moving.current || !target || !fitted) return;
-    setPanMode(false);
-    setSpaceHeld(false);
-    const existing = index === undefined ? undefined : marks.current[index];
-    const mark: CommentMark =
-      existing?.tool === 'comment'
-        ? existing
-        : {
-            tool: 'comment',
-            point,
-            text: '',
-            color,
-            fontSize: Math.min(
-              (14 * target.width) / fitted.width,
-              target.height / 4,
-              target.width / 4,
-            ),
-          };
-    setColor(mark.color);
-    setDraft({ mark, index });
-  }
-
-  const context = canvas.current?.getContext('2d');
-  const draftLayout =
-    draft && context && canvas.current
-      ? commentLayout(context, { ...draft.mark, text: draft.mark.text.trim() }, canvas.current)
-      : undefined;
-  const selected =
-    movePreview?.mark ?? (selectedMark === undefined ? undefined : marks.current[selectedMark]);
-  const selectedBounds =
-    selected && context && canvas.current
-      ? markBounds(context, selected, canvas.current)
-      : undefined;
-
-  function saveComment() {
-    if (locked || !draft || !draft.mark.text.trim() || !draftLayout?.fits) return;
-    const mark = { ...draft.mark, text: draft.mark.text.trim() };
-    changeMarks(
-      draft.index === undefined
-        ? [...marks.current, mark]
-        : marks.current.map((current, index) => (index === draft.index ? mark : current)),
-    );
-    closeComment();
-    redraw();
-  }
-
-  function navigateHistory(redo = false) {
-    if (locked || draft || drawing.current || moving.current || pan.current) return;
-    const from = redo ? future : history;
-    const to = redo ? history : future;
-    const next = from.current.pop();
-    if (!next) return;
-    to.current.push(marks.current);
-    marks.current = next;
-    setSelectedMark(undefined);
-    setHistorySize(history.current.length);
-    setFutureSize(future.current.length);
-    redraw();
-  }
-
-  function deleteSelected() {
-    if (
-      locked ||
-      draft ||
-      drawing.current ||
-      moving.current ||
-      pan.current ||
-      panMode ||
-      spaceHeld ||
-      selectedMark === undefined ||
-      (tool !== 'move' && tool !== 'comment')
-    )
-      return;
-    changeMarks(marks.current.filter((_, index) => index !== selectedMark));
-    redraw();
-    canvas.current?.focus({ preventScroll: true });
-  }
-
-  async function save() {
-    if (
-      locked ||
-      draft ||
-      drawing.current ||
-      moving.current ||
-      pan.current ||
-      !dirty ||
-      !canvas.current
-    )
-      return;
-    setSaving(true);
-    setError('');
-    try {
-      const result: FeedbackAttachment = marks.current.length
-        ? {
-            id: attachment.id,
-            file: await encodeImage(canvas.current, file.name),
-            image: { original: file, marks: marks.current },
-          }
-        : { id: attachment.id, file };
-      if (mounted.current && !onSave(result))
-        setError('The edited image exceeds the 4 MB attachment total. Your edits are preserved.');
-    } catch (cause) {
-      if (mounted.current)
-        setError(cause instanceof Error ? cause.message : 'Couldn’t save this image.');
-    } finally {
-      if (mounted.current) setSaving(false);
-    }
-  }
-
-  return (
-    <>
-      <Dialog
-        open
-        onOpenChange={(open, details) => {
-          if (open) return;
-          if (
-            details.reason === 'escape-key' &&
-            (pan.current || drawing.current || moving.current || draft)
-          ) {
-            details.cancel();
-            if (pan.current) {
-              endPan(true);
-              setSpaceHeld(false);
-            } else if (drawing.current) {
-              const pointer = drawing.current.pointer;
-              drawing.current = null;
-              if (canvas.current?.hasPointerCapture(pointer))
-                canvas.current.releasePointerCapture(pointer);
-              redraw();
-            } else if (moving.current) cancelMove();
-            else requestClose('comment');
-            return;
-          }
-          requestClose();
-        }}
-      >
-        <DialogContent
-          className="feedback-image-dialog"
-          aria-describedby={description}
-          data-busy={saving}
-          onPaste={(event) => event.stopPropagation()}
-          onDragEnter={(event) => {
-            event.stopPropagation();
-            if (event.dataTransfer.types.includes('Files')) event.preventDefault();
-          }}
-          onDragOver={(event) => {
-            event.stopPropagation();
-            if (event.dataTransfer.types.includes('Files')) event.preventDefault();
-          }}
-          onDrop={(event) => {
-            event.stopPropagation();
-            if (event.dataTransfer.files.length) event.preventDefault();
-          }}
-          onKeyDown={(event) => {
-            if (
-              event.defaultPrevented ||
-              event.nativeEvent.isComposing ||
-              event.keyCode === 229 ||
-              event.target instanceof HTMLTextAreaElement ||
-              event.target instanceof HTMLInputElement ||
-              (event.target instanceof HTMLElement && event.target.isContentEditable)
+    function move(event: PointerEvent) {
+      if (moving.value) {
+        const current = moving.value;
+        const target = canvas.value;
+        const context = target?.getContext('2d');
+        if (
+          locked.value ||
+          current.pointer !== event.pointerId ||
+          !target ||
+          !context ||
+          !activeFitted
+        )
+          return;
+        const point = position(target, event);
+        const delta = {
+          x: point.x - current.from.x,
+          y: point.y - current.from.y,
+        };
+        if (
+          !current.moved &&
+          Math.hypot(delta.x, delta.y) < (3 * target.width) / activeFitted.width
+        )
+          return;
+        current.moved = true;
+        current.mark = current.corner
+          ? resizeMark(
+              context,
+              current.original,
+              target,
+              current.corner,
+              delta,
+              (12 * target.width) / activeFitted.width,
             )
-              return;
+          : translateMark(context, current.original, target, delta);
+        movePreview.value = {
+          index: current.index,
+          mark: current.mark,
+          corner: current.corner,
+        };
+        redraw();
+        return;
+      }
+      const current = drawing.value;
+      if (locked.value || !current || current.pointer !== event.pointerId) return;
+      const samples = event.getCoalescedEvents?.() ?? [];
+      for (const sample of [...samples, event]) {
+        const point = position(event.currentTarget as HTMLCanvasElement, sample);
+        if (current.mark.tool !== 'redact') {
+          const previous = current.mark.points.at(-1)!;
+          if (point.x !== previous.x || point.y !== previous.y) current.mark.points.push(point);
+        } else current.mark.to = point;
+      }
+      redraw();
+    }
+    function finish(event: PointerEvent, cancelled = false) {
+      if (moving.value?.pointer === event.pointerId) {
+        const cancel = cancelled || locked.value || event.type === 'lostpointercapture';
+        if (!cancel) move(event);
+        const current = moving.value;
+        endMove();
+        if (!cancel && current.moved && current.mark !== current.original)
+          changeMarks(
+            marks.value.map((mark, index) => (index === current.index ? current.mark : mark)),
+            current.index,
+          );
+        redraw();
+        if (
+          !cancel &&
+          !current.moved &&
+          !current.corner &&
+          tool.value === 'comment' &&
+          current.original.tool === 'comment'
+        )
+          openComment(current.original.point, current.index);
+        return;
+      }
+      if (drawing.value?.pointer !== event.pointerId) return;
+      if (!cancelled && !locked.value) {
+        if (event.type === 'pointerup') move(event);
+        const mark = drawing.value.mark;
+        if (mark.tool !== 'redact' || (mark.from.x !== mark.to.x && mark.from.y !== mark.to.y))
+          changeMarks([...marks.value, mark]);
+      }
+      drawing.value = null;
+      if ((event.currentTarget as HTMLCanvasElement).hasPointerCapture(event.pointerId))
+        (event.currentTarget as HTMLCanvasElement).releasePointerCapture(event.pointerId);
+      redraw();
+    }
+    function changeMarks(next: Mark[], selected?: number) {
+      history.value.push(marks.value);
+      future.value = [];
+      marks.value = next;
+      setSelectedMark(selected);
+      historySize.value = history.value.length;
+      futureSize.value = 0;
+    }
+    function beginMove(event: PointerEvent, index: number, corner?: Corner) {
+      const target = canvas.value;
+      if (
+        locked.value ||
+        activeDraft ||
+        moving.value ||
+        drawing.value ||
+        event.button !== 0 ||
+        event.isPrimary === false ||
+        !target
+      )
+        return;
+      event.preventDefault();
+      const mark = marks.value[index];
+      moving.value = {
+        pointer: event.pointerId,
+        index,
+        from: position(target, event),
+        original: mark,
+        mark,
+        moved: false,
+        corner,
+      };
+      setSelectedMark(index);
+      movePreview.value = {
+        index,
+        mark,
+        corner,
+      };
+      target.focus({
+        preventScroll: true,
+      });
+      target.setPointerCapture(event.pointerId);
+    }
+    function endMove() {
+      const current = moving.value;
+      moving.value = null;
+      movePreview.value = undefined;
+      if (current && canvas.value?.hasPointerCapture(current.pointer))
+        canvas.value.releasePointerCapture(current.pointer);
+    }
+    function cancelMove() {
+      endMove();
+      redraw();
+    }
+    function closeComment() {
+      setDraft(undefined);
+      canvas.value?.focus({
+        preventScroll: true,
+      });
+    }
+    function requestClose(target: 'editor' | 'comment' = 'editor') {
+      if (saving.value) return;
+      if (
+        draftChanged.value ||
+        (target === 'editor' && (dirty.value || drawing.value || moving.value?.moved))
+      ) {
+        setDiscard(target);
+        return;
+      }
+      if (target === 'comment') closeComment();
+      else props.onClose();
+    }
+    function openComment(point: Point, index?: number) {
+      const target = canvas.value;
+      if (locked.value || activeDraft || moving.value || !target || !activeFitted) return;
+      panMode.value = false;
+      spaceHeld.value = false;
+      const existing = index === undefined ? undefined : marks.value[index];
+      const mark: CommentMark =
+        existing?.tool === 'comment'
+          ? existing
+          : {
+              tool: 'comment',
+              point,
+              text: '',
+              color: color.value,
+              fontSize: Math.min(
+                (14 * target.width) / activeFitted.width,
+                target.height / 4,
+                target.width / 4,
+              ),
+            };
+      color.value = mark.color;
+      setDraft({
+        mark,
+        index,
+      });
+    }
+    const context = canvas.value?.getContext('2d');
+    const draftLayout =
+      activeDraft && context && canvas.value
+        ? commentLayout(
+            context,
+            {
+              ...activeDraft.mark,
+              text: activeDraft.mark.text.trim(),
+            },
+            canvas.value,
+          )
+        : undefined;
+    const selected =
+      movePreview.value?.mark ??
+      (selectedMark.value === undefined ? undefined : marks.value[selectedMark.value]);
+    const selectedBounds =
+      selected && context && canvas.value ? markBounds(context, selected, canvas.value) : undefined;
+    function saveComment() {
+      if (locked.value || !activeDraft || !activeDraft.mark.text.trim() || !draftLayout?.fits)
+        return;
+      const mark = {
+        ...activeDraft.mark,
+        text: activeDraft.mark.text.trim(),
+      };
+      changeMarks(
+        activeDraft.index === undefined
+          ? [...marks.value, mark]
+          : marks.value.map((current, index) => (index === activeDraft.index ? mark : current)),
+      );
+      closeComment();
+      redraw();
+    }
+    function navigateHistory(redo = false) {
+      if (locked.value || activeDraft || drawing.value || moving.value || pan.value) return;
+      const from = redo ? future : history;
+      const to = redo ? history : future;
+      const next = from.value.pop();
+      if (!next) return;
+      to.value.push(marks.value);
+      marks.value = next;
+      setSelectedMark(undefined);
+      historySize.value = history.value.length;
+      futureSize.value = future.value.length;
+      redraw();
+    }
+    function deleteSelected() {
+      if (
+        locked.value ||
+        activeDraft ||
+        drawing.value ||
+        moving.value ||
+        pan.value ||
+        panMode.value ||
+        spaceHeld.value ||
+        selectedMark.value === undefined ||
+        (tool.value !== 'move' && tool.value !== 'comment')
+      )
+        return;
+      changeMarks(marks.value.filter((_, index) => index !== selectedMark.value));
+      redraw();
+      canvas.value?.focus({
+        preventScroll: true,
+      });
+    }
+    async function save() {
+      if (
+        locked.value ||
+        activeDraft ||
+        drawing.value ||
+        moving.value ||
+        pan.value ||
+        !dirty.value ||
+        !canvas.value
+      )
+        return;
+      saving.value = true;
+      error.value = '';
+      try {
+        const result: FeedbackAttachment = marks.value.length
+          ? {
+              id: props.attachment.id,
+              file: await encodeImage(canvas.value, file.value.name),
+              image: {
+                original: file.value,
+                marks: marks.value,
+              },
+            }
+          : {
+              id: props.attachment.id,
+              file: file.value,
+            };
+        if (mounted.value && !props.onSave(result))
+          error.value = mediaText.theEditedImageExceedsThe4Mb;
+      } catch (cause) {
+        if (mounted.value)
+          error.value = cause instanceof Error ? cause.message : mediaText.couldntSaveThisImage;
+      } finally {
+        if (mounted.value) saving.value = false;
+      }
+    }
+    return (
+      <>
+        <Dialog
+          open
+          onOpenChange={(open, details) => {
+            if (open) return;
             if (
-              (event.key === 'Delete' || event.key === 'Backspace') &&
-              !event.nativeEvent.isComposing &&
-              event.keyCode !== 229 &&
-              selectedMark !== undefined
+              details.reason === 'escape-key' &&
+              (pan.value || drawing.value || moving.value || activeDraft)
             ) {
-              event.preventDefault();
-              event.stopPropagation();
-              deleteSelected();
+              details.cancel();
+              if (pan.value) {
+                endPan(true);
+                spaceHeld.value = false;
+              } else if (drawing.value) {
+                const pointer = drawing.value.pointer;
+                drawing.value = null;
+                if (canvas.value?.hasPointerCapture(pointer))
+                  canvas.value.releasePointerCapture(pointer);
+                redraw();
+              } else if (moving.value) cancelMove();
+              else requestClose('comment');
               return;
             }
-            if (
-              event.key === ' ' &&
-              !(event.target instanceof Element && event.target.closest('button'))
-            ) {
-              event.preventDefault();
-              setSpaceHeld(true);
-              return;
-            }
-            if (
-              isPrimaryModifier(event) &&
-              !event.altKey &&
-              ['+', '=', '-', '_', '0'].includes(event.key)
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              changeZoom(
-                event.key === '0'
-                  ? 1
-                  : zoomValue.current * (event.key === '-' || event.key === '_' ? 0.8 : 1.25),
-              );
-              return;
-            }
-            if (
-              isPrimaryModifier(event) &&
-              !event.altKey &&
-              (event.key.toLowerCase() === 'z' ||
-                (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 'y'))
-            ) {
-              event.preventDefault();
-              event.stopPropagation();
-              navigateHistory(event.shiftKey || event.key.toLowerCase() === 'y');
-            }
-          }}
-          onKeyUp={(event) => {
-            if (event.key === ' ') setSpaceHeld(false);
+            requestClose();
           }}
         >
-          <header className="feedback-image-heading">
-            <DialogTitle>Annotate image</DialogTitle>
-          </header>
-          <div className="feedback-image-toolbar">
-            <ToggleGroup
-              className="feedback-image-tools"
-              aria-label="Image tools"
-              value={[tool]}
-              disabled={locked || !!draft || !!movePreview || panning}
-              onValueChange={([value]) => changeTool(value ?? tool)}
-            >
-              {(
-                [
-                  ['move', 'Move', <MousePointer2 size={15} aria-hidden="true" />],
-                  ['pen', 'Pen', <PenLine size={16} aria-hidden="true" />],
-                  ['highlight', 'Highlight', <Highlighter size={16} aria-hidden="true" />],
-                  ['redact', 'Cover', <Square size={14} fill="currentColor" aria-hidden="true" />],
-                  ['comment', 'Comment', <MessageSquare size={15} aria-hidden="true" />],
-                ] as const
-              ).map(([value, label, icon]) => (
-                <Toggle key={value} value={value} render={<Button variant="ghost" size="sm" />}>
-                  {icon}
-                  {label}
-                </Toggle>
-              ))}
-            </ToggleGroup>
-            <ToggleGroup
-              className="feedback-image-colors"
-              aria-label="Annotation color"
-              value={[color.name]}
-              disabled={locked || !!movePreview || panning || tool === 'redact' || tool === 'move'}
-              onValueChange={([value]) => {
-                const option = annotationColors.find((item) => item.name === value) ?? color;
-                setColor(option);
-                if (tool !== 'move') toolColors.current[tool] = option;
-                setDraft((current) =>
-                  current ? { ...current, mark: { ...current.mark, color: option } } : current,
+          <DialogContent
+            className="feedback-image-dialog"
+            aria-describedby={description}
+            data-busy={saving.value}
+            onPaste={(event) => event.stopPropagation()}
+            onDragenter={(event) => {
+              event.stopPropagation();
+              if (event.dataTransfer!.types.includes('Files')) event.preventDefault();
+            }}
+            onDragover={(event) => {
+              event.stopPropagation();
+              if (event.dataTransfer!.types.includes('Files')) event.preventDefault();
+            }}
+            onDrop={(event) => {
+              event.stopPropagation();
+              if (event.dataTransfer!.files.length) event.preventDefault();
+            }}
+            onKeydown={(event) => {
+              if (
+                event.defaultPrevented ||
+                event.isComposing ||
+                event.keyCode === 229 ||
+                event.target instanceof HTMLTextAreaElement ||
+                event.target instanceof HTMLInputElement ||
+                (event.target instanceof HTMLElement && event.target.isContentEditable)
+              )
+                return;
+              if (
+                (event.key === 'Delete' || event.key === 'Backspace') &&
+                !event.isComposing &&
+                event.keyCode !== 229 &&
+                selectedMark.value !== undefined
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                deleteSelected();
+                return;
+              }
+              if (
+                event.key === ' ' &&
+                !(event.target instanceof Element && event.target.closest('button'))
+              ) {
+                event.preventDefault();
+                spaceHeld.value = true;
+                return;
+              }
+              if (
+                isPrimaryModifier(event) &&
+                !event.altKey &&
+                ['+', '=', '-', '_', '0'].includes(event.key)
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                changeZoom(
+                  event.key === '0'
+                    ? 1
+                    : zoomValue.value * (event.key === '-' || event.key === '_' ? 0.8 : 1.25),
                 );
-              }}
-            >
-              {annotationColors.map((option) => (
-                <Toggle
-                  key={option.name}
-                  value={option.name}
-                  aria-label={option.name}
-                  style={{ backgroundColor: option.ink }}
-                />
-              ))}
-            </ToggleGroup>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={
-                locked ||
-                !!draft ||
-                !!movePreview ||
-                panning ||
-                panMode ||
-                spaceHeld ||
-                selectedMark === undefined
+                return;
               }
-              onClick={deleteSelected}
-            >
-              <Trash2 size={16} aria-hidden="true" />
-              Delete
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={locked || !!draft || !!movePreview || panning || !historySize}
-              onClick={() => navigateHistory()}
-            >
-              <Undo2 size={16} aria-hidden="true" />
-              Undo
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={locked || !!draft || !!movePreview || panning || !futureSize}
-              onClick={() => navigateHistory(true)}
-            >
-              <Redo2 size={16} aria-hidden="true" />
-              Redo
-            </Button>
-            <span id={description} className="feedback-image-help">
-              {panMode || spaceHeld
-                ? 'Drag image to pan'
-                : tool === 'move'
-                  ? 'Drag marks to move · drag empty space to pan'
-                  : tool === 'pen'
-                    ? 'Draw with pen'
-                    : tool === 'highlight'
-                      ? 'Draw over a detail'
-                      : tool === 'redact'
-                        ? 'Drag over private information'
-                        : 'Click to add or edit a note'}
-            </span>
-          </div>
-          <div className="feedback-image-stage">
-            <div
-              className="feedback-image-area"
-              ref={stage}
-              data-space-pan={spaceHeld || undefined}
-              data-pan-mode={panMode || undefined}
-              data-panning={panning || undefined}
-              onScroll={(event) =>
-                setScroll({ x: event.currentTarget.scrollLeft, y: event.currentTarget.scrollTop })
+              if (
+                isPrimaryModifier(event) &&
+                !event.altKey &&
+                (event.key.toLowerCase() === 'z' ||
+                  (event.ctrlKey && !event.shiftKey && event.key.toLowerCase() === 'y'))
+              ) {
+                event.preventDefault();
+                event.stopPropagation();
+                navigateHistory(event.shiftKey || event.key.toLowerCase() === 'y');
               }
-              onPointerDownCapture={(event) => {
-                if (!draft && (panMode || spaceHeld || event.button === 1)) {
-                  beginPan(event);
-                  event.preventDefault();
-                  event.stopPropagation();
+            }}
+            onKeyup={(event) => {
+              if (event.key === ' ') spaceHeld.value = false;
+            }}
+          >
+            <header class="feedback-image-heading">
+              <DialogTitle>{mediaText.annotateImage}</DialogTitle>
+            </header>
+            <div class="feedback-image-toolbar">
+              <ToggleGroup
+                className="feedback-image-tools"
+                aria-label={mediaText.imageTools}
+                value={[tool.value]}
+                disabled={locked.value || !!activeDraft || !!movePreview.value || panning.value}
+                onValueChange={([value]) => changeTool(value ?? tool.value)}
+              >
+                {(
+                  [
+                    ['move', feedbackText.move, <MousePointer2 size={15} aria-hidden="true" />],
+                    ['pen', feedbackText.pen, <PenLine size={16} aria-hidden="true" />],
+                    [
+                      'highlight',
+                      feedbackText.highlight,
+                      <Highlighter size={16} aria-hidden="true" />,
+                    ],
+                    [
+                      'redact',
+                      feedbackText.cover,
+                      <Square size={14} fill="currentColor" aria-hidden="true" />,
+                    ],
+                    [
+                      'comment',
+                      feedbackText.comment,
+                      <MessageSquare size={15} aria-hidden="true" />,
+                    ],
+                  ] as const
+                ).map(([value, label, icon]) => (
+                  <Toggle key={value} value={value} render={<Button variant="ghost" size="sm" />}>
+                    {icon}
+                    {label}
+                  </Toggle>
+                ))}
+              </ToggleGroup>
+              <ToggleGroup
+                className="feedback-image-colors"
+                aria-label={mediaText.annotationColor}
+                value={[color.value.name]}
+                disabled={
+                  locked.value ||
+                  !!movePreview.value ||
+                  panning.value ||
+                  tool.value === 'redact' ||
+                  tool.value === 'move'
                 }
-              }}
-              onPointerMoveCapture={movePan}
-              onPointerUpCapture={(event) => {
-                if (pan.current?.pointer !== event.pointerId) return;
-                event.stopPropagation();
-                endPan(locked);
-              }}
-              onPointerCancelCapture={(event) => {
-                if (pan.current?.pointer !== event.pointerId) return;
-                event.stopPropagation();
-                endPan(true);
-              }}
-              onLostPointerCapture={(event) => {
-                if (pan.current?.pointer === event.pointerId) endPan(true);
-              }}
-            >
-              <div
-                className="feedback-image-content"
-                style={fitted && { width: fitted.areaWidth, height: fitted.areaHeight }}
-              >
-                <canvas
-                  ref={canvas}
-                  role="img"
-                  aria-label={`Image annotation area. ${panMode || spaceHeld ? 'Drag image to pan. Arrow keys scroll the image.' : tool === 'move' ? 'Drag a mark to move it, or drag empty space to pan. Use arrow keys to move the selected mark.' : tool === 'pen' ? 'Draw with pen.' : tool === 'highlight' ? 'Draw to highlight.' : tool === 'redact' ? 'Drag to cover private details.' : 'Click or press Enter to add a comment. Drag notes to move them.'}`}
-                  tabIndex={
-                    (panMode || tool === 'comment' || tool === 'move') && !locked && !draft ? 0 : -1
-                  }
-                  data-ready={ready && !!fitted}
-                  data-tool={tool}
-                  data-moving={!!movePreview}
-                  data-resizing={movePreview?.corner}
-                  style={
-                    fitted && {
-                      width: fitted.width,
-                      height: fitted.height,
-                      left: (fitted.areaWidth - fitted.width) / 2,
-                      top: (fitted.areaHeight - fitted.height) / 2,
-                    }
-                  }
-                  onKeyDown={(event) => {
-                    const directions: Record<string, Point> = {
-                      ArrowLeft: { x: -1, y: 0 },
-                      ArrowRight: { x: 1, y: 0 },
-                      ArrowUp: { x: 0, y: -1 },
-                      ArrowDown: { x: 0, y: 1 },
-                    };
-                    const direction = directions[event.key];
-                    if (panMode || spaceHeld) {
-                      const area = stage.current;
-                      if (direction && area && !locked && !draft && !pan.current) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        const distance = event.shiftKey ? 160 : 40;
-                        area.scrollLeft += direction.x * distance;
-                        area.scrollTop += direction.y * distance;
-                        setScroll({ x: area.scrollLeft, y: area.scrollTop });
-                      }
-                      return;
-                    }
-                    if (event.key === 'Escape' && moving.current) {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      cancelMove();
-                      return;
-                    }
-                    if (
-                      (tool === 'move' || tool === 'comment') &&
-                      !locked &&
-                      !draft &&
-                      !moving.current &&
-                      fitted &&
-                      context
-                    ) {
-                      if (tool === 'move' && event.key === 'Enter') {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        setSelectedMark((current) =>
-                          marks.current.length
-                            ? current === undefined
-                              ? marks.current.length - 1
-                              : (current + marks.current.length - 1) % marks.current.length
-                            : undefined,
-                        );
-                        return;
-                      }
-                      if (direction && selectedMark !== undefined) {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        const mark = marks.current[selectedMark];
-                        const distance =
-                          ((event.shiftKey ? 10 : 1) * event.currentTarget.width) / fitted.width;
-                        const next = translateMark(context, mark, event.currentTarget, {
-                          x: direction.x * distance,
-                          y: direction.y * distance,
-                        });
-                        if (next !== mark)
-                          changeMarks(
-                            marks.current.map((current, index) =>
-                              index === selectedMark ? next : current,
-                            ),
-                            selectedMark,
-                          );
-                        redraw();
-                        return;
-                      }
-                    }
-                    if (tool !== 'comment' || event.key !== 'Enter') return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    openComment({
-                      x: event.currentTarget.width / 2,
-                      y: event.currentTarget.height / 2,
-                    });
-                  }}
-                  onPointerDown={(event) => {
-                    if (
-                      locked ||
-                      draft ||
-                      !fitted ||
-                      event.button !== 0 ||
-                      event.isPrimary === false ||
-                      drawing.current ||
-                      moving.current ||
-                      pan.current
-                    )
-                      return;
-                    event.preventDefault();
-                    const point = position(event.currentTarget, event);
-                    if (tool === 'comment' || tool === 'move') {
-                      const context = event.currentTarget.getContext('2d');
-                      if (!context) return;
-                      const tolerance = (4 * event.currentTarget.width) / fitted.width;
-                      for (let index = marks.current.length - 1; index >= 0; index--) {
-                        const mark = marks.current[index];
-                        if (tool === 'comment' && mark.tool !== 'comment') continue;
-                        if (!hitMark(context, mark, event.currentTarget, point, tolerance))
-                          continue;
-                        beginMove(event, index);
-                        return;
-                      }
-                      setSelectedMark(undefined);
-                      if (tool === 'comment') openComment(point);
-                      else beginPan(event);
-                      return;
-                    }
-                    drawing.current = {
-                      pointer: event.pointerId,
-                      mark:
-                        tool === 'highlight' || tool === 'pen'
-                          ? {
-                              tool,
-                              color,
-                              points: [point],
-                              width:
-                                ((tool === 'pen' ? 3 : 16) * event.currentTarget.width) /
-                                (fit?.width ?? fitted.width),
-                            }
-                          : { tool, from: point, to: point },
-                    };
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                    redraw();
-                  }}
-                  onPointerMove={move}
-                  onPointerUp={(event) => finish(event)}
-                  onPointerCancel={(event) => finish(event, true)}
-                  onLostPointerCapture={(event) => finish(event, true)}
-                />
-                {tool === 'comment' &&
-                  fitted &&
-                  canvas.current &&
-                  context &&
-                  marks.current.map((mark, index) => {
-                    if (mark.tool !== 'comment') return null;
-                    const note = commentLayout(context, mark, canvas.current!);
-                    const scale = fitted.width / canvas.current!.width;
-                    return (
-                      <button
-                        type="button"
-                        className="feedback-image-note"
-                        key={index}
-                        aria-label={`Edit comment: ${mark.text}`}
-                        disabled={locked || !!draft || panMode}
-                        style={{
-                          left: (fitted.areaWidth - fitted.width) / 2 + note.x * scale,
-                          top: (fitted.areaHeight - fitted.height) / 2 + note.y * scale,
-                          width: note.width * scale,
-                          height: note.height * scale,
-                        }}
-                        onPointerDown={(event) => beginMove(event, index)}
-                        onClick={(event) => {
-                          if (!event.detail) openComment(mark.point, index);
-                        }}
-                      />
-                    );
-                  })}
-                {selectedBounds &&
-                  fitted &&
-                  canvas.current &&
-                  !draft &&
-                  (tool === 'move' || tool === 'comment') && (
-                    <span
-                      className="feedback-image-selection"
-                      style={{
-                        left:
-                          (fitted.areaWidth - fitted.width) / 2 +
-                          (Math.max(0, selectedBounds.x) * fitted.width) / canvas.current.width,
-                        top:
-                          (fitted.areaHeight - fitted.height) / 2 +
-                          (Math.max(0, selectedBounds.y) * fitted.height) / canvas.current.height,
-                        width:
-                          ((Math.min(
-                            canvas.current.width,
-                            selectedBounds.x + selectedBounds.width,
-                          ) -
-                            Math.max(0, selectedBounds.x)) *
-                            fitted.width) /
-                          canvas.current.width,
-                        height:
-                          ((Math.min(
-                            canvas.current.height,
-                            selectedBounds.y + selectedBounds.height,
-                          ) -
-                            Math.max(0, selectedBounds.y)) *
-                            fitted.height) /
-                          canvas.current.height,
-                      }}
-                    >
-                      {resizeCorners.map(({ corner, label }) => (
-                        <button
-                          type="button"
-                          key={corner}
-                          className="feedback-image-resize"
-                          data-corner={corner}
-                          aria-label={`Resize ${label}`}
-                          disabled={locked || panMode}
-                          style={{
-                            left: corner.includes('e') ? '100%' : 0,
-                            top: corner.includes('s') ? '100%' : 0,
-                          }}
-                          onPointerDown={(event) => {
-                            event.stopPropagation();
-                            if (selectedMark !== undefined) beginMove(event, selectedMark, corner);
-                          }}
-                          onClick={(event) => event.stopPropagation()}
-                          onKeyDown={(event) => {
-                            const x =
-                              event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
-                            const y =
-                              event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
-                            if (!x && !y) return;
-                            event.stopPropagation();
-                            event.preventDefault();
-                            if (
-                              locked ||
-                              moving.current ||
-                              selectedMark === undefined ||
-                              !canvas.current ||
-                              !context
-                            )
-                              return;
-                            const distance =
-                              ((event.shiftKey ? 10 : 1) * canvas.current.width) / fitted.width;
-                            const mark = marks.current[selectedMark];
-                            const next = resizeMark(
-                              context,
-                              mark,
-                              canvas.current,
-                              corner,
-                              { x: x * distance, y: y * distance },
-                              (12 * canvas.current.width) / fitted.width,
-                            );
-                            if (next !== mark)
-                              changeMarks(
-                                marks.current.map((current, index) =>
-                                  index === selectedMark ? next : current,
-                                ),
-                                selectedMark,
-                              );
-                            redraw();
-                          }}
-                        />
-                      ))}
-                    </span>
-                  )}
-                {draft && (
-                  <div
-                    ref={commentEditor}
-                    className="feedback-comment-editor"
-                    style={{
-                      left: editorPosition.x,
-                      top: editorPosition.y,
-                      width: Math.min(288, fit?.areaWidth ?? 288),
-                      maxHeight: fit?.areaHeight,
-                    }}
-                    onKeyDown={(event) => {
-                      event.stopPropagation();
-                      if (event.key === 'Escape') {
-                        event.preventDefault();
-                        requestClose('comment');
-                      }
-                    }}
-                    onPaste={(event) => event.stopPropagation()}
-                    onDragOver={(event) => event.stopPropagation()}
-                    onDrop={(event) => {
-                      event.stopPropagation();
-                      if (event.dataTransfer.files.length) event.preventDefault();
-                    }}
-                  >
-                    <label htmlFor={`${description}-comment`}>
-                      {draft.index === undefined ? 'Add comment' : 'Edit comment'}
-                    </label>
-                    <textarea
-                      id={`${description}-comment`}
-                      ref={commentInput}
-                      rows={3}
-                      maxLength={600}
-                      disabled={locked}
-                      value={draft.mark.text}
-                      placeholder="Describe this detail…"
-                      onChange={(event) =>
-                        setDraft({ ...draft, mark: { ...draft.mark, text: event.target.value } })
-                      }
-                      onKeyDown={(event) => {
-                        if (
-                          event.key !== 'Enter' ||
-                          event.shiftKey ||
-                          event.altKey ||
-                          event.nativeEvent.isComposing ||
-                          event.nativeEvent.keyCode === 229
-                        )
-                          return;
-                        event.preventDefault();
-                        event.stopPropagation();
-                        saveComment();
-                      }}
-                    />
-                    {draftLayout && !draftLayout.fits && (
-                      <p role="alert">Shorten this comment to fit the image.</p>
-                    )}
-                    <div className="feedback-comment-actions">
-                      {draft.index !== undefined && (
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="ghost"
-                          disabled={locked}
-                          onClick={() => {
-                            changeMarks(marks.current.filter((_, index) => index !== draft.index));
-                            closeComment();
-                            redraw();
-                          }}
-                        >
-                          Delete
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => requestClose('comment')}
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        disabled={locked || !draft.mark.text.trim() || !draftLayout?.fits}
-                        onClick={saveComment}
-                      >
-                        {draft.index === undefined ? 'Add' : 'Update'}
-                      </Button>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-          {error && (
-            <p className="feedback-image-error" role="alert">
-              {error}
-            </p>
-          )}
-          <footer className="feedback-image-footer">
-            <div className="feedback-image-zoom" role="group" aria-label="Image zoom">
-              <Toggle
-                aria-label="Pan image"
-                pressed={panMode}
-                disabled={locked || !!draft || !!movePreview || panning}
-                onPressedChange={(pressed) => {
-                  setPanMode(pressed);
-                  canvas.current?.focus({ preventScroll: true });
+                onValueChange={([value]) => {
+                  const option =
+                    annotationColors.find((item) => item.name === value) ?? color.value;
+                  color.value = option;
+                  if (tool.value !== 'move') toolColors.value[tool.value] = option;
+                  setDraft((current) =>
+                    current
+                      ? {
+                          ...current,
+                          mark: {
+                            ...current.mark,
+                            color: option,
+                          },
+                        }
+                      : current,
+                  );
                 }}
-                render={<Button variant="ghost" size="icon" />}
               >
-                <Hand size={15} aria-hidden="true" />
-              </Toggle>
+                {annotationColors.map((option) => (
+                  <Toggle
+                    key={option.name}
+                    value={option.name}
+                    aria-label={option.name}
+                    style={{
+                      backgroundColor: option.ink,
+                    }}
+                  />
+                ))}
+              </ToggleGroup>
               <Button
                 type="button"
                 variant="ghost"
-                size="icon"
-                aria-label="Zoom out"
-                disabled={locked || !!draft || !!movePreview || panning || zoom <= minZoom}
-                onClick={() => changeZoom(zoomValue.current * 0.8)}
+                size="sm"
+                disabled={
+                  locked.value ||
+                  !!activeDraft ||
+                  !!movePreview.value ||
+                  panning.value ||
+                  panMode.value ||
+                  spaceHeld.value ||
+                  selectedMark.value === undefined
+                }
+                onClick={deleteSelected}
               >
-                <Minus size={15} aria-hidden="true" />
-              </Button>
-              <output aria-label="Zoom level">{Math.round(fitScale * zoom * 100)}%</output>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="Zoom in"
-                disabled={locked || !!draft || !!movePreview || panning || zoom >= maxZoom}
-                onClick={() => changeZoom(zoomValue.current * 1.25)}
-              >
-                <Plus size={15} aria-hidden="true" />
+                <Trash2 size={16} aria-hidden="true" />
+                {commonText.delete}
               </Button>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                disabled={locked || !!draft || !!movePreview || panning}
-                onClick={() => changeZoom(1)}
+                disabled={
+                  locked.value ||
+                  !!activeDraft ||
+                  !!movePreview.value ||
+                  panning.value ||
+                  !historySize.value
+                }
+                onClick={() => navigateHistory()}
               >
-                Fit
+                <Undo2 size={16} aria-hidden="true" />
+                {commonText.undo}
               </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={
+                  locked.value ||
+                  !!activeDraft ||
+                  !!movePreview.value ||
+                  panning.value ||
+                  !futureSize.value
+                }
+                onClick={() => navigateHistory(true)}
+              >
+                <Redo2 size={16} aria-hidden="true" />
+                {mediaText.redo}
+              </Button>
+              <span id={description} class="feedback-image-help">
+                {panMode.value || spaceHeld.value
+                  ? mediaText.dragImageToPan
+                  : tool.value === 'move'
+                    ? mediaText.dragMarksToMoveDragEmptySpace
+                    : tool.value === 'pen'
+                      ? mediaText.drawWithPen
+                      : tool.value === 'highlight'
+                        ? mediaText.drawOverADetail
+                        : tool.value === 'redact'
+                          ? mediaText.dragOverPrivateInformation
+                          : mediaText.clickToAddOrEditANote}
+              </span>
             </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={saving}
-              onClick={() => requestClose()}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={locked || !!draft || !!movePreview || panning || !dirty}
-              onClick={() => void save()}
-            >
-              {saving ? 'Saving…' : 'Save changes'}
-            </Button>
-          </footer>
-          <AlertDialog open={!!discard} onOpenChange={(open) => !open && setDiscard(undefined)}>
-            <DialogContent
-              className="feedback-image-discard"
-              aria-describedby={`${description}-discard`}
-              finalFocus={() => commentInput.current ?? canvas.current}
-              onKeyDown={(event) => {
-                if (event.key !== 'Escape') event.stopPropagation();
-              }}
-              onPaste={(event) => event.stopPropagation()}
-              onDrop={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-              }}
-            >
-              <DialogTitle>Discard changes?</DialogTitle>
-              <p id={`${description}-discard`}>
-                {discard === 'comment'
-                  ? 'Your comment has unsaved changes.'
-                  : 'Your image has unsaved changes.'}
+            <div class="feedback-image-stage">
+              <div
+                class="feedback-image-area"
+                ref={stage}
+                data-space-pan={spaceHeld.value || undefined}
+                data-pan-mode={panMode.value || undefined}
+                data-panning={panning.value || undefined}
+                onScroll={(event) => {
+                  scroll.value = {
+                    x: (event.currentTarget as HTMLDivElement).scrollLeft,
+                    y: (event.currentTarget as HTMLDivElement).scrollTop,
+                  };
+                }}
+                onPointerdownCapture={(event) => {
+                  if (!activeDraft && (panMode.value || spaceHeld.value || event.button === 1)) {
+                    beginPan(event);
+                    event.preventDefault();
+                    event.stopPropagation();
+                  }
+                }}
+                onPointermoveCapture={movePan}
+                onPointerupCapture={(event) => {
+                  if (pan.value?.pointer !== event.pointerId) return;
+                  event.stopPropagation();
+                  endPan(locked.value);
+                }}
+                onPointercancelCapture={(event) => {
+                  if (pan.value?.pointer !== event.pointerId) return;
+                  event.stopPropagation();
+                  endPan(true);
+                }}
+                onLostpointercapture={(event) => {
+                  if (pan.value?.pointer === event.pointerId) endPan(true);
+                }}
+              >
+                <div
+                  class="feedback-image-content"
+                  style={
+                    activeFitted && {
+                      width: activeFitted.areaWidth,
+                      height: activeFitted.areaHeight,
+                    }
+                  }
+                >
+                  <canvas
+                    ref={canvas}
+                    role="img"
+                    aria-label={
+                      mediaText.annotationInstructions[
+                        panMode.value || spaceHeld.value ? 'pan' : tool.value
+                      ]
+                    }
+                    tabindex={
+                      (panMode.value || tool.value === 'comment' || tool.value === 'move') &&
+                      !locked.value &&
+                      !activeDraft
+                        ? 0
+                        : -1
+                    }
+                    data-ready={ready.value && !!activeFitted}
+                    data-tool={tool.value}
+                    data-moving={!!movePreview.value}
+                    data-resizing={movePreview.value?.corner}
+                    style={
+                      activeFitted && {
+                        width: activeFitted.width,
+                        height: activeFitted.height,
+                        left: (activeFitted.areaWidth - activeFitted.width) / 2,
+                        top: (activeFitted.areaHeight - activeFitted.height) / 2,
+                      }
+                    }
+                    onKeydown={(event) => {
+                      const directions: Record<string, Point> = {
+                        ArrowLeft: {
+                          x: -1,
+                          y: 0,
+                        },
+                        ArrowRight: {
+                          x: 1,
+                          y: 0,
+                        },
+                        ArrowUp: {
+                          x: 0,
+                          y: -1,
+                        },
+                        ArrowDown: {
+                          x: 0,
+                          y: 1,
+                        },
+                      };
+                      const direction = directions[event.key];
+                      if (panMode.value || spaceHeld.value) {
+                        const area = stage.value;
+                        if (direction && area && !locked.value && !activeDraft && !pan.value) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          const distance = event.shiftKey ? 160 : 40;
+                          area.scrollLeft += direction.x * distance;
+                          area.scrollTop += direction.y * distance;
+                          scroll.value = {
+                            x: area.scrollLeft,
+                            y: area.scrollTop,
+                          };
+                        }
+                        return;
+                      }
+                      if (event.key === 'Escape' && moving.value) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        cancelMove();
+                        return;
+                      }
+                      if (
+                        (tool.value === 'move' || tool.value === 'comment') &&
+                        !locked.value &&
+                        !activeDraft &&
+                        !moving.value &&
+                        activeFitted &&
+                        context
+                      ) {
+                        if (tool.value === 'move' && event.key === 'Enter') {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setSelectedMark((current) =>
+                            marks.value.length
+                              ? current === undefined
+                                ? marks.value.length - 1
+                                : (current + marks.value.length - 1) % marks.value.length
+                              : undefined,
+                          );
+                          return;
+                        }
+                        if (direction && selectedMark.value !== undefined) {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          const mark = marks.value[selectedMark.value];
+                          const distance =
+                            ((event.shiftKey ? 10 : 1) *
+                              (event.currentTarget as HTMLCanvasElement).width) /
+                            activeFitted.width;
+                          const next = translateMark(
+                            context,
+                            mark,
+                            event.currentTarget as HTMLCanvasElement,
+                            {
+                              x: direction.x * distance,
+                              y: direction.y * distance,
+                            },
+                          );
+                          if (next !== mark)
+                            changeMarks(
+                              marks.value.map((current, index) =>
+                                index === selectedMark.value ? next : current,
+                              ),
+                              selectedMark.value,
+                            );
+                          redraw();
+                          return;
+                        }
+                      }
+                      if (tool.value !== 'comment' || event.key !== 'Enter') return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      openComment({
+                        x: (event.currentTarget as HTMLCanvasElement).width / 2,
+                        y: (event.currentTarget as HTMLCanvasElement).height / 2,
+                      });
+                    }}
+                    onPointerdown={(event) => {
+                      if (
+                        locked.value ||
+                        activeDraft ||
+                        !activeFitted ||
+                        event.button !== 0 ||
+                        event.isPrimary === false ||
+                        drawing.value ||
+                        moving.value ||
+                        pan.value
+                      )
+                        return;
+                      event.preventDefault();
+                      const point = position(event.currentTarget as HTMLCanvasElement, event);
+                      if (tool.value === 'comment' || tool.value === 'move') {
+                        const context = (event.currentTarget as HTMLCanvasElement).getContext('2d');
+                        if (!context) return;
+                        const tolerance =
+                          (4 * (event.currentTarget as HTMLCanvasElement).width) /
+                          activeFitted.width;
+                        for (let index = marks.value.length - 1; index >= 0; index--) {
+                          const mark = marks.value[index];
+                          if (tool.value === 'comment' && mark.tool !== 'comment') continue;
+                          if (
+                            !hitMark(
+                              context,
+                              mark,
+                              event.currentTarget as HTMLCanvasElement,
+                              point,
+                              tolerance,
+                            )
+                          )
+                            continue;
+                          beginMove(event, index);
+                          return;
+                        }
+                        setSelectedMark(undefined);
+                        if (tool.value === 'comment') openComment(point);
+                        else beginPan(event);
+                        return;
+                      }
+                      drawing.value = {
+                        pointer: event.pointerId,
+                        mark:
+                          tool.value === 'highlight' || tool.value === 'pen'
+                            ? {
+                                tool: tool.value,
+                                color: color.value,
+                                points: [point],
+                                width:
+                                  ((tool.value === 'pen' ? 3 : 16) *
+                                    (event.currentTarget as HTMLCanvasElement).width) /
+                                  (fit.value?.width ?? activeFitted.width),
+                              }
+                            : {
+                                tool: tool.value,
+                                from: point,
+                                to: point,
+                              },
+                      };
+                      (event.currentTarget as HTMLCanvasElement).setPointerCapture(event.pointerId);
+                      redraw();
+                    }}
+                    onPointermove={move}
+                    onPointerup={(event) => finish(event)}
+                    onPointercancel={(event) => finish(event, true)}
+                    onLostpointercapture={(event) => finish(event, true)}
+                  />
+                  {tool.value === 'comment' &&
+                    activeFitted &&
+                    canvas.value &&
+                    context &&
+                    marks.value.map((mark, index) => {
+                      if (mark.tool !== 'comment') return null;
+                      const note = commentLayout(context, mark, canvas.value!);
+                      const scale = activeFitted.width / canvas.value!.width;
+                      return (
+                        <button
+                          type="button"
+                          class="feedback-image-note"
+                          key={index}
+                          aria-label={mediaText.editCommentText(String(mark.text))}
+                          disabled={locked.value || !!activeDraft || panMode.value}
+                          style={{
+                            left: lengthStyle(
+                              (activeFitted.areaWidth - activeFitted.width) / 2 + note.x * scale,
+                            ),
+                            top: lengthStyle(
+                              (activeFitted.areaHeight - activeFitted.height) / 2 + note.y * scale,
+                            ),
+                            width: lengthStyle(note.width * scale),
+                            height: lengthStyle(note.height * scale),
+                          }}
+                          onPointerdown={(event) => beginMove(event, index)}
+                          onClick={(event) => {
+                            if (!event.detail) openComment(mark.point, index);
+                          }}
+                        />
+                      );
+                    })}
+                  {selectedBounds &&
+                    activeFitted &&
+                    canvas.value &&
+                    !activeDraft &&
+                    (tool.value === 'move' || tool.value === 'comment') && (
+                      <span
+                        class="feedback-image-selection"
+                        style={{
+                          left: lengthStyle(
+                            (activeFitted.areaWidth - activeFitted.width) / 2 +
+                              (Math.max(0, selectedBounds.x) * activeFitted.width) /
+                                canvas.value.width,
+                          ),
+                          top: lengthStyle(
+                            (activeFitted.areaHeight - activeFitted.height) / 2 +
+                              (Math.max(0, selectedBounds.y) * activeFitted.height) /
+                                canvas.value.height,
+                          ),
+                          width: lengthStyle(
+                            ((Math.min(
+                              canvas.value.width,
+                              selectedBounds.x + selectedBounds.width,
+                            ) -
+                              Math.max(0, selectedBounds.x)) *
+                              activeFitted.width) /
+                              canvas.value.width,
+                          ),
+                          height: lengthStyle(
+                            ((Math.min(
+                              canvas.value.height,
+                              selectedBounds.y + selectedBounds.height,
+                            ) -
+                              Math.max(0, selectedBounds.y)) *
+                              activeFitted.height) /
+                              canvas.value.height,
+                          ),
+                        }}
+                      >
+                        {resizeCorners.map(({ corner, label }) => (
+                          <button
+                            type="button"
+                            key={corner}
+                            class="feedback-image-resize"
+                            data-corner={corner}
+                            aria-label={mediaText.resizeLabel(String(label))}
+                            disabled={locked.value || panMode.value}
+                            style={{
+                              left: lengthStyle(corner.includes('e') ? '100%' : 0),
+                              top: lengthStyle(corner.includes('s') ? '100%' : 0),
+                            }}
+                            onPointerdown={(event) => {
+                              const activeSelectedMark = selectedMark.value;
+                              event.stopPropagation();
+                              if (activeSelectedMark !== undefined)
+                                beginMove(event, activeSelectedMark, corner);
+                            }}
+                            onClick={(event) => event.stopPropagation()}
+                            onKeydown={(event) => {
+                              const x =
+                                event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+                              const y =
+                                event.key === 'ArrowUp' ? -1 : event.key === 'ArrowDown' ? 1 : 0;
+                              if (!x && !y) return;
+                              event.stopPropagation();
+                              event.preventDefault();
+                              if (
+                                locked.value ||
+                                moving.value ||
+                                selectedMark.value === undefined ||
+                                !canvas.value ||
+                                !context
+                              )
+                                return;
+                              const distance =
+                                ((event.shiftKey ? 10 : 1) * canvas.value.width) /
+                                activeFitted.width;
+                              const mark = marks.value[selectedMark.value];
+                              const next = resizeMark(
+                                context,
+                                mark,
+                                canvas.value,
+                                corner,
+                                {
+                                  x: x * distance,
+                                  y: y * distance,
+                                },
+                                (12 * canvas.value.width) / activeFitted.width,
+                              );
+                              if (next !== mark)
+                                changeMarks(
+                                  marks.value.map((current, index) =>
+                                    index === selectedMark.value ? next : current,
+                                  ),
+                                  selectedMark.value,
+                                );
+                              redraw();
+                            }}
+                          />
+                        ))}
+                      </span>
+                    )}
+                  {activeDraft && (
+                    <div
+                      ref={commentEditor}
+                      class="feedback-comment-editor"
+                      style={{
+                        left: lengthStyle(editorPosition.value.x),
+                        top: lengthStyle(editorPosition.value.y),
+                        width: lengthStyle(Math.min(288, fit.value?.areaWidth ?? 288)),
+                        maxHeight: lengthStyle(fit.value?.areaHeight),
+                      }}
+                      onKeydown={(event) => {
+                        event.stopPropagation();
+                        if (event.key === 'Escape') {
+                          event.preventDefault();
+                          requestClose('comment');
+                        }
+                      }}
+                      onPaste={(event) => event.stopPropagation()}
+                      onDragover={(event) => event.stopPropagation()}
+                      onDrop={(event) => {
+                        event.stopPropagation();
+                        if (event.dataTransfer!.files.length) event.preventDefault();
+                      }}
+                    >
+                      <label for={`${description}-comment`}>
+                        {activeDraft.index === undefined
+                          ? mediaText.addComment
+                          : mediaText.editComment}
+                      </label>
+                      <textarea
+                        id={`${description}-comment`}
+                        ref={commentInput}
+                        rows={3}
+                        maxlength={600}
+                        disabled={locked.value}
+                        value={activeDraft.mark.text}
+                        placeholder={mediaText.describeThisDetail}
+                        onInput={(event) =>
+                          setDraft({
+                            ...activeDraft,
+                            mark: {
+                              ...activeDraft.mark,
+                              text: (event.currentTarget as HTMLTextAreaElement).value,
+                            },
+                          })
+                        }
+                        onKeydown={(event) => {
+                          if (
+                            event.key !== 'Enter' ||
+                            event.shiftKey ||
+                            event.altKey ||
+                            event.isComposing ||
+                            event.keyCode === 229
+                          )
+                            return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          saveComment();
+                        }}
+                      />
+                      {draftLayout && !draftLayout.fits && (
+                        <p role="alert">{mediaText.shortenThisCommentToFitTheImage}</p>
+                      )}
+                      <div class="feedback-comment-actions">
+                        {activeDraft.index !== undefined && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            disabled={locked.value}
+                            onClick={() => {
+                              changeMarks(
+                                marks.value.filter((_, index) => index !== activeDraft.index),
+                              );
+                              closeComment();
+                              redraw();
+                            }}
+                          >
+                            {commonText.delete}
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => requestClose('comment')}
+                        >
+                          {commonText.cancel}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={
+                            locked.value || !activeDraft.mark.text.trim() || !draftLayout?.fits
+                          }
+                          onClick={saveComment}
+                        >
+                          {activeDraft.index === undefined ? commonText.add : mediaText.update}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+            {error.value && (
+              <p class="feedback-image-error" role="alert">
+                {error.value}
               </p>
-              <div>
-                <Button type="button" variant="ghost" onClick={() => setDiscard(undefined)}>
-                  Keep editing
+            )}
+            <footer class="feedback-image-footer">
+              <div class="feedback-image-zoom" role="group" aria-label={mediaText.imageZoom}>
+                <Toggle
+                  aria-label={mediaText.panImage}
+                  pressed={panMode.value}
+                  disabled={locked.value || !!activeDraft || !!movePreview.value || panning.value}
+                  onPressedChange={(pressed) => {
+                    panMode.value = pressed;
+                    canvas.value?.focus({
+                      preventScroll: true,
+                    });
+                  }}
+                  render={<Button variant="ghost" size="icon" />}
+                >
+                  <Hand size={15} aria-hidden="true" />
+                </Toggle>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={mediaText.zoomOut}
+                  disabled={
+                    locked.value ||
+                    !!activeDraft ||
+                    !!movePreview.value ||
+                    panning.value ||
+                    zoom.value <= minZoom.value
+                  }
+                  onClick={() => changeZoom(zoomValue.value * 0.8)}
+                >
+                  <Minus size={15} aria-hidden="true" />
+                </Button>
+                <output aria-label={mediaText.zoomLevel}>
+                  {Math.round(fitScale.value * zoom.value * 100)}%
+                </output>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={mediaText.zoomIn}
+                  disabled={
+                    locked.value ||
+                    !!activeDraft ||
+                    !!movePreview.value ||
+                    panning.value ||
+                    zoom.value >= maxZoom.value
+                  }
+                  onClick={() => changeZoom(zoomValue.value * 1.25)}
+                >
+                  <Plus size={15} aria-hidden="true" />
                 </Button>
                 <Button
                   type="button"
-                  variant="destructive"
-                  onClick={() => {
-                    if (discard === 'comment') closeComment();
-                    else onClose();
-                    setDiscard(undefined);
-                  }}
+                  variant="ghost"
+                  size="sm"
+                  disabled={locked.value || !!activeDraft || !!movePreview.value || panning.value}
+                  onClick={() => changeZoom(1)}
                 >
-                  Discard changes
+                  {mediaText.fit}
                 </Button>
               </div>
-            </DialogContent>
-          </AlertDialog>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
-}
-
-function Thumbnail({ file, onOpen }: { file: File; onOpen(): void }) {
-  const url = useImageUrl(file);
-  return (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={saving.value}
+                onClick={() => requestClose()}
+              >
+                {commonText.cancel}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={
+                  locked.value ||
+                  !!activeDraft ||
+                  !!movePreview.value ||
+                  panning.value ||
+                  !dirty.value
+                }
+                onClick={() => void save()}
+              >
+                {saving.value ? commonText.saving : commonText.saveChanges}
+              </Button>
+            </footer>
+            <AlertDialog
+              open={!!discard.value}
+              onOpenChange={(open) => !open && setDiscard(undefined)}
+            >
+              <DialogContent
+                className="feedback-image-discard"
+                aria-describedby={`${description}-discard`}
+                finalFocus={() => commentInput.value ?? canvas.value}
+                onKeydown={(event) => {
+                  if (event.key !== 'Escape') event.stopPropagation();
+                }}
+                onPaste={(event) => event.stopPropagation()}
+                onDrop={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }}
+              >
+                <DialogTitle>{mediaText.discardChanges}</DialogTitle>
+                <p id={`${description}-discard`}>
+                  {discard.value === 'comment'
+                    ? mediaText.yourCommentHasUnsavedChanges
+                    : mediaText.yourImageHasUnsavedChanges}
+                </p>
+                <div>
+                  <Button type="button" variant="ghost" onClick={() => setDiscard(undefined)}>
+                    {commonText.keepEditing}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    onClick={() => {
+                      if (discard.value === 'comment') closeComment();
+                      else props.onClose();
+                      setDiscard(undefined);
+                    }}
+                  >
+                    {mediaText.discardChanges2}
+                  </Button>
+                </div>
+              </DialogContent>
+            </AlertDialog>
+          </DialogContent>
+        </Dialog>
+      </>
+    );
+  };
+});
+const Thumbnail = defineView(function Thumbnail(props: { file: File; onOpen(): void }) {
+  const url = useImageUrl(() => props.file);
+  return () => (
     <button
       type="button"
-      className="feedback-thumbnail"
-      onClick={onOpen}
-      aria-label={`Preview and annotate ${file.name}`}
+      class="feedback-thumbnail"
+      onClick={props.onOpen}
+      aria-label={mediaText.previewAndAnnotateValue(String(props.file.name))}
     >
-      {url && <img src={url} alt="" draggable={false} />}
-      <span className="feedback-thumbnail-edit">
+      {url.value && <img src={url.value} alt="" draggable={false} />}
+      <span class="feedback-thumbnail-edit">
         <Pencil size={13} aria-hidden="true" />
-        Annotate
+        {mediaText.annotate}
       </span>
     </button>
   );
-}
-
+});
 function DocumentPreview({ file }: { file: File }) {
   const type =
     file.type === 'application/pdf'
@@ -1713,78 +2036,82 @@ function DocumentPreview({ file }: { file: File }) {
         ? 'JSON'
         : file.type === 'text/csv'
           ? 'CSV'
-          : 'Text';
+          : feedbackText.text;
   const Icon = type === 'JSON' ? FileJson : type === 'CSV' ? FileSpreadsheet : FileText;
   const size =
     file.size >= 1024 * 1024
       ? `${(file.size / 1024 / 1024).toFixed(1)} MB`
       : `${Math.max(1, Math.round(file.size / 1024))} KB`;
   return (
-    <div className="feedback-document">
-      <Icon size={25} strokeWidth={1.5} aria-hidden="true" />
+    <div class="feedback-document">
+      <Icon size={25} stroke-width={1.5} aria-hidden="true" />
       <Tooltip content={file.name}>
-        <span className="feedback-document-name">{file.name}</span>
+        <span class="feedback-document-name">{file.name}</span>
       </Tooltip>
-      <span className="feedback-document-meta">
+      <span class="feedback-document-meta">
         <span>{type}</span>
         <span>{size}</span>
       </span>
     </div>
   );
 }
-
-export function FeedbackAttachments({
-  files,
-  disabled,
-  onRemove,
-  onReplace,
-}: {
+export const FeedbackAttachments = defineView(function FeedbackAttachments(props: {
   files: FeedbackAttachment[];
   disabled: boolean;
   onRemove(index: number): void;
   onReplace(index: number, attachment: FeedbackAttachment): boolean;
 }) {
-  const [selected, setSelected] = useState<string | null>(null);
-  const selectedIndex = files.findIndex((attachment) => attachment.id === selected);
-  const attachment = files[selectedIndex];
-  if (!files.length) return null;
-  return (
-    <>
-      <div className="feedback-thumbnails">
-        {files.map(({ id, file }, index) => (
-          <div className="feedback-thumbnail-item" key={id}>
-            {file.type.startsWith('image/') ? (
-              <Thumbnail file={file} onOpen={() => setSelected(id)} />
-            ) : (
-              <DocumentPreview file={file} />
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="feedback-thumbnail-remove"
-              disabled={disabled}
-              aria-label={`Remove ${file.name}`}
-              onClick={() => onRemove(index)}
-            >
-              <X size={14} aria-hidden="true" />
-            </Button>
-          </div>
-        ))}
-      </div>
-      {attachment && (
-        <AttachmentEditor
-          key={attachment.id}
-          attachment={attachment}
-          disabled={disabled}
-          onClose={() => setSelected(null)}
-          onSave={(result) => {
-            if (!onReplace(selectedIndex, result)) return false;
-            setSelected(null);
-            return true;
-          }}
-        />
-      )}
-    </>
-  );
-}
+  const selected = shallowRef<string | null>(null);
+
+  return () => {
+    const selectedIndex = props.files.findIndex((attachment) => attachment.id === selected.value);
+    const attachment = props.files[selectedIndex];
+    if (!props.files.length) return null;
+    return (
+      <>
+        <div class="feedback-thumbnails">
+          {props.files.map(({ id, file }, index) => (
+            <div class="feedback-thumbnail-item" key={id}>
+              {file.type.startsWith('image/') ? (
+                <Thumbnail
+                  file={file}
+                  onOpen={() => {
+                    selected.value = id;
+                  }}
+                />
+              ) : (
+                <DocumentPreview file={file} />
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="feedback-thumbnail-remove"
+                disabled={props.disabled}
+                aria-label={commonText.removeValue(String(file.name))}
+                onClick={() => props.onRemove(index)}
+              >
+                <X size={14} aria-hidden="true" />
+              </Button>
+            </div>
+          ))}
+        </div>
+        {attachment && (
+          <AttachmentEditor
+            key={attachment.id}
+            attachment={attachment}
+            disabled={props.disabled}
+            onClose={() => {
+              selected.value = null;
+            }}
+            onSave={(result) => {
+              if (!props.onReplace(selectedIndex, result)) return false;
+              selected.value = null;
+              return true;
+            }}
+          />
+        )}
+      </>
+    );
+  };
+});

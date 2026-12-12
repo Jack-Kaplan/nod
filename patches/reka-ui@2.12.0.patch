@@ -1,0 +1,18 @@
+diff --git a/dist/DismissableLayer/DismissableLayer.cjs b/dist/DismissableLayer/DismissableLayer.cjs
+--- a/dist/DismissableLayer/DismissableLayer.cjs
++++ b/dist/DismissableLayer/DismissableLayer.cjs
+@@ -63,3 +63,4 @@
+ 			const localLayers = Array.from(layers.value);
+-			const [highestLayerWithOutsidePointerEventsDisabled] = localLayers.filter((layer) => require_DismissableLayer_context.context.layersWithOutsidePointerEventsDisabled.has(layer)).slice(-1);
++			const blockingLayers = new Set(require_DismissableLayer_context.context.layersWithOutsidePointerEventsDisabled);
++			const highestLayerWithOutsidePointerEventsDisabled = localLayers.findLast((layer) => blockingLayers.has(layer));
+ 			const highestLayerWithOutsidePointerEventsDisabledIndex = localLayers.indexOf(highestLayerWithOutsidePointerEventsDisabled);
+diff --git a/dist/DismissableLayer/DismissableLayer.js b/dist/DismissableLayer/DismissableLayer.js
+--- a/dist/DismissableLayer/DismissableLayer.js
++++ b/dist/DismissableLayer/DismissableLayer.js
+@@ -62,3 +62,4 @@
+ 			const localLayers = Array.from(layers.value);
+-			const [highestLayerWithOutsidePointerEventsDisabled] = localLayers.filter((layer) => context.layersWithOutsidePointerEventsDisabled.has(layer)).slice(-1);
++			const blockingLayers = new Set(context.layersWithOutsidePointerEventsDisabled);
++			const highestLayerWithOutsidePointerEventsDisabled = localLayers.findLast((layer) => blockingLayers.has(layer));
+ 			const highestLayerWithOutsidePointerEventsDisabledIndex = localLayers.indexOf(highestLayerWithOutsidePointerEventsDisabled);

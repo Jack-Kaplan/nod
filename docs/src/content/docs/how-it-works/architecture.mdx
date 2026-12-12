@@ -21,7 +21,7 @@ See [Task sessions](/how-it-works/task-sessions/) for the architecture diagram, 
 
 ## One process and a few containers
 
-One Node process serves the React client and runs the Fastify API, the agent runtime, the thread-drain worker and the schedulers. It stores its records in PostgreSQL. Docker containers run the workspace and the browser. The desktop app runs PostgreSQL next to the server and the containers inside its private computer, so chat never waits for the containers; a server you host runs PostgreSQL as a container too.
+One Node process serves the Vue client and runs the Fastify API, the agent runtime, the thread-drain worker and the schedulers. It stores its records in PostgreSQL. Docker containers run the workspace and the browser. The desktop app runs PostgreSQL next to the server and the containers inside its private computer, so chat never waits for the containers; a server you host runs PostgreSQL as a container too.
 
 ```mermaid
 flowchart TD
@@ -79,7 +79,7 @@ For calendar plans, Pi uses availability tools when available and code for durat
     - composition.ts selects providers and implementations
     - feedback-delivery.ts selects only feedback delivery for normal startup and startup reports
   - shared/ browser-safe types for the server and the client
-  - web/ the React client
+  - web/ the Vue client
 - scripts/
   - check-architecture.mjs enforces the import directions below
 

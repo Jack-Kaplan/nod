@@ -1,3 +1,4 @@
+import { mediaText } from '../strings/media';
 import { attachmentKind } from '../../shared/attachment-kind';
 
 export { attachmentKind } from '../../shared/attachment-kind';
@@ -31,7 +32,7 @@ export function fileSize(bytes: number) {
 
 export function fileType(name: string) {
   if (/\.n8n\.json$/i.test(name)) return 'n8n workflow';
-  return /\.([a-z0-9]{1,10})$/i.exec(name)?.[1].toUpperCase() ?? 'File';
+  return /\.([a-z0-9]{1,10})$/i.exec(name)?.[1].toUpperCase() ?? mediaText.file;
 }
 
 export const textPreviewBytes = 4_000_000;

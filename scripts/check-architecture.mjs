@@ -141,6 +141,133 @@ function importIsTypeOnly(node) {
   return false;
 }
 
+const visibleAttributes = new Set([
+  'aria-label',
+  'aria-description',
+  'aria-roledescription',
+  'alt',
+  'label',
+  'title',
+  'placeholder',
+  'description',
+  'hint',
+  'heading',
+  'subtitle',
+  'tooltip',
+]);
+
+function checkView(node, source, problem) {
+  const report = (message) =>
+    problem(
+      `line ${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}: ${message}`,
+    );
+  if (
+    (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) &&
+    node.tagName.getText(source) === 'Button'
+  ) {
+    const attrs = node.attributes.properties.filter(ts.isJsxAttribute);
+    const icon = attrs.some(
+      (attr) =>
+        attr.name.getText(source) === 'size' &&
+        attr.initializer &&
+        ts.isStringLiteral(attr.initializer) &&
+        attr.initializer.text === 'icon',
+    );
+    const hasName = attrs.some((attr) =>
+      ['title', 'aria-label', 'aria-labelledby'].includes(attr.name.getText(source)),
+    );
+    const renderProp =
+      ts.isJsxExpression(node.parent) &&
+      ts.isJsxAttribute(node.parent.parent) &&
+      node.parent.parent.name.getText(source) === 'render';
+    if (
+      icon &&
+      !hasName &&
+      !renderProp &&
+      (ts.isJsxSelfClosingElement(node) || !node.parent.getText(source).includes('sr-only'))
+    )
+      report('Give the icon button an accessible name from web/strings.');
+  }
+  if (
+    ts.isStringLiteralLike(node) &&
+    !ts.isJsxAttribute(node.parent) &&
+    /^\p{Lu}[\p{L}’'-]*\s+\p{L}[\p{L}’'-]*\s+\p{L}/u.test(node.text) &&
+    !ts.isLiteralTypeNode(node.parent) &&
+    !ts.isBinaryExpression(node.parent)
+  )
+    report('Move the display text to web/strings.');
+  if (ts.isJsxAttribute(node)) {
+    const name = node.name.getText(source);
+    if (['innerHTML', 'outerHTML', 'dangerouslySetInnerHTML', 'v-html'].includes(name))
+      report('Render text as a Vue child. Use SandboxedFrame for HTML files.');
+    if (name === 'className' && /^[a-z]/.test(node.parent.parent.tagName.getText(source)))
+      report('Use class for native Vue elements.');
+  }
+  if (ts.isJsxText(node) && /\p{L}/u.test(node.text))
+    report('Use a string from web/strings for visible text.');
+  if (
+    ts.isPropertyAssignment(node) &&
+    (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
+    visibleAttributes.has(node.name.text) &&
+    ts.isStringLiteralLike(node.initializer) &&
+    /\p{L}/u.test(node.initializer.text)
+  )
+    report('Use a named string from web/strings for this display property.');
+  if (ts.isJsxAttribute(node) || (ts.isJsxExpression(node) && !ts.isJsxAttribute(node.parent))) {
+    const attr = ts.isJsxAttribute(node);
+    if (attr) {
+      const name = node.name.getText(source);
+      if (
+        !visibleAttributes.has(name) &&
+        !name.endsWith('Label') &&
+        !(name === 'content' && node.parent.parent.tagName.getText(source) === 'Tooltip')
+      )
+        return;
+    }
+    function checkText(value) {
+      if (!value) return;
+      if (ts.isJsxExpression(value) || ts.isParenthesizedExpression(value))
+        checkText(value.expression);
+      else if (ts.isConditionalExpression(value)) {
+        checkText(value.whenTrue);
+        checkText(value.whenFalse);
+      } else if (
+        ts.isBinaryExpression(value) &&
+        [
+          ts.SyntaxKind.AmpersandAmpersandToken,
+          ts.SyntaxKind.BarBarToken,
+          ts.SyntaxKind.QuestionQuestionToken,
+        ].includes(value.operatorToken.kind)
+      )
+        checkText(value.right);
+      else if (
+        ts.isTemplateExpression(value) &&
+        [value.head, ...value.templateSpans.map((span) => span.literal)].some((part) =>
+          /\p{L}/u.test(part.text),
+        )
+      )
+        report('Use a typed message function from web/strings.');
+      else if (ts.isStringLiteralLike(value) && /\p{L}/u.test(value.text))
+        report('Use a named string from web/strings.');
+    }
+    checkText(attr ? node.initializer : node.expression);
+  }
+}
+
+for (const file of [
+  ...(await files(resolve(sourceRoot, 'web'))),
+  ...(await files(resolve(desktopRoot, 'ui'))),
+]) {
+  if (!file.endsWith('.css') || file === resolve(sourceRoot, 'web/theme.css')) continue;
+  const css = await readFile(file, 'utf8');
+  for (const [index, line] of css.split('\n').entries()) {
+    if (/(?:^|[\s:, (])(?:#[a-f0-9]{3,8}\b|(?:rgba?|hsla?|oklch|oklab)\()/i.test(line))
+      failures.push(
+        `${relative(root, file)}:${index + 1}: Use a color variable from web/theme.css.`,
+      );
+  }
+}
+
 const srcFiles = (await files(sourceRoot)).filter(
   (file) => /\.[cm]?[jt]sx?$/.test(file) && !file.endsWith('.d.ts') && !file.endsWith('.d.mts'),
 );
@@ -168,7 +295,11 @@ for (const file of [...srcFiles, ...desktopFiles]) {
   const runtimeEdges = new Set();
   const processAliases = processImportAliases(source);
 
+  const view = layer === 'web' || layer === 'desktop/ui';
+  const design = name.startsWith('web/design/');
   function inspect(node) {
+    if (view && file.endsWith('.tsx')) checkView(node, source, problem);
+
     const specifier =
       (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier;
     const dynamic =
@@ -178,6 +309,24 @@ for (const file of [...srcFiles, ...desktopFiles]) {
     const literal = specifier || dynamic;
     if (literal && ts.isStringLiteralLike(literal)) {
       const dependency = literal.text;
+      if (view) {
+        if (/^(react(?:-dom)?|@base-ui\/react)(?:\/|$)/.test(dependency))
+          problem('Use Vue in the web and desktop clients.');
+        if (!design && /^(reka-ui|@n8n\/design-system|@lucide\/vue)(?:\/|$)/.test(dependency))
+          problem(`Use the controls and icons in web/design for ${dependency}.`);
+        if (design && name !== 'web/design/n8n.ts' && dependency === '@n8n/design-system')
+          problem('Import n8n controls from web/design/n8n.ts.');
+        if (
+          design &&
+          dependency.startsWith('.') &&
+          /^(src\/web\/(pages|components|hooks)\/|src\/web\/lib\/api\.)/.test(
+            resolveLocal(file, dependency) ?? '',
+          )
+        )
+          problem('Keep feature components, data requests and page state outside web/design.');
+        if (name.startsWith('web/strings/') && !importIsTypeOnly(node))
+          problem('Keep the text catalog independent of the runtime.');
+      }
       const isTypeOnly = importIsTypeOnly(node);
       if (vendor.test(dependency) && layer !== 'providers')
         problem(`Vendor dependency ${dependency} belongs in providers.`);

@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { commonText } from '../strings/common';
+import { workspaceText } from '../strings/workspace';
+import { onChanges, defineView, useSnapshot } from '../lib/view';
+import { computed, shallowRef } from 'vue';
 import type { FeedbackReceipt, FeedbackReport } from '../../shared/feedback';
 import { api, ApiError, errorMessage } from '../lib/api';
 import { feedbackActivitySnapshot } from '../lib/feedback-activity';
@@ -8,301 +11,322 @@ import { sessionStore } from '../lib/session';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 import { ActionCard } from './action-card';
 import { FeedbackDiagnostics, feedbackReportData } from './feedback-diagnostics';
-import { AlertCircle, Bug, Check, CircleAlert, Send } from './icons';
+import { AlertCircle, Bug, Check, CircleAlert, Send } from '../design/icons';
 import { NoticeDetails } from './model-failure';
-import { Button } from './ui';
-
+import { Button } from '../design/ui';
 type Draft = {
   summary: string;
   enabled: boolean;
   receipt: FeedbackReceipt | null;
 };
-
-export function BugReportCard({
-  draftId,
-  title,
-  summary,
-}: {
+export const BugReportCard = defineView(function BugReportCard(props: {
   draftId: string;
   title: string;
   summary: string;
 }) {
-  const ownerId = useSyncExternalStore(sessionStore.subscribe, sessionStore.getSnapshot).session
-    ?.user?.id;
-  const reportKey = `nod.feedback.report.${ownerId ?? ''}` as const;
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [receipt, setReceipt] = useState<FeedbackReceipt | null>(null);
-  const [included, setIncluded] = useState(() => readUiPreference(reportKey) !== 'false');
-  const [report, setReport] = useState<FeedbackReport | null>(null);
-  const [reportLoading, setReportLoading] = useState(false);
-  const [reportError, setReportError] = useState('');
-  const [preview, setPreview] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const sending = useRef(false);
-  const reportRef = useRef<FeedbackReport | null>(null);
-  const reportRequest = useRef<Promise<FeedbackReport | null> | null>(null);
-  const sent = receipt && receipt.status !== 'rejected' ? receipt : null;
+  const session = useSnapshot(sessionStore.subscribe, sessionStore.getSnapshot);
+  const ownerId = computed(() => session.value.session?.user?.id);
+  const reportKey = computed(() => `nod.feedback.report.${ownerId.value ?? ''}` as const);
+  const draft = shallowRef<Draft | null>(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    api<Draft>(`/api/feedback/drafts/${draftId}`, { signal: controller.signal })
-      .then((value) => {
-        setDraft(value);
-        if (value.receipt) applyReceipt(value.receipt);
+  const receipt = shallowRef<FeedbackReceipt | null>(null);
+
+  const included = shallowRef(readUiPreference(reportKey.value) !== 'false');
+
+  const report = shallowRef<FeedbackReport | null>(null);
+
+  const reportLoading = shallowRef(false);
+
+  const reportError = shallowRef('');
+
+  const preview = shallowRef(false);
+
+  const busy = shallowRef(false);
+
+  const error = shallowRef('');
+
+  const sending = shallowRef(false);
+  const reportRef = shallowRef<FeedbackReport | null>(null);
+  const reportRequest = shallowRef<Promise<FeedbackReport | null> | null>(null);
+  const sent = computed(() =>
+    receipt.value && receipt.value.status !== 'rejected' ? receipt.value : null,
+  );
+  onChanges(
+    () => [props.draftId],
+    () => {
+      const controller = new AbortController();
+      api<Draft>(`/api/feedback/drafts/${props.draftId}`, {
+        signal: controller.signal,
       })
-      .catch((cause) => {
-        if (!controller.signal.aborted) setError(errorMessage(cause));
-      });
-    return () => controller.abort();
-  }, [draftId]);
-
+        .then((value) => {
+          draft.value = value;
+          if (value.receipt) applyReceipt(value.receipt);
+        })
+        .catch((cause) => {
+          if (!controller.signal.aborted) error.value = errorMessage(cause);
+        });
+      return () => controller.abort();
+    },
+  );
   function applyReceipt(value: FeedbackReceipt) {
-    setReceipt(value);
-    setError(
-      value.status === 'rejected' ? value.message || 'Couldn’t send the report. Try again.' : '',
-    );
+    receipt.value = value;
+    error.value =
+      value.status === 'rejected'
+        ? value.message || workspaceText.couldntSendTheReportTryAgain
+        : '';
   }
-
-  function prepareReport() {
-    if (reportRef.current && Date.parse(reportRef.current.expiresAt) > Date.now())
-      return Promise.resolve(reportRef.current);
-    if (reportRequest.current) return reportRequest.current;
-    setReportLoading(true);
-    setReportError('');
-    setReport(null);
-    setPreview(false);
-    reportRef.current = null;
-    reportRequest.current = api<FeedbackReport>('/api/feedback/report', {
-      method: 'POST',
-      body: JSON.stringify({
-        activity: feedbackActivitySnapshot(),
-        errors: feedbackErrorsSnapshot(),
-        errorsAvailable: feedbackErrorsAvailable(),
-        client: feedbackClientState(),
-      }),
-      signal: AbortSignal.timeout(30_000),
-    })
-      .then((snapshot) => {
-        if (!feedbackReportData(snapshot.content))
-          throw new Error(
-            'Update Nod to prepare a redacted diagnostic report, or continue without one.',
-          );
-        reportRef.current = snapshot;
-        setReport(snapshot);
-        return snapshot;
-      })
-      .catch((cause) => {
-        setReportError(errorMessage(cause));
-        return null;
-      })
-      .finally(() => {
-        reportRequest.current = null;
-        setReportLoading(false);
-      });
-    return reportRequest.current;
-  }
-
-  async function send() {
-    if (sending.current || sent || !draft?.enabled) return;
-    sending.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      const prepared = included ? await prepareReport() : null;
-      if (included && !prepared) return;
-      applyReceipt(
-        await api<FeedbackReceipt>(`/api/feedback/drafts/${draftId}/send`, {
-          method: 'POST',
-          body: JSON.stringify({ reportId: prepared?.id ?? null }),
-          signal: AbortSignal.timeout(90_000),
+  return () => {
+    function prepareReport() {
+      if (reportRef.value && Date.parse(reportRef.value.expiresAt) > Date.now())
+        return Promise.resolve(reportRef.value);
+      if (reportRequest.value) return reportRequest.value;
+      reportLoading.value = true;
+      reportError.value = '';
+      report.value = null;
+      preview.value = false;
+      reportRef.value = null;
+      reportRequest.value = api<FeedbackReport>('/api/feedback/report', {
+        method: 'POST',
+        body: JSON.stringify({
+          activity: feedbackActivitySnapshot(),
+          errors: feedbackErrorsSnapshot(),
+          errorsAvailable: feedbackErrorsAvailable(),
+          client: feedbackClientState(),
         }),
-      );
-    } catch (cause) {
-      const rejected =
-        cause instanceof ApiError &&
-        ((cause.status >= 400 && cause.status < 500 && ![408, 409].includes(cause.status)) ||
-          cause.status === 503);
-      if (!rejected) applyReceipt({ submissionId: draftId, status: 'unknown' });
-      else {
-        if (cause.status === 410) {
-          reportRef.current = null;
-          setReport(null);
-        }
-        setError(errorMessage(cause));
-      }
-    } finally {
-      sending.current = false;
-      setBusy(false);
+        signal: AbortSignal.timeout(30_000),
+      })
+        .then((snapshot) => {
+          if (!feedbackReportData(snapshot.content))
+            throw new Error(workspaceText.updateNodToPrepareARedactedDiagnosticReport);
+          reportRef.value = snapshot;
+          report.value = snapshot;
+          return snapshot;
+        })
+        .catch((cause) => {
+          reportError.value = errorMessage(cause);
+          return null;
+        })
+        .finally(() => {
+          reportRequest.value = null;
+          reportLoading.value = false;
+        });
+      return reportRequest.value;
     }
-  }
-
-  return (
-    <ActionCard
-      label={title}
-      title={title}
-      logo={<Bug size={20} className="bug-report-card-icon" aria-hidden="true" />}
-      settled={!!sent}
-      footer={
-        sent?.status === 'unknown' ? (
-          <div className="action-card-note" role="status">
-            <p className="action-card-note-title">
-              <AlertCircle size={16} aria-hidden="true" />
-              Delivery not confirmed yet
-            </p>
-            {sent.message && <p>{sent.message}</p>}
-            <button
-              type="button"
-              className="feedback-text-action"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  applyReceipt(await api<FeedbackReceipt>(`/api/feedback/${draftId}`));
-                } catch (cause) {
-                  setError(errorMessage(cause));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              Check again
-            </button>
-          </div>
-        ) : sent?.status === 'partial' ? (
-          <div className="action-card-note" role="status">
-            <p className="action-card-note-title">
-              <AlertCircle size={16} aria-hidden="true" />
-              Sent without the diagnostic report
-            </p>
-            {sent.message && <p>{sent.message}</p>}
-            {error && (
-              <p className="action-card-error" role="alert">
-                {error}
+    async function send() {
+      if (sending.value || sent.value || !draft.value?.enabled) return;
+      sending.value = true;
+      busy.value = true;
+      error.value = '';
+      try {
+        const prepared = included.value ? await prepareReport() : null;
+        if (included.value && !prepared) return;
+        applyReceipt(
+          await api<FeedbackReceipt>(`/api/feedback/drafts/${props.draftId}/send`, {
+            method: 'POST',
+            body: JSON.stringify({
+              reportId: prepared?.id ?? null,
+            }),
+            signal: AbortSignal.timeout(90_000),
+          }),
+        );
+      } catch (cause) {
+        const rejected =
+          cause instanceof ApiError &&
+          ((cause.status >= 400 && cause.status < 500 && ![408, 409].includes(cause.status)) ||
+            cause.status === 503);
+        if (!rejected)
+          applyReceipt({
+            submissionId: props.draftId,
+            status: 'unknown',
+          });
+        else {
+          if (cause.status === 410) {
+            reportRef.value = null;
+            report.value = null;
+          }
+          error.value = errorMessage(cause);
+        }
+      } finally {
+        sending.value = false;
+        busy.value = false;
+      }
+    }
+    return (
+      <ActionCard
+        label={props.title}
+        title={props.title}
+        logo={<Bug size={20} className="bug-report-card-icon" aria-hidden="true" />}
+        settled={!!sent.value}
+        footer={
+          sent.value?.status === 'unknown' ? (
+            <div class="action-card-note" role="status">
+              <p class="action-card-note-title">
+                <AlertCircle size={16} aria-hidden="true" />
+                {workspaceText.deliveryNotConfirmedYet}
               </p>
-            )}
-            {sent.issueUrl && (
-              <a
-                className="bug-report-card-link"
-                href={sent.issueUrl}
-                target="_blank"
-                rel="noreferrer"
-              >
-                View report
-              </a>
-            )}
-            {sent.canRetryAttachments && (
+              {sent.value.message && <p>{sent.value.message}</p>}
               <button
                 type="button"
-                className="feedback-text-action"
-                disabled={busy}
+                class="feedback-text-action"
+                disabled={busy.value}
                 onClick={async () => {
-                  setBusy(true);
+                  busy.value = true;
                   try {
-                    applyReceipt(
-                      await api<FeedbackReceipt>(`/api/feedback/${draftId}/retry`, {
-                        method: 'POST',
-                        body: '{}',
-                        signal: AbortSignal.timeout(90_000),
-                      }),
-                    );
+                    applyReceipt(await api<FeedbackReceipt>(`/api/feedback/${props.draftId}`));
                   } catch (cause) {
-                    setError(errorMessage(cause));
+                    error.value = errorMessage(cause);
                   } finally {
-                    setBusy(false);
+                    busy.value = false;
                   }
                 }}
               >
-                Send the report again
+                {workspaceText.checkAgain}
               </button>
-            )}
-          </div>
-        ) : sent ? (
-          <div className="action-card-footer">
-            <span className="action-card-status" data-state="done" role="status">
-              <Check size={16} aria-hidden="true" />
-              Sent to the Nod team
-            </span>
-            {sent.issueUrl && (
-              <a
-                className="bug-report-card-link"
-                href={sent.issueUrl}
-                target="_blank"
-                rel="noreferrer"
-              >
-                View report
-              </a>
-            )}
-          </div>
-        ) : (
-          <div className="action-card-actions">
-            {error && (
-              <p className="action-card-error" role="alert">
-                {error}
+            </div>
+          ) : sent.value?.status === 'partial' ? (
+            <div class="action-card-note" role="status">
+              <p class="action-card-note-title">
+                <AlertCircle size={16} aria-hidden="true" />
+                {workspaceText.sentWithoutTheDiagnosticReport}
               </p>
-            )}
-            {draft && !draft.enabled && (
-              <p className="bug-report-card-note">Sending isn’t enabled in this build.</p>
-            )}
-            <Button type="button" disabled={busy || !draft?.enabled} onClick={() => void send()}>
-              <Send size={16} aria-hidden="true" />
-              {busy ? 'Sending…' : 'Send report'}
-            </Button>
-          </div>
-        )
-      }
-    >
-      <p className="bug-report-card-summary">{draft?.summary ?? summary}</p>
-      {!sent && (
-        <FeedbackDiagnostics
-          included={included}
-          report={report}
-          preview={preview}
-          loading={reportLoading}
-          error={reportError}
-          frozen={busy}
-          onToggleIncluded={() => {
-            setIncluded(!included);
-            if (ownerId) writeUiPreference(reportKey, String(!included));
-            setPreview(false);
-          }}
-          onReview={async () => {
-            if (report) setPreview(!preview);
-            else if (!busy && (await prepareReport())) setPreview(true);
-          }}
-          onRefresh={() => void prepareReport()}
-        />
-      )}
-    </ActionCard>
-  );
-}
-
-export function BugReportNotice({
-  draftId,
-  title,
-  summary,
-  details,
-}: {
+              {sent.value.message && <p>{sent.value.message}</p>}
+              {error.value && (
+                <p class="action-card-error" role="alert">
+                  {error.value}
+                </p>
+              )}
+              {sent.value.issueUrl && (
+                <a
+                  class="bug-report-card-link"
+                  href={sent.value.issueUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {workspaceText.viewReport}
+                </a>
+              )}
+              {sent.value.canRetryAttachments && (
+                <button
+                  type="button"
+                  class="feedback-text-action"
+                  disabled={busy.value}
+                  onClick={async () => {
+                    busy.value = true;
+                    try {
+                      applyReceipt(
+                        await api<FeedbackReceipt>(`/api/feedback/${props.draftId}/retry`, {
+                          method: 'POST',
+                          body: '{}',
+                          signal: AbortSignal.timeout(90_000),
+                        }),
+                      );
+                    } catch (cause) {
+                      error.value = errorMessage(cause);
+                    } finally {
+                      busy.value = false;
+                    }
+                  }}
+                >
+                  {commonText.sendTheReportAgain}
+                </button>
+              )}
+            </div>
+          ) : sent.value ? (
+            <div class="action-card-footer">
+              <span class="action-card-status" data-state="done" role="status">
+                <Check size={16} aria-hidden="true" />
+                {workspaceText.sentToTheNodTeam}
+              </span>
+              {sent.value.issueUrl && (
+                <a
+                  class="bug-report-card-link"
+                  href={sent.value.issueUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {workspaceText.viewReport}
+                </a>
+              )}
+            </div>
+          ) : (
+            <div class="action-card-actions">
+              {error.value && (
+                <p class="action-card-error" role="alert">
+                  {error.value}
+                </p>
+              )}
+              {draft.value && !draft.value.enabled && (
+                <p class="bug-report-card-note">{commonText.sendingIsntEnabledInThisBuild}</p>
+              )}
+              <Button
+                type="button"
+                disabled={busy.value || !draft.value?.enabled}
+                onClick={() => void send()}
+              >
+                <Send size={16} aria-hidden="true" />
+                {busy.value ? commonText.sending : commonText.sendReport}
+              </Button>
+            </div>
+          )
+        }
+      >
+        <p class="bug-report-card-summary">{draft.value?.summary ?? props.summary}</p>
+        {!sent.value && (
+          <FeedbackDiagnostics
+            included={included.value}
+            report={report.value}
+            preview={preview.value}
+            loading={reportLoading.value}
+            error={reportError.value}
+            frozen={busy.value}
+            onToggleIncluded={() => {
+              included.value = !included.value;
+              if (ownerId.value) writeUiPreference(reportKey.value, String(!included.value));
+              preview.value = false;
+            }}
+            onReview={async () => {
+              if (report.value) preview.value = !preview.value;
+              else if (!busy.value && (await prepareReport())) preview.value = true;
+            }}
+            onRefresh={() => void prepareReport()}
+          />
+        )}
+      </ActionCard>
+    );
+  };
+});
+export const BugReportNotice = defineView(function BugReportNotice(props: {
   draftId: string;
   title: string;
   summary: string;
   details: string;
 }) {
-  const [reporting, setReporting] = useState(false);
-  if (reporting) return <BugReportCard draftId={draftId} title={title} summary={summary} />;
-  return (
-    <section className="chat-notice" aria-label="Something broke on Nod's side">
-      <header className="chat-notice-header">
-        <CircleAlert size={16} className="chat-notice-icon" aria-hidden="true" />
-        <span className="chat-notice-title">Something broke on Nod's side.</span>
-      </header>
-      <p className="chat-notice-text">Ask again, or send us a report so we can fix it.</p>
-      <div className="chat-notice-actions">
-        <Button type="button" size="sm" variant="secondary" onClick={() => setReporting(true)}>
-          Send report
-        </Button>
-      </div>
-      {details.trim() && <NoticeDetails>{details.trim()}</NoticeDetails>}
-    </section>
-  );
-}
+  const reporting = shallowRef(false);
+
+  return () => {
+    if (reporting.value)
+      return <BugReportCard draftId={props.draftId} title={props.title} summary={props.summary} />;
+    return (
+      <section class="chat-notice" aria-label={workspaceText.somethingBrokeOnNodsSide}>
+        <header class="chat-notice-header">
+          <CircleAlert size={16} className="chat-notice-icon" aria-hidden="true" />
+          <span class="chat-notice-title">{workspaceText.somethingBrokeOnNodsSide2}</span>
+        </header>
+        <p class="chat-notice-text">{workspaceText.askAgainOrSendUsAReport}</p>
+        <div class="chat-notice-actions">
+          <Button
+            type="button"
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              reporting.value = true;
+            }}
+          >
+            {commonText.sendReport}
+          </Button>
+        </div>
+        {props.details.trim() && <NoticeDetails>{props.details.trim()}</NoticeDetails>}
+      </section>
+    );
+  };
+});

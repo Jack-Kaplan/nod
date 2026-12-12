@@ -1,10 +1,11 @@
-import { useSyncExternalStore } from 'react';
+import { commonText } from '../strings/common';
+import { useSnapshot } from '../lib/view';
+import { computed, watchEffect } from 'vue';
 import { telegramState } from '../hooks/use-channel-settings';
 import { api, requestAccountVersion } from '../lib/api';
 import { telegramBotUrl, type ChannelSettings } from '../lib/secondary-pages';
 import { ServiceLogo } from './service-logo';
-import { Button } from './ui';
-
+import { Button } from '../design/ui';
 function createTelegramLinks(version: number) {
   let url: string | null = null;
   let request: AbortController | undefined;
@@ -53,17 +54,27 @@ function createTelegramLinks(version: number) {
     },
   };
 }
-
 let telegramLinks: ReturnType<typeof createTelegramLinks> | undefined;
-const noTelegramLinks = { subscribe: () => () => {}, getSnapshot: () => null };
-
-export function useTelegramChatUrl(text: string) {
-  const version = requestAccountVersion();
-  if (telegramLinks?.version !== version) telegramLinks = createTelegramLinks(version);
-  const store = text.includes('https://t.me/') ? telegramLinks : noTelegramLinks;
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, noTelegramLinks.getSnapshot);
+const noTelegramLinks = {
+  subscribe: () => () => {},
+  getSnapshot: () => null,
+};
+export function useTelegramChatUrl(source: () => string) {
+  const message = computed(source);
+  const version = computed(() => requestAccountVersion());
+  watchEffect(() => {
+    if (telegramLinks?.version !== version.value)
+      telegramLinks = createTelegramLinks(version.value);
+  });
+  const store = computed(() =>
+    message.value.includes('https://t.me/') ? (telegramLinks ?? noTelegramLinks) : noTelegramLinks,
+  );
+  return useSnapshot(
+    (listener) => store.value.subscribe(listener),
+    () => store.value.getSnapshot(),
+    noTelegramLinks.getSnapshot,
+  );
 }
-
 export function TelegramChatLink({ href }: { href: string }) {
   return (
     <Button
@@ -74,15 +85,15 @@ export function TelegramChatLink({ href }: { href: string }) {
           href={href}
           target="_blank"
           rel="noopener noreferrer"
-          referrerPolicy="no-referrer"
-          aria-label="Open Telegram"
+          referrerpolicy="no-referrer"
+          aria-label={commonText.openTelegram}
           data-setup="telegram"
         />
       }
     >
       <ServiceLogo slug="telegram" logoUrl="/logos/telegram.svg" size={24} />
-      <span className="telegram-chat-name">Telegram</span>
-      <span className="telegram-chat-open">Open</span>
+      <span class="telegram-chat-name">{commonText.telegram}</span>
+      <span class="telegram-chat-open">{commonText.open}</span>
     </Button>
   );
 }

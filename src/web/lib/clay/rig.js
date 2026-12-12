@@ -382,7 +382,7 @@ export class Rig {
 }
 
 const live = new Set();
-const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+const motionQuery = globalThis.window?.matchMedia?.('(prefers-reduced-motion: reduce)') ?? { matches: true };
 const MIN_FRAME_MS = 30;
 let last = 0;
 let rafId = 0;
@@ -406,7 +406,7 @@ function schedule() {
   }
 }
 
-document.addEventListener('visibilitychange', () => {
+globalThis.document?.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (rafId) {
       cancelAnimationFrame(rafId);

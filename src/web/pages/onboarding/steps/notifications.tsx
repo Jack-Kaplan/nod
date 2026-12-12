@@ -1,12 +1,14 @@
+import { commonText } from '../../../strings/common';
+import { onboardingText } from '../../../strings/onboarding';
+import { defineView } from '../../../lib/view';
 import { useNotificationChoice } from '../../../components/browser-notifications';
 import { useDesktopSettings } from '../../../components/desktop-settings';
-import { Ellipsis, X } from '../../../components/icons';
+import { Ellipsis, X } from '../../../design/icons';
 import { Rise } from '../../../components/motion';
-import { Button } from '../../../components/ui';
+import { Button } from '../../../design/ui';
 import { desktopSettingsAvailable } from '../../../lib/desktop';
 import type { StepProps } from '..';
 import { Bubble, Footer, Messages, useReveal, type RevealStep } from '../motion';
-
 type Choice = {
   on: boolean;
   retry?: boolean;
@@ -16,43 +18,47 @@ type Choice = {
   enable(): Promise<unknown>;
   dismiss(): void;
 };
-
-const sequence: RevealStep[] = [{ typing: 450 }, { wait: 200 }];
-const sample = 'Your morning brief is ready: 3 calls today, the first at 9:30 with Maya.';
-
+const sequence: RevealStep[] = [
+  {
+    typing: 450,
+  },
+  {
+    wait: 200,
+  },
+];
+const sample = onboardingText.yourMorningBriefIsReady3CallsToday;
 function SampleBanner() {
   if (/Win/.test(navigator.platform))
     return (
-      <div className="ob-notify-banner" data-platform="windows" aria-hidden="true">
-        <span className="ob-notify-app">
+      <div class="ob-notify-banner" data-platform="windows" aria-hidden="true">
+        <span class="ob-notify-app">
           <img src="/nod-logo.png" alt="" />
-          <span>Nod</span>
+          <span>{commonText.nod}</span>
           <Ellipsis size={14} />
           <X size={14} />
         </span>
-        <span className="ob-notify-content">
+        <span class="ob-notify-content">
           <img src="/nod-logo.png" alt="" />
-          <span className="ob-notify-text">
-            <strong>Nod</strong>
+          <span class="ob-notify-text">
+            <strong>{commonText.nod}</strong>
             <span>{sample}</span>
           </span>
         </span>
       </div>
     );
   return (
-    <div className="ob-notify-banner" aria-hidden="true">
+    <div class="ob-notify-banner" aria-hidden="true">
       <img src="/nod-logo.png" alt="" />
-      <div className="ob-notify-text">
-        <span className="ob-notify-head">
-          <strong>Nod</strong>
-          <span>now</span>
+      <div class="ob-notify-text">
+        <span class="ob-notify-head">
+          <strong>{commonText.nod}</strong>
+          <span>{onboardingText.now}</span>
         </span>
         <span>{sample}</span>
       </div>
     </div>
   );
 }
-
 export function Notifications(props: StepProps) {
   return desktopSettingsAvailable() ? (
     <DesktopNotifications {...props} />
@@ -60,106 +66,115 @@ export function Notifications(props: StepProps) {
     <BrowserNotifications {...props} />
   );
 }
-
-function DesktopNotifications(props: StepProps) {
+const DesktopNotifications = defineView(function DesktopNotifications(props: StepProps) {
   const native = useDesktopSettings();
-  return (
-    <NotificationsStep
-      {...props}
-      choice={{
-        on: Boolean(native.settings?.notifications),
-        retry: !native.settings,
-        busy: native.busy || native.loading,
-        error: native.error,
-        enable: () =>
-          native.settings ? native.save({ notifications: true }).catch(() => {}) : native.refresh(),
-        dismiss() {},
-      }}
-    />
-  );
-}
-
-function BrowserNotifications(props: StepProps) {
-  const browser = useNotificationChoice(props.ownerId);
-  return (
-    <NotificationsStep
-      {...props}
-      choice={{
-        on: browser.enabled,
-        tab: true,
-        busy: browser.busy,
-        error: browser.error,
-        enable: () => browser.change(true),
-        dismiss: browser.dismiss,
-      }}
-    />
-  );
-}
-
-function NotificationsStep({
-  arrived,
-  onNext,
-  onBack,
-  onSkip,
-  choice,
-}: StepProps & { choice: Choice }) {
-  const { revealed, typing, done, skip } = useReveal(sequence, {
-    enabled: arrived === 'forward',
-  });
-  return (
-    <section className="ob-step ob-notifications" onClick={done ? undefined : skip}>
-      <Messages
-        revealed={revealed}
-        typing={typing}
-        items={[
-          <Bubble>
-            I keep working when you step away, on longer tasks and the jobs you schedule. Can I let
-            you know when something’s ready?
-          </Bubble>,
-        ]}
+  return () => {
+    return (
+      <NotificationsStep
+        {...props}
+        choice={{
+          on: Boolean(native.value.settings?.notifications),
+          retry: !native.value.settings,
+          busy: native.value.busy || native.value.loading,
+          error: native.value.error,
+          enable: () =>
+            native.value.settings
+              ? native.value
+                  .save({
+                    notifications: true,
+                  })
+                  .catch(() => {})
+              : native.value.refresh(),
+          dismiss() {},
+        }}
       />
-      <Rise show={done} className="ob-notify">
-        <SampleBanner />
-      </Rise>
-      <Rise show={done} className="ob-choices">
-        {choice.on ? (
-          <Button autoFocus onClick={onNext}>
-            Continue
-          </Button>
-        ) : (
-          <>
-            <Button
-              variant="secondary"
-              disabled={choice.busy}
-              onClick={() => {
-                choice.dismiss();
-                onSkip?.();
-                onNext();
-              }}
-            >
-              Not now
+    );
+  };
+});
+const BrowserNotifications = defineView(function BrowserNotifications(props: StepProps) {
+  const browser = useNotificationChoice(() => props.ownerId);
+  return () => {
+    return (
+      <NotificationsStep
+        {...props}
+        choice={{
+          on: browser.value.enabled,
+          tab: true,
+          busy: browser.value.busy,
+          error: browser.value.error,
+          enable: () => browser.value.change(true),
+          dismiss: browser.value.dismiss,
+        }}
+      />
+    );
+  };
+});
+const NotificationsStep = defineView(function NotificationsStep(
+  props: StepProps & {
+    choice: Choice;
+  },
+) {
+  const reveal = useReveal(() => ({
+    steps: sequence,
+    options: {
+      enabled: props.arrived === 'forward',
+    },
+  }));
+  return () => {
+    return (
+      <section
+        class="ob-step ob-notifications"
+        onClick={reveal.value.done ? undefined : reveal.value.skip}
+      >
+        <Messages
+          revealed={reveal.value.revealed}
+          typing={reveal.value.typing}
+          items={[<Bubble>{onboardingText.iKeepWorkingWhenYouStepAway}</Bubble>]}
+        />
+        <Rise show={reveal.value.done} className="ob-notify">
+          <SampleBanner />
+        </Rise>
+        <Rise show={reveal.value.done} className="ob-choices">
+          {props.choice.on ? (
+            <Button autofocus onClick={props.onNext}>
+              {commonText.continue}
             </Button>
-            <Button
-              disabled={choice.busy}
-              aria-busy={choice.busy}
-              onClick={() => void choice.enable()}
-            >
-              {choice.retry ? 'Try again' : 'Turn on notifications'}
-            </Button>
-          </>
-        )}
-        {choice.error ? (
-          <p className="ob-choices-error" role="alert" data-analytics-private>
-            {choice.error}
-          </p>
-        ) : (
-          <p className="ob-notify-note">
-            {choice.on ? 'Notifications are on.' : 'No sound.'}
-            {choice.tab && ' Keep this tab open.'} Change it anytime in Settings.
-          </p>
-        )}
-      </Rise>
-      <Footer onBack={onBack} busy={choice.busy} />
-    </section>
-  );
-}
+          ) : (
+            <>
+              <Button
+                variant="secondary"
+                disabled={props.choice.busy}
+                onClick={() => {
+                  props.choice.dismiss();
+                  props.onSkip?.();
+                  props.onNext();
+                }}
+              >
+                {commonText.notNow}
+              </Button>
+              <Button
+                disabled={props.choice.busy}
+                aria-busy={props.choice.busy}
+                onClick={() => void props.choice.enable()}
+              >
+                {props.choice.retry ? commonText.tryAgain : onboardingText.turnOnNotifications}
+              </Button>
+            </>
+          )}
+          {props.choice.error ? (
+            <p class="ob-choices-error" role="alert" data-analytics-private>
+              {props.choice.error}
+            </p>
+          ) : (
+            <p class="ob-notify-note">
+              {props.choice.on ? onboardingText.notificationsAreOn : onboardingText.noSound}
+              {props.choice.tab && onboardingText.keepThisTabOpen}
+              {onboardingText.changeItAnytimeInSettings}
+            </p>
+          )}
+        </Rise>
+        <Footer onBack={props.onBack} busy={props.choice.busy} />
+      </section>
+    );
+  };
+});

@@ -1,14 +1,13 @@
-import { SearchPicker } from './search-picker';
-
+import { workspaceText } from '../strings/workspace';
+import { SearchPicker } from '../design/search-picker';
 const timeZoneLabels = {
-  choose: 'Choose time zone',
-  search: 'Search time zones',
-  placeholder: 'Search city or time zone',
-  clear: 'Clear time zone search',
-  list: 'Time zones',
-  empty: 'No time zones found.',
+  choose: workspaceText.chooseTimeZone,
+  search: workspaceText.searchTimeZones,
+  placeholder: workspaceText.searchCityOrTimeZone,
+  clear: workspaceText.clearTimeZoneSearch,
+  list: workspaceText.timeZones,
+  empty: workspaceText.noTimeZonesFound,
 };
-
 export function TimeZonePicker({
   zones,
   ...props
@@ -22,7 +21,10 @@ export function TimeZonePicker({
   return (
     <SearchPicker
       {...props}
-      options={zones.map((zone) => ({ value: zone, label: zone.replaceAll('_', ' ') }))}
+      options={zones.map((zone) => ({
+        value: zone,
+        label: zone.replaceAll('_', ' '),
+      }))}
       labels={timeZoneLabels}
     />
   );

@@ -1,3 +1,5 @@
+import { commonText } from '../strings/common';
+import { settingsText } from '../strings/settings';
 import {
   Bell,
   Brain,
@@ -7,22 +9,27 @@ import {
   Monitor,
   Settings,
   ShieldCheck,
-} from '../components/icons';
+} from '../design/icons';
 
 export const settingsSections = [
-  { id: 'general', label: 'General', path: '/settings', icon: Settings },
-  { id: 'notifications', label: 'Notifications', path: '/settings/notifications', icon: Bell },
-  { id: 'models', label: 'Models', path: '/settings/models', icon: KeyRound },
-  { id: 'voice', label: 'Voice & audio', path: '/settings/voice', icon: Mic },
-  { id: 'memory', label: 'Memory', path: '/settings/memory', icon: Brain },
-  { id: 'skills', label: 'Skills', path: '/settings/skills', icon: ListChecks },
+  { id: 'general', label: settingsText.general, path: '/settings', icon: Settings },
+  {
+    id: 'notifications',
+    label: settingsText.notifications,
+    path: '/settings/notifications',
+    icon: Bell,
+  },
+  { id: 'models', label: commonText.models, path: '/settings/models', icon: KeyRound },
+  { id: 'voice', label: settingsText.voiceAudio, path: '/settings/voice', icon: Mic },
+  { id: 'memory', label: commonText.memory, path: '/settings/memory', icon: Brain },
+  { id: 'skills', label: commonText.skills, path: '/settings/skills', icon: ListChecks },
   {
     id: 'computer',
-    label: 'Computer use',
+    label: settingsText.computerUse,
     path: '/settings/computer-use',
     icon: Monitor,
   },
-  { id: 'privacy', label: 'Privacy & data', path: '/settings/privacy', icon: ShieldCheck },
+  { id: 'privacy', label: settingsText.privacyData, path: '/settings/privacy', icon: ShieldCheck },
 ] as const;
 
 export function isSettingsPage(path: string) {

@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { commonText } from '../strings/common';
+import { workspaceText } from '../strings/workspace';
+import { setter, onChanges, defineView, ComponentProps } from '../lib/view';
+import { computed, shallowRef } from 'vue';
 import {
   clayCanWear,
   clayCanWearItem,
@@ -15,9 +18,8 @@ import {
 import { botNameLimit } from '../../shared/bots';
 import { clayColors, clayOptions, clayStyleOf, clayStyles } from '../lib/clay-avatar';
 import { ClayAvatar } from './clay-avatar';
-import { Pencil } from './icons';
-import { Button, Dialog, DialogContent, DialogTitle, Notice } from './ui';
-
+import { Pencil } from '../design/icons';
+import { Button, Dialog, DialogContent, DialogTitle, Notice } from '../design/ui';
 const hiddenStyles = new Set(['discarded', 'voxel']);
 const accessorySlots = clayOptions.filter((group) => group.items[0]?.id === 'none');
 const bareAccessories = {
@@ -25,31 +27,13 @@ const bareAccessories = {
   face: 'none' as ClayFaceAccessory,
   body: 'none' as ClayBodyAccessory,
 };
-
 function pickRandom<T>(list: readonly T[]): T {
   return list[Math.floor(Math.random() * list.length)]!;
 }
-
 function toClayDraft(avatar: string, fallback: ClayAvatarConfig): ClayAvatarConfig {
   return parseClayAvatar(avatar) ?? fallback;
 }
-
-export function ClayAvatarDialog({
-  open,
-  mode,
-  title,
-  initialName,
-  canEditName = true,
-  avatar,
-  fallbackAvatar,
-  busy = false,
-  error = '',
-  submitLabel,
-  onClearError,
-  onSubmit,
-  onOpenChange,
-  finalFocus,
-}: {
+export const ClayAvatarDialog = defineView(function ClayAvatarDialog(props: {
   open: boolean;
   mode: 'create' | 'edit';
   title?: string;
@@ -65,281 +49,259 @@ export function ClayAvatarDialog({
   onOpenChange(open: boolean): void;
   finalFocus?: ComponentProps<typeof DialogContent>['finalFocus'];
 }) {
-  const [draft, setDraft] = useState<ClayAvatarConfig>(() => toClayDraft(avatar, fallbackAvatar));
-  const [name, setName] = useState(initialName);
-  const lastWorn = useRef<Record<string, ClayCharacter>>({});
-  const shelved = useRef<{
+  const canEditName = computed(() => props.canEditName ?? true);
+  const busy = computed(() => props.busy ?? false);
+  const error = computed(() => props.error ?? '');
+  const draft = shallowRef<ClayAvatarConfig>(toClayDraft(props.avatar, props.fallbackAvatar));
+  const setDraft = setter(draft);
+  const name = shallowRef(props.initialName);
+
+  const lastWorn = shallowRef<Record<string, ClayCharacter>>({});
+  const shelved = shallowRef<{
     head: ClayHeadAccessory;
     face: ClayFaceAccessory;
     body: ClayBodyAccessory;
   }>(bareAccessories);
-
-  const wasOpen = useRef(false);
-  const nameInput = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (open && !wasOpen.current) {
-      setDraft(toClayDraft(avatar, fallbackAvatar));
-      setName(initialName);
-    }
-    wasOpen.current = open;
-  }, [open, avatar, fallbackAvatar, initialName]);
-
-  useEffect(() => {
-    if (!open || mode !== 'create') return;
-    const frame = requestAnimationFrame(() => nameInput.current?.select());
-    return () => cancelAnimationFrame(frame);
-  }, [open, mode, initialName]);
-
-  const activeStyle = clayStyleOf(draft.character);
-  const offeredStyles = useMemo(
-    () => Object.entries(clayStyles).filter(([id]) => !hiddenStyles.has(id) || id === activeStyle),
-    [activeStyle],
+  const wasOpen = shallowRef(false);
+  const nameInput = shallowRef<HTMLInputElement | null>(null);
+  onChanges(
+    () => [props.open, props.avatar, props.fallbackAvatar, props.initialName],
+    () => {
+      if (props.open && !wasOpen.value) {
+        setDraft(toClayDraft(props.avatar, props.fallbackAvatar));
+        name.value = props.initialName;
+      }
+      wasOpen.value = props.open;
+    },
   );
-  const characters = useMemo(
-    () => (clayOptions[0]?.items ?? []).filter((item) => clayStyleOf(item.id) === activeStyle),
-    [activeStyle],
+  onChanges(
+    () => [props.open, props.mode, props.initialName],
+    () => {
+      if (!props.open || props.mode !== 'create') return;
+      const frame = requestAnimationFrame(() => nameInput.value?.select());
+      return () => cancelAnimationFrame(frame);
+    },
   );
-  const accessories = useMemo(
-    () =>
-      accessorySlots.flatMap((group) =>
-        group.items
-          .slice(1)
-          .filter((item) => clayCanWearItem(draft.character, item.id))
-          .map((item) => ({
-            key: group.key as 'head' | 'face' | 'body',
-            id: item.id,
-            label: item.label,
-          })),
-      ),
-    [draft.character],
+  const activeStyle = computed(() => clayStyleOf(draft.value.character));
+  const offeredStyles = computed(() =>
+    Object.entries(clayStyles).filter(([id]) => !hiddenStyles.has(id) || id === activeStyle.value),
   );
-
-  const selectStyle = (nextStyle: string) => {
-    if (nextStyle === activeStyle) return;
-    lastWorn.current[activeStyle] = draft.character;
-    const styleItems = (clayOptions[0]?.items ?? []).filter(
-      (item) => clayStyleOf(item.id) === nextStyle,
-    );
-    const nextCharacter = (lastWorn.current[nextStyle] ??
-      styleItems[0]?.id ??
-      'blob') as ClayCharacter;
-    const next: ClayAvatarConfig = { ...draft, character: nextCharacter };
-    if (clayCanWear(draft.character) && !clayCanWear(nextCharacter)) {
-      shelved.current = { head: draft.head, face: draft.face, body: draft.body };
-      Object.assign(next, bareAccessories);
-    } else if (!clayCanWear(draft.character) && clayCanWear(nextCharacter)) {
-      Object.assign(next, shelved.current);
-    }
-    setDraft(clayFitAccessories(next));
-  };
-
-  const shuffle = () => {
-    const color = pickRandom(clayColors).id as ClayColor;
-    const character = pickRandom(characters).id as ClayCharacter;
-    const next: ClayAvatarConfig = { color, character, ...bareAccessories };
-    if (accessories.length > 0 && Math.random() < 0.6) {
-      const picked = pickRandom(accessories);
-      if (picked.key === 'head') next.head = picked.id as ClayHeadAccessory;
-      else if (picked.key === 'face') next.face = picked.id as ClayFaceAccessory;
-      else next.body = picked.id as ClayBodyAccessory;
-    }
-    setDraft(next);
-  };
-
-  const hasAccessory = draft.head !== 'none' || draft.face !== 'none' || draft.body !== 'none';
-  const trimmedName = name.trim();
-  const canSubmit = !busy && (!canEditName || trimmedName.length > 0);
-  const heading = title ?? (mode === 'create' ? 'Style your Nod' : `Edit ${initialName}`);
-  const primaryLabel =
-    submitLabel ??
-    (busy ? (mode === 'create' ? 'Creating…' : 'Saving…') : mode === 'create' ? 'Create' : 'Save');
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent
-        className="clay-dialog"
-        aria-describedby={undefined}
-        finalFocus={finalFocus}
-        initialFocus={
-          mode === 'create'
-            ? undefined
-            : () => document.querySelector<HTMLElement>('.dialog-content.clay-dialog')
-        }
-      >
-        <form
-          className="clay-dialog-form"
-          autoComplete="off"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!canSubmit) return;
-            void onSubmit({
-              name: canEditName ? trimmedName : initialName,
-              avatar: formatClayAvatar(draft),
-            });
-          }}
+  const characters = computed(() =>
+    (clayOptions[0]?.items ?? []).filter((item) => clayStyleOf(item.id) === activeStyle.value),
+  );
+  const accessories = computed(() =>
+    accessorySlots.flatMap((group) =>
+      group.items
+        .slice(1)
+        .filter((item) => clayCanWearItem(draft.value.character, item.id))
+        .map((item) => ({
+          key: group.key as 'head' | 'face' | 'body',
+          id: item.id,
+          label: item.label,
+        })),
+    ),
+  );
+  return () => {
+    const selectStyle = (nextStyle: string) => {
+      if (nextStyle === activeStyle.value) return;
+      lastWorn.value[activeStyle.value] = draft.value.character;
+      const styleItems = (clayOptions[0]?.items ?? []).filter(
+        (item) => clayStyleOf(item.id) === nextStyle,
+      );
+      const nextCharacter = (lastWorn.value[nextStyle] ??
+        styleItems[0]?.id ??
+        'blob') as ClayCharacter;
+      const next: ClayAvatarConfig = {
+        ...draft.value,
+        character: nextCharacter,
+      };
+      if (clayCanWear(draft.value.character) && !clayCanWear(nextCharacter)) {
+        shelved.value = {
+          head: draft.value.head,
+          face: draft.value.face,
+          body: draft.value.body,
+        };
+        Object.assign(next, bareAccessories);
+      } else if (!clayCanWear(draft.value.character) && clayCanWear(nextCharacter)) {
+        Object.assign(next, shelved.value);
+      }
+      setDraft(clayFitAccessories(next));
+    };
+    const shuffle = () => {
+      const color = pickRandom(clayColors).id as ClayColor;
+      const character = pickRandom(characters.value).id as ClayCharacter;
+      const next: ClayAvatarConfig = {
+        color,
+        character,
+        ...bareAccessories,
+      };
+      if (accessories.value.length > 0 && Math.random() < 0.6) {
+        const picked = pickRandom(accessories.value);
+        if (picked.key === 'head') next.head = picked.id as ClayHeadAccessory;
+        else if (picked.key === 'face') next.face = picked.id as ClayFaceAccessory;
+        else next.body = picked.id as ClayBodyAccessory;
+      }
+      setDraft(next);
+    };
+    const hasAccessory =
+      draft.value.head !== 'none' || draft.value.face !== 'none' || draft.value.body !== 'none';
+    const trimmedName = name.value.trim();
+    const canSubmit = !busy.value && (!canEditName.value || trimmedName.length > 0);
+    const heading =
+      props.title ??
+      (props.mode === 'create' ? workspaceText.styleYourNod : `Edit ${props.initialName}`);
+    const primaryLabel =
+      props.submitLabel ??
+      (busy.value
+        ? props.mode === 'create'
+          ? commonText.creating
+          : commonText.saving
+        : props.mode === 'create'
+          ? workspaceText.create
+          : commonText.save);
+    return (
+      <Dialog open={props.open} onOpenChange={(next) => !busy.value && props.onOpenChange(next)}>
+        <DialogContent
+          className="clay-dialog"
+          aria-describedby={undefined}
+          finalFocus={props.finalFocus}
+          initialFocus={
+            props.mode === 'create'
+              ? undefined
+              : () => document.querySelector<HTMLElement>('.dialog-content.clay-dialog')
+          }
         >
-          <div className="clay-dialog-head">
-            <DialogTitle>{heading}</DialogTitle>
-          </div>
-
-          <div className="clay-dialog-body">
-            <div className="clay-dialog-preview">
-              <ClayAvatar
-                config={draft}
-                state="idle"
-                size={212}
-                ground
-                pokeable
-                title="Click to poke"
-              />
-              {canEditName ? (
-                <div className="clay-dialog-name-field">
-                  <label className="clay-dialog-name-box">
-                    <input
-                      ref={nameInput}
-                      className="clay-dialog-name-input"
-                      type="text"
-                      value={name}
-                      placeholder="Give it a name"
-                      spellCheck={false}
-                      maxLength={botNameLimit}
-                      disabled={busy}
-                      autoFocus={mode === 'create'}
-                      aria-label="Name"
-                      aria-describedby={mode === 'create' ? 'clay-dialog-name-hint' : undefined}
-                      onChange={(event) => {
-                        setName(event.target.value);
-                        onClearError?.();
-                      }}
-                    />
-                    <Pencil className="clay-dialog-name-icon" size={16} aria-hidden="true" />
-                  </label>
-                  {mode === 'create' && (
-                    <span id="clay-dialog-name-hint" className="clay-dialog-name-hint">
-                      Type to rename. You can change it anytime.
-                    </span>
-                  )}
-                </div>
-              ) : (
-                <span className="clay-dialog-name">{initialName}</span>
-              )}
-              {error && <Notice kind="error">{error}</Notice>}
+          <form
+            class="clay-dialog-form"
+            autocomplete="off"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!canSubmit) return;
+              void props.onSubmit({
+                name: canEditName.value ? trimmedName : props.initialName,
+                avatar: formatClayAvatar(draft.value),
+              });
+            }}
+          >
+            <div class="clay-dialog-head">
+              <DialogTitle>{heading}</DialogTitle>
             </div>
 
-            <div className="clay-dialog-options">
-              <fieldset className="clay-group">
-                <legend className="sr-only">Color</legend>
-                <div className="clay-swatches">
-                  {clayColors.map((entry) => (
-                    <label key={entry.id} className="clay-swatch" title={entry.label}>
+            <div class="clay-dialog-body">
+              <div class="clay-dialog-preview">
+                <ClayAvatar
+                  config={draft.value}
+                  state="idle"
+                  size={212}
+                  ground
+                  pokeable
+                  title={workspaceText.clickToPoke}
+                />
+                {canEditName.value ? (
+                  <div class="clay-dialog-name-field">
+                    <label class="clay-dialog-name-box">
                       <input
-                        type="radio"
-                        name="clay-color"
-                        value={entry.id}
-                        checked={draft.color === entry.id}
-                        onChange={() => setDraft((current) => ({ ...current, color: entry.id }))}
-                      />
-                      <i style={{ background: entry.base }} />
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-
-              <fieldset className="clay-group">
-                <legend className="sr-only">Character</legend>
-                <div className="clay-group-head">
-                  <div className="clay-segmented" role="radiogroup" aria-label="Style">
-                    {offeredStyles.map(([id, label]) => (
-                      <label key={id} className="clay-segment">
-                        <input
-                          type="radio"
-                          name="clay-style"
-                          value={id}
-                          checked={activeStyle === id}
-                          onChange={() => selectStyle(id)}
-                        />
-                        <span>{label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-                <div className="clay-tiles">
-                  {characters.map((item) => (
-                    <label key={item.id} className="clay-tile" title={item.label}>
-                      <input
-                        type="radio"
-                        name="clay-character"
-                        value={item.id}
-                        checked={draft.character === item.id}
-                        onChange={() =>
-                          setDraft((current) => ({
-                            ...current,
-                            character: item.id as ClayCharacter,
-                          }))
+                        ref={nameInput}
+                        class="clay-dialog-name-input"
+                        type="text"
+                        value={name.value}
+                        placeholder={workspaceText.giveItAName}
+                        spellcheck={false}
+                        maxlength={botNameLimit}
+                        disabled={busy.value}
+                        autofocus={props.mode === 'create'}
+                        aria-label={commonText.name}
+                        aria-describedby={
+                          props.mode === 'create' ? 'clay-dialog-name-hint' : undefined
                         }
+                        onInput={(event) => {
+                          name.value = (event.currentTarget as HTMLInputElement).value;
+                          props.onClearError?.();
+                        }}
                       />
-                      <span className="clay-tile-canvas">
-                        <ClayAvatar
-                          config={{
-                            ...draft,
-                            ...bareAccessories,
-                            character: item.id as ClayCharacter,
-                          }}
-                          animated={false}
-                          size={50}
-                        />
-                      </span>
+                      <Pencil className="clay-dialog-name-icon" size={16} aria-hidden="true" />
                     </label>
-                  ))}
-                </div>
-              </fieldset>
+                    {props.mode === 'create' && (
+                      <span id="clay-dialog-name-hint" class="clay-dialog-name-hint">
+                        {workspaceText.typeToRenameYouCanChangeIt}
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <span class="clay-dialog-name">{props.initialName}</span>
+                )}
+                {error.value && <Notice kind="error">{error.value}</Notice>}
+              </div>
 
-              {clayCanWear(draft.character) && (
-                <fieldset className="clay-group">
-                  <legend className="clay-group-label">Accessories</legend>
-                  <div className="clay-tiles">
-                    <label className="clay-tile" title="None">
-                      <input
-                        type="radio"
-                        name="clay-accessory"
-                        value="none"
-                        checked={!hasAccessory}
-                        onChange={() => setDraft((current) => ({ ...current, ...bareAccessories }))}
-                      />
-                      <span className="clay-tile-canvas">
-                        <ClayAvatar
-                          config={{ ...draft, ...bareAccessories }}
-                          animated={false}
-                          ghost
-                          size={50}
-                        />
-                      </span>
-                    </label>
-                    {accessories.map((acc) => (
-                      <label key={`${acc.key}-${acc.id}`} className="clay-tile" title={acc.label}>
+              <div class="clay-dialog-options">
+                <fieldset class="clay-group">
+                  <legend class="sr-only">{workspaceText.color}</legend>
+                  <div class="clay-swatches">
+                    {clayColors.map((entry) => (
+                      <label key={entry.id} class="clay-swatch" title={entry.label}>
                         <input
                           type="radio"
-                          name="clay-accessory"
-                          value={acc.id}
-                          checked={draft[acc.key] === acc.id}
-                          onChange={() =>
+                          name="clay-color"
+                          value={entry.id}
+                          checked={draft.value.color === entry.id}
+                          onInput={() =>
                             setDraft((current) => ({
                               ...current,
-                              ...bareAccessories,
-                              [acc.key]: acc.id,
+                              color: entry.id,
                             }))
                           }
                         />
-                        <span className="clay-tile-canvas">
+                        <i
+                          style={{
+                            background: entry.base,
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+
+                <fieldset class="clay-group">
+                  <legend class="sr-only">{workspaceText.character}</legend>
+                  <div class="clay-group-head">
+                    <div class="clay-segmented" role="radiogroup" aria-label={workspaceText.style}>
+                      {offeredStyles.value.map(([id, label]) => (
+                        <label key={id} class="clay-segment">
+                          <input
+                            type="radio"
+                            name="clay-style"
+                            value={id}
+                            checked={activeStyle.value === id}
+                            onInput={() => selectStyle(id)}
+                          />
+                          <span>{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                  <div class="clay-tiles">
+                    {characters.value.map((item) => (
+                      <label key={item.id} class="clay-tile" title={item.label}>
+                        <input
+                          type="radio"
+                          name="clay-character"
+                          value={item.id}
+                          checked={draft.value.character === item.id}
+                          onInput={() =>
+                            setDraft((current) => ({
+                              ...current,
+                              character: item.id as ClayCharacter,
+                            }))
+                          }
+                        />
+                        <span class="clay-tile-canvas">
                           <ClayAvatar
                             config={{
-                              ...draft,
+                              ...draft.value,
                               ...bareAccessories,
-                              [acc.key]: acc.id,
+                              character: item.id as ClayCharacter,
                             }}
                             animated={false}
-                            ghost
                             size={50}
                           />
                         </span>
@@ -347,20 +309,82 @@ export function ClayAvatarDialog({
                     ))}
                   </div>
                 </fieldset>
-              )}
-            </div>
-          </div>
 
-          <div className="clay-dialog-foot">
-            <Button type="button" variant="ghost" disabled={busy} onClick={shuffle}>
-              Shuffle
-            </Button>
-            <Button type="submit" disabled={!canSubmit}>
-              {primaryLabel}
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
+                {clayCanWear(draft.value.character) && (
+                  <fieldset class="clay-group">
+                    <legend class="clay-group-label">{workspaceText.accessories}</legend>
+                    <div class="clay-tiles">
+                      <label class="clay-tile" title={commonText.none}>
+                        <input
+                          type="radio"
+                          name="clay-accessory"
+                          value="none"
+                          checked={!hasAccessory}
+                          onInput={() =>
+                            setDraft((current) => ({
+                              ...current,
+                              ...bareAccessories,
+                            }))
+                          }
+                        />
+                        <span class="clay-tile-canvas">
+                          <ClayAvatar
+                            config={{
+                              ...draft.value,
+                              ...bareAccessories,
+                            }}
+                            animated={false}
+                            ghost
+                            size={50}
+                          />
+                        </span>
+                      </label>
+                      {accessories.value.map((acc) => (
+                        <label key={`${acc.key}-${acc.id}`} class="clay-tile" title={acc.label}>
+                          <input
+                            type="radio"
+                            name="clay-accessory"
+                            value={acc.id}
+                            checked={draft.value[acc.key] === acc.id}
+                            onInput={() =>
+                              setDraft((current) => ({
+                                ...current,
+                                ...bareAccessories,
+                                [acc.key]: acc.id,
+                              }))
+                            }
+                          />
+                          <span class="clay-tile-canvas">
+                            <ClayAvatar
+                              config={{
+                                ...draft.value,
+                                ...bareAccessories,
+                                [acc.key]: acc.id,
+                              }}
+                              animated={false}
+                              ghost
+                              size={50}
+                            />
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
+              </div>
+            </div>
+
+            <div class="clay-dialog-foot">
+              <Button type="button" variant="ghost" disabled={busy.value} onClick={shuffle}>
+                {workspaceText.shuffle}
+              </Button>
+              <Button type="submit" disabled={!canSubmit}>
+                {primaryLabel}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    );
+  };
+});

@@ -1,0 +1,21 @@
+export const approvalsText = {
+  no: 'No',
+  skipThisStep: 'Skip this step',
+  stopTheTask: 'Stop the task',
+  approve: 'Approve',
+
+  beforeTryingAgain: 'before trying again.',
+  cancelled: 'Cancelled',
+  cardSecurityCode: 'Card security code',
+  didntConfirmItAndNodWontRetry: ' didn’t confirm it, and Nod won’t retry it. Check ',
+  mayHaveRun: 'May have run',
+  notRun: 'Not run',
+  onlyTheStartIsShownTheRest: 'Only the start is shown. The rest is included too.',
+  sendThe3Or4DigitCode: 'Send the 3- or 4-digit code from your card by itself in the message box.',
+  sent: 'Sent',
+  taskStopped: 'Task stopped',
+  theApp: 'The app',
+  theApp2: 'the app',
+  thisCanNoLongerBeAnsweredHere: 'This can no longer be answered here.',
+  waitingForASecurityCode: 'Waiting for a security code',
+} as const;

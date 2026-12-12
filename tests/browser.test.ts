@@ -6138,7 +6138,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -6192,12 +6192,12 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
             : {}),
         });
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { BrowserHandoff } = await import('./src/web/components/browser-handoff.tsx');
-      const root = createRoot(document.querySelector('#root'));
+      const root = mountView(document.querySelector('#root'));
       try {
-        await act(async () => root.render(createElement(BrowserHandoff, { turnId: 'synthetic-turn' })));
+        await act(async () => root.render(h(BrowserHandoff, { turnId: 'synthetic-turn' })));
         const frame = document.querySelector('.browser-handoff-screen img');
         assert.equal(frame.src, 'blob:synthetic-browser-frame');
         Object.defineProperty(frame, 'naturalWidth', { value: 100 });
@@ -6423,7 +6423,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         copiedText = 'Stale selected text';
         let releaseClosedCopy;
         copyResponseGate = new Promise(resolve => { releaseClosedCopy = resolve; });
-        await act(async () => root.render(createElement(BrowserHandoff, { key: 'closed-state', turnId: 'closed-state' })));
+        await act(async () => root.render(h(BrowserHandoff, { key: 'closed-state', turnId: 'closed-state' })));
         const closedFrame = document.querySelector('.browser-handoff-screen img');
         await act(async () => closedFrame.dispatchEvent(new Event('load')));
         screen = document.querySelector('.browser-handoff-screen');
@@ -6447,7 +6447,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         copiedText = 'Stale selected text';
         let releaseStaleCopy;
         copyResponseGate = new Promise(resolve => { releaseStaleCopy = resolve; });
-        await act(async () => root.render(createElement(BrowserHandoff, { key: 'stale-native', turnId: 'stale-native' })));
+        await act(async () => root.render(h(BrowserHandoff, { key: 'stale-native', turnId: 'stale-native' })));
         const staleNativeFrame = document.querySelector('.browser-handoff-screen img');
         await act(async () => staleNativeFrame.dispatchEvent(new Event('load')));
         screen = document.querySelector('.browser-handoff-screen');
@@ -6456,7 +6456,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.deepEqual(received, [{ type: 'copy' }]);
         const staleNativeWrite = nativeWrites.at(-1);
         const staleNativeSignal = delayedCopySignal;
-        await act(async () => root.render(createElement('div')));
+        await act(async () => root.render(h('div')));
         assert.equal(staleNativeSignal.aborted, true);
         releaseStaleCopy();
         copyResponseGate = undefined;
@@ -6467,7 +6467,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         navigator.clipboard.write = undefined;
         let releaseStaleFallback;
         copyResponseGate = new Promise(resolve => { releaseStaleFallback = resolve; });
-        await act(async () => root.render(createElement(BrowserHandoff, { key: 'stale-fallback', turnId: 'stale-fallback' })));
+        await act(async () => root.render(h(BrowserHandoff, { key: 'stale-fallback', turnId: 'stale-fallback' })));
         const staleFallbackFrame = document.querySelector('.browser-handoff-screen img');
         await act(async () => staleFallbackFrame.dispatchEvent(new Event('load')));
         screen = document.querySelector('.browser-handoff-screen');
@@ -6475,7 +6475,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(await key('c', { metaKey: true }), true);
         assert.deepEqual(received, [{ type: 'copy' }]);
         const staleFallbackSignal = delayedCopySignal;
-        await act(async () => root.render(createElement('div')));
+        await act(async () => root.render(h('div')));
         assert.equal(staleFallbackSignal.aborted, true);
         releaseStaleFallback();
         copyResponseGate = undefined;
@@ -6502,7 +6502,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -6578,16 +6578,16 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(path, '/api/speech/preview');
         return new Promise(resolve => requests.push({ options, resolve }));
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { VoiceSettings } = await import('./src/web/components/voice-settings.tsx');
       const { SettingsDraftContext } = await import('./src/web/components/settings-drafts.tsx');
       const drafts = new Map();
       const register = draft => { drafts.set(draft.id, draft); return () => { if (drafts.get(draft.id)?.revision === draft.revision) drafts.delete(draft.id); }; };
-      let root = createRoot(document.querySelector('#root'));
+      let root = mountView(document.querySelector('#root'));
       let mounted = true;
       const onBusyChange = value => busy.push(value);
-      const render = () => act(async () => root.render(createElement(SettingsDraftContext.Provider, { value: register }, createElement(VoiceSettings, { onBusyChange }))));
+      const render = () => act(async () => root.render(h(SettingsDraftContext.Provider, { value: register }, h(VoiceSettings, { onBusyChange }))));
       const settle = async check => {
         for (let i = 0; i < 100 && !check(); i++)
           await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
@@ -6596,7 +6596,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       const trigger = () => document.querySelector('.voice-picker-trigger');
       const dialog = label => [...document.querySelectorAll('[role="dialog"]')].find(element =>
         element.getAttribute('aria-labelledby')?.split(/\s+/).some(id => document.getElementById(id)?.textContent === label));
-      const picker = () => document.querySelector('[role="menu"][aria-label="Choose voice"]');
+      const picker = () => document.querySelector('[role="dialog"][aria-label="Choose voice"]');
       const close = async () => {
         await act(async () => picker().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
         await settle(() => !picker());
@@ -6734,7 +6734,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await act(async () => root.unmount());
         mounted = false;
         released(players[3], fourthUrl);
-        root = createRoot(document.querySelector('#root'));
+        root = mountView(document.querySelector('#root'));
         mounted = true;
         await render();
         await settle(() => trigger());
@@ -6746,7 +6746,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await resolve(9);
         assert.equal(players.length, 4);
         assert.deepEqual(writes, [{ speechVoice: 'local:pf_dora' }]);
-        root = createRoot(document.querySelector('#root'));
+        root = mountView(document.querySelector('#root'));
         mounted = true;
         await render();
         await settle(() => trigger());
@@ -6936,7 +6936,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        localStorage: dom.window.localStorage, IS_REACT_ACT_ENVIRONMENT: true,
+        localStorage: dom.window.localStorage,
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
       });
@@ -6986,8 +6986,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         onFeatureFlags() { return () => {}; },
         onSurveysLoaded() { return () => {}; },
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { AnswerChoices } = await import('./src/web/components/answer-choices.tsx');
       const { setRequestAccount } = await import('./src/web/lib/api.ts');
       const { setAnalyticsClient, configureAnalytics, captureAnalytics } = await import('./src/web/lib/analytics.ts');
@@ -7012,7 +7012,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       assert.equal(localStorage.getItem('lastSeenSurveyDate'), null);
       consent(true);
       const container = document.querySelector('#root');
-      const root = createRoot(container);
+      const root = mountView(container);
       const pending = [];
       const mount = async (id, multiple = false, count = 2) => {
         const choices = {
@@ -7023,7 +7023,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
             description: 'PRIVATE_DESCRIPTION_' + index,
           })),
         };
-        await act(() => root.render(createElement(AnswerChoices, {
+        await act(() => root.render(h(AnswerChoices, {
           key: id, choices, question: { id: 'PRIVATE_QUESTION_' + id, text: 'PRIVATE_QUESTION_TEXT' },
           title: 'PRIVATE_QUESTION_TEXT',
           onAnswer: (text, selection) => new Promise((resolve, reject) => pending.push({ text, selection, resolve, reject })),
@@ -7242,7 +7242,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       const beforeCard = sent.length;
       const beforeSurveyDate = localStorage.getItem('lastSeenSurveyDate');
       await visible(false);
-      await act(() => root.render(createElement(SurveyCard)));
+      await act(() => root.render(h(SurveyCard)));
       assert.equal(card(), null);
       await act(() => consent(true));
       assert.ok(card().hasAttribute('data-analytics-private'));
@@ -7278,7 +7278,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       await act(() => root.render(null));
       client.surveys = [{ id: '0190c1a2-0000-7000-8000-00000000000d', type: 'api', questions }];
       const beforeDismiss = sent.length;
-      await act(() => root.render(createElement(SurveyCard)));
+      await act(() => root.render(h(SurveyCard)));
       await act(() => card().querySelector('.survey-scale-option').click());
       await write(card().querySelector('textarea'), 'PRIVATE_UNSENT_REASON');
       await act(() => card().querySelector('.survey-card-close').click());
@@ -7292,7 +7292,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       await act(() => root.render(null));
       client.surveys = [{ id: '0190c1a2-0000-7000-8000-00000000000e', type: 'api', questions }];
       const beforeWhole = sent.length;
-      await act(() => root.render(createElement(SurveyCard)));
+      await act(() => root.render(h(SurveyCard)));
       await act(() => card().querySelector('.survey-card-close').click());
       const unanswered = sent.slice(beforeWhole);
       assert.deepEqual(unanswered.map(item => item.event), ['survey shown', 'survey dismissed']);
@@ -7305,7 +7305,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         questions: [...questions, { id: followup, type: 'open', question: 'Synthetic follow-up', optional: true }],
       }];
       const beforeNext = sent.length;
-      await act(() => root.render(createElement(SurveyCard)));
+      await act(() => root.render(h(SurveyCard)));
       await act(() => card().querySelectorAll('.survey-scale-option')[8].click());
       await write(card().querySelector('textarea'), 'Synthetic intermediate answer');
       assert.equal(sent.length, beforeNext + 2);
@@ -7323,19 +7323,19 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       await act(() => root.render(null));
       client.surveys = [{ id: survey, type: 'api', current_iteration: null, questions }];
       await act(() => configureAnalytics({ ...configuration, surveys: true, seenSurveys: [survey] }, 'web'));
-      await act(() => root.render(createElement(SurveyCard)));
+      await act(() => root.render(h(SurveyCard)));
       assert.equal(card(), null);
       await act(() => root.render(null));
       client.surveys = [{ id: survey, type: 'api', current_iteration: 2, questions }];
-      await act(() => root.render(createElement(SurveyCard)));
+      await act(() => root.render(h(SurveyCard)));
       assert.ok(card());
       assert.equal(seenRequests.at(-1), survey + '_2');
       await act(() => root.render(null));
-      await act(() => root.render(createElement(SurveyCard)));
+      await act(() => root.render(h(SurveyCard)));
       assert.equal(card(), null);
       await act(() => root.render(null));
       client.surveys = [{ id: survey, type: 'api', current_iteration: 3, questions }];
-      await act(() => root.render(createElement(SurveyCard)));
+      await act(() => root.render(h(SurveyCard)));
       await act(() => card().querySelector('.survey-card-close').click());
       client.surveys = [{ id: survey, type: 'api', current_iteration: 4, questions }];
       await act(() => configureAnalytics({ ...configuration, surveys: true, seenSurveys: [survey, survey + '_2', survey + '_3'] }, 'web'));
@@ -7343,7 +7343,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       await act(() => root.render(null));
       consent(true);
       client.deferSurveys = true;
-      await act(() => root.render(createElement(SurveyCard)));
+      await act(() => root.render(h(SurveyCard)));
       assert.equal(card(), null);
       assert.ok(client.surveyCallbacks.length);
       await act(() => consent(true, false));
@@ -7407,7 +7407,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         window: dom.window,
         document: dom.window.document,
         localStorage: dom.window.localStorage,
-        IS_REACT_ACT_ENVIRONMENT: true,
+
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -7513,8 +7513,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           );
         });
       };
-      const { createElement, useState, StrictMode, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, shallowRef, Fragment, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { Composer } = await import('./src/web/components/composer.tsx');
       const { MessageBubble } = await import('./src/web/components/message.tsx');
       const { parseComposerMarkdown } = await import('./src/web/lib/composer-markdown.ts');
@@ -7531,16 +7531,18 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       const setDrafts = (value) => {
         drafts = value;
       };
-      function Fixture({ draftKey } = {}) {
-        const [text, setText] = useState(draftKey ? '' : 'Synthetic review request');
-        const [active, setActive] = useState(true);
+      const Fixture=defineComponent((props)=>{
+        const textState=shallowRef(props.draftKey?'':'Synthetic review request');
+        const setText=value=>{textState.value=typeof value==='function'?value(textState.value):value};
+        const activeState=shallowRef(true);const setActive=value=>activeState.value=value;
+        return ()=>{ const {draftKey}=props;const text=textState.value,active=activeState.value;
         changeActive = setActive;
         currentText = text;
         replaceText = setText;
-        return createElement(
+        return h(
           ArtifactDrawerContext.Provider,
           { value: { selectedId: null, open: (...args) => opened.push(args), setDrafts } },
-          createElement(Composer, {
+          h(Composer, {
             draftKey,
             active,
             ready: true,
@@ -7555,8 +7557,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
             },
           }),
         );
-      }
-      let root = createRoot(document.getElementById('root'));
+      }},{props:['draftKey']});
+      let root = mountView(document.getElementById('root'));
       const settle = async (check) => {
         for (let i = 0; i < 100 && !check(); i++)
           await act(async () => {
@@ -7638,7 +7640,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       let closed = false;
       try {
         localStorage.setItem('nod.send-with-enter', 'false');
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Fixture))));
+        await act(async () => root.render(h(Fragment, null, h(Fixture))));
         await settle(() => document.querySelector('[contenteditable]'));
         const jsonPaste = [
           '[',
@@ -7685,10 +7687,10 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         };
         const displayHost = document.createElement('div');
         document.body.append(displayHost);
-        const displayRoot = createRoot(displayHost);
+        const displayRoot = mountView(displayHost);
         const assertVisiblePaste = async (sent, expected) => {
           assert.equal(typeof sent.displayText, 'string');
-          await act(async () => displayRoot.render(createElement(MessageBubble, {
+          await act(async () => displayRoot.render(h(MessageBubble, {
             message: {
               id: 'synthetic-pasted-message',
               role: 'user',
@@ -7892,17 +7894,17 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await act(async () => root.unmount());
         closed = true;
         const literalDraftKey = 'synthetic-owner.literal-paste';
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         closed = false;
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Fixture, { draftKey: literalDraftKey }))));
+        await act(async () => root.render(h(Fragment, null, h(Fixture, { draftKey: literalDraftKey }))));
         await settle(() => document.querySelector('[contenteditable]'));
         await paste(jsonPaste);
         await settle(() => JSON.parse(localStorage.getItem(literalDraftKey) ?? 'null')?.text === jsonPaste);
         await act(async () => root.unmount());
         closed = true;
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         closed = false;
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Fixture, { draftKey: literalDraftKey }))));
+        await act(async () => root.render(h(Fragment, null, h(Fixture, { draftKey: literalDraftKey }))));
         await settle(() => document.querySelector('[contenteditable]').textContent.includes('__init__'));
         await submit();
         assert.equal(sends.at(-1).text, jsonPaste);
@@ -7911,9 +7913,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         closed = true;
         const typedDraftKey = 'synthetic-owner.typed-literal-draft';
         const typedDraft = '  __init__ _legacy_ <after> ada@example.test {"note":"*priority*"}';
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         closed = false;
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Fixture, { draftKey: typedDraftKey }))));
+        await act(async () => root.render(h(Fragment, null, h(Fixture, { draftKey: typedDraftKey }))));
         await settle(() => document.querySelector('[contenteditable]'));
         await act(async () => {
           const field = document.querySelector('[contenteditable]');
@@ -7928,9 +7930,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await act(async () => root.unmount());
         assert.equal(JSON.parse(localStorage.getItem(typedDraftKey)).text, typedDraft);
         closed = true;
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         closed = false;
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Fixture, { draftKey: typedDraftKey }))));
+        await act(async () => root.render(h(Fragment, null, h(Fixture, { draftKey: typedDraftKey }))));
         await settle(() => currentText === typedDraft && document.querySelector('[contenteditable]')?.textContent === typedDraft);
         await submit();
         assert.equal(sends.at(-1).text, typedDraft);
@@ -7940,9 +7942,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         displayHost.remove();
         await act(async () => root.unmount());
         closed = true;
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         closed = false;
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Fixture))));
+        await act(async () => root.render(h(Fragment, null, h(Fixture))));
         await settle(() => document.querySelector('[contenteditable]'));
         sends.length = 0;
         result = { sent: false, restoreText: true };
@@ -8141,9 +8143,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         holdRenewals = true;
         const beforeRenewal = renewals.length;
         localStorage.setItem('synthetic-owner.thread', JSON.stringify({ version: 1, text: 'Restored synthetic request', reply: null, attachments: restoredFiles, missing: [] }));
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         closed = false;
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Fixture, { draftKey: 'synthetic-owner.thread' }))));
+        await act(async () => root.render(h(Fragment, null, h(Fixture, { draftKey: 'synthetic-owner.thread' }))));
         await settle(() => renewals.length > beforeRenewal);
         const restoredRenewal = renewals.at(-1);
         assert.equal(restoredRenewal.options.signal.aborted, false);
@@ -8368,9 +8370,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(afterUnmount.track.stopped, true);
         assert.equal(recorders.length, 7);
         speechFormat = undefined;
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         closed = false;
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Fixture))));
+        await act(async () => root.render(h(Fragment, null, h(Fixture))));
         await settle(() => document.querySelector('[aria-label="Record an audio message"]'));
         const beforeDiscovery = microphoneRequests.length;
         await microphoneSettings();
@@ -8475,8 +8477,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(sends.at(-1).recording.type, 'audio/wav');
         assert.equal(revoked.filter((url) => url === priorClip).length, 1);
         await act(async () => root.unmount());
-        root = createRoot(document.getElementById('root'));
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Fixture))));
+        root = mountView(document.getElementById('root'));
+        await act(async () => root.render(h(Fragment, null, h(Fixture))));
         await settle(() => document.querySelector('[aria-label="Record an audio message"]'));
         await click('Record an audio message');
         assert.deepEqual(microphoneRequests.at(-1).constraints.audio.deviceId, { exact: 'usb' });
@@ -8699,10 +8701,10 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           messages: [{ id: 'synthetic-assistant', role: 'assistant', text: 'Synthetic conversation', attachments: [], turnId: null, createdAt: '2026-10-26T12:00:00Z' }],
         };
         let chatRefreshes = 0;
-        const renderChat = () => act(async () => root.render(createElement(Chat, {
+        const renderChat = () => act(async () => root.render(h(Chat, {
           ownerId: 'synthetic-owner', state: chatState, streams: {}, refresh: async () => { chatRefreshes++; },
         })));
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         speechFormat = undefined;
         await renderChat();
         await settle(() => document.querySelector('[aria-label="Record an audio message"]:not(:disabled)'));
@@ -8779,7 +8781,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           pageDataCache.clear();
           localStorage.setItem(chatDraftKey, JSON.stringify({ version: 1, missing: [], attachments: [], reply: null, ...draft }));
           chatState = { ...chatState, messages: [{ ...question, answerChoicesPending: pending }], pendingAnswerChoiceMessageIds: pending ? [question.id] : [] };
-          root = createRoot(document.getElementById('root'));
+          root = mountView(document.getElementById('root'));
           await renderChat();
           await settle(() => draft.text.split('\n').every(line => document.querySelector('[contenteditable]')?.textContent.includes(line)));
           await settle(() => !document.querySelector('[aria-label="Send message"]').disabled);
@@ -8862,7 +8864,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -8896,8 +8898,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
             : Response.json({ messageId: message.clientMessageId, turnId: 'synthetic-duplicate-turn' });
         return new Promise((resolve, reject) => releases.push({ resolve, reject }));
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { Chat } = await import('./src/web/pages/chat.tsx');
       const ids = [
         '00000000-0000-4000-8000-000000000701',
@@ -8918,8 +8920,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         threadId: 'synthetic-thread', turns: [], activity: [], tasks: [],
         verificationRequests: [], configuration: { llmReady: true }, messages,
       };
-      let root = createRoot(document.getElementById('root'));
-      const render = () => act(async () => root.render(createElement(Chat, {
+      let root = mountView(document.getElementById('root'));
+      const render = () => act(async () => root.render(h(Chat, {
         ownerId: 'synthetic-owner', state, streams: {}, refresh: async () => {},
       })));
       const settle = async check => {
@@ -8947,7 +8949,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(JSON.parse(localStorage.getItem(draftKey)).reply, null);
         await act(async () => root.unmount());
         saveDraft({ id: ids[0], role: 'assistant', text: messages[0].text });
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         await render();
         await settle(hasDraft);
         assert.equal(document.querySelector('.composer-reply'), null);
@@ -8991,7 +8993,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         committed = null;
         saveDraft(null);
         state = { ...state, hiddenMessageIds: [], messages };
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         await render();
         await settle(hasDraft);
         await reply(ids[0]);
@@ -9030,7 +9032,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -9104,16 +9106,16 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           return new Promise((_resolve, reject) => { rejectSend.push(reject); });
         return Response.json({ messageId: body.clientMessageId, turnId: 'synthetic-sent-turn' });
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { Chat } = await import('./src/web/pages/chat.tsx');
       let state = {
         threadId, turns: [], activity: [], tasks: [], verificationRequests: [],
         configuration: { llmReady: true }, messages: latest, hasEarlierMessages: true,
         hiddenMessageCount: 151, hiddenMessageIds: recentHidden,
       };
-      const root = createRoot(document.getElementById('root'));
-      const render = () => act(async () => root.render(createElement(Chat, {
+      const root = mountView(document.getElementById('root'));
+      const render = () => act(async () => root.render(h(Chat, {
         ownerId: 'synthetic-owner', state, streams: {}, refresh: async () => {},
         readCursor,
       })));
@@ -9228,7 +9230,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -9271,8 +9273,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           return Response.json({ messages: [], hasMore: false });
         throw new Error('Unexpected request: ' + path);
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { Chat } = await import('./src/web/pages/chat.tsx');
       let state = {
         threadId: '00000000-0000-4000-8000-000000000854',
@@ -9280,8 +9282,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         configuration: { llmReady: true }, messages: [recent], hasEarlierMessages: true,
         hiddenMessageCount: 0, hiddenMessageIds: [],
       };
-      const root = createRoot(document.getElementById('root'));
-      const render = () => act(async () => root.render(createElement(Chat, {
+      const root = mountView(document.getElementById('root'));
+      const render = () => act(async () => root.render(h(Chat, {
         ownerId: 'synthetic-owner', state, streams: {}, refresh: async () => {},
       })));
       const quote = () => document.querySelector(
@@ -9319,7 +9321,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -9383,11 +9385,11 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         }
         throw new Error('Unexpected request: ' + path);
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { Chat } = await import('./src/web/pages/chat.tsx');
-      let root = createRoot(document.getElementById('root'));
-      const render = () => act(async () => root.render(createElement(Chat, {
+      let root = mountView(document.getElementById('root'));
+      const render = () => act(async () => root.render(h(Chat, {
         ownerId: 'synthetic-owner', state, streams: {}, refresh: async () => {}, visible,
       })));
       const settle = async check => {
@@ -9435,7 +9437,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(JSON.parse(localStorage.getItem(draftKey)).reply.id, focusTarget.id);
 
         await act(async () => root.unmount());
-        root = createRoot(document.getElementById('root'));
+        root = mountView(document.getElementById('root'));
         const pendingTarget = { ...focusTarget,
           id: '00000000-0000-4000-8000-000000000865' };
         const returnedPage = { ...earlier,
@@ -9490,7 +9492,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -9542,25 +9544,24 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         if (path === '/api/speech') return Response.json({ transcription: true });
         throw new Error('Unexpected request: ' + path);
       };
-      const { createElement, act, StrictMode } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act, Fragment ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { sessionStore } = await import('./src/web/lib/session.ts');
       const { useAppState } = await import('./src/web/hooks/use-app-state.ts');
       const { Chat } = await import('./src/web/pages/chat.tsx');
       await sessionStore.refresh();
       let app;
-      function Screen() {
-        app = useAppState(ownerId);
-        return app.state ? createElement(Chat, {
+      const Screen=defineComponent(()=>{
+ const state=useAppState(()=>ownerId);return ()=>{app=state.value;return app.state ? h(Chat, {
           ownerId, state: app.state, streams: app.streams,
           refresh: app.refresh, resetConversation: app.resetConversation,
-        }) : createElement('p', null, 'Loading');
-      }
-      let root = createRoot(document.getElementById('root'));
+        }) : h('p', null, 'Loading');
+      }});
+      let root = mountView(document.getElementById('root'));
       const event = data => sources.at(-1).onmessage({ data: JSON.stringify(data) });
       const complete = (read, value) => act(async () => read.resolve(Response.json(value)));
       try {
-        await act(async () => root.render(createElement(Screen)));
+        await act(async () => root.render(h(Screen)));
         const first = reads[0];
         await act(async () => sources[0].onopen());
         for (let index = 0; index < 20; index++)
@@ -9641,8 +9642,9 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         sessionStore.invalidate();
         ownerId = 'other-synthetic-owner';
         await sessionStore.refresh();
-        root = createRoot(document.getElementById('root'));
-        await act(async () => root.render(createElement(StrictMode, null, createElement(Screen, { key: ownerId }))));
+        root = mountView(document.getElementById('root'));
+        await act(async()=>root.render(h(Screen,{key:'first-mount'})));
+        await act(async()=>root.render(h(Screen,{key:ownerId})));
         assert.equal(reads.length, count + 2);
         const abandoned = reads.at(-2);
         assert.equal(abandoned.signal.aborted, true);
@@ -9676,7 +9678,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -9701,17 +9703,17 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         messageRequest = JSON.parse(options.body);
         return new Promise(resolve => { releaseMessage = resolve; });
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { Chat } = await import('./src/web/pages/chat.tsx');
-      const root = createRoot(document.getElementById('root'));
+      const root = mountView(document.getElementById('root'));
       let state = {
         threadId: 'synthetic-thread', turns: [], activity: [], tasks: [],
         verificationRequests: [], configuration: { llmReady: true },
         messages: [{ id: 'synthetic-message', role: 'assistant', text: 'Synthetic conversation',
           attachments: [], turnId: null, createdAt: '2026-10-26T12:00:00Z' }],
       };
-      const render = (props = {}) => act(async () => root.render(createElement(Chat, {
+      const render = (props = {}) => act(async () => root.render(h(Chat, {
         ownerId: 'synthetic-owner', state, streams: {}, refresh: async () => {}, ...props,
       })));
       const settle = async check => {
@@ -9847,7 +9849,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -9883,8 +9885,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         _send_request(request) { sent.push(...request.data); },
         set_config(options) { this.options = { ...this.options, ...options }; }, reset() {},
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { AccountSettings } = await import('./src/web/components/account-settings.tsx');
       const { Apps } = await import('./src/web/pages/apps.tsx');
       const { Scheduled } = await import('./src/web/pages/tasks.tsx');
@@ -9898,7 +9900,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       const account = { user: { id: 'synthetic-owner', email: null, name: 'PRIVATE_OWNER', avatarUrl: null },
         theme: 'system', usageData: true, saving: false, onSettings() {}, async onTheme() {},
         async onUsageData() {}, async onTraces() {} };
-      const root = createRoot(document.querySelector('#root'));
+      const root = mountView(document.querySelector('#root'));
       const settle = async check => {
         for (let i = 0; i < 100 && !check(); i++)
           await act(async () => new Promise(resolve => setTimeout(resolve, 10)));
@@ -9907,24 +9909,22 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       const events = event => sent.filter(item => item.event === event);
       const settings = () => events('settings_viewed').map(item => item.properties.tab);
       const tabs = () => events('tab_viewed').map(item => [item.properties.page, item.properties.tab]);
-      const sections = [['General', 'general'], ['Notifications', 'notifications'], ['Models', 'models'],
-        ['Voice & audio', 'voice'], ['Memory', 'memory'], ['Skills', 'skills'],
-        ['Computer use', 'computer'], ['Privacy & data', 'privacy']];
+      const sections = ['general', 'notifications', 'models', 'voice', 'memory', 'skills', 'computer', 'privacy'];
       let request = 0;
-      const show = (initialTab, keep = false) => act(async () => root.render(createElement(AccountSettings, {
+      const show = (initialTab, keep = false) => act(async () => root.render(h(AccountSettings, {
         account, open: true, initialTab, openRequest: keep ? request : ++request, onOpenChange() {},
       })));
       const frames = () => act(async () => new Promise(resolve => setTimeout(resolve, 60)));
       try {
-        await show('General');
+        await show('general');
         await settle(() => document.querySelector('.memory-panel'));
         assert.deepEqual(settings(), ['general']);
-        for (const [label, tab] of sections.slice(1)) {
-          await show(label);
+        for (const tab of sections.slice(1)) {
+          await show(tab);
           await settle(() => settings().at(-1) === tab);
         }
-        assert.deepEqual(settings(), sections.map(([, tab]) => tab));
-        await show('Privacy & data', true);
+        assert.deepEqual(settings(), sections);
+        await show('privacy', true);
         await frames();
         assert.equal(settings().length, 8);
         const scroller = document.querySelector('.settings-scroll');
@@ -9939,11 +9939,11 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(settings().at(-1), 'notifications');
         const beforeDisabled = sent.length;
         consent(false);
-        await show('Models');
+        await show('models');
         await frames();
         assert.equal(sent.length, beforeDisabled);
         consent(true);
-        await show('Voice & audio');
+        await show('voice');
         await settle(() => settings().at(-1) === 'voice');
         for (const path of ['/settings', '/settings/notifications', '/settings/models', '/settings/voice', '/settings/memory', '/settings/skills', '/settings/computer-use', '/settings/privacy']) {
           window.history.replaceState(null, '', path);
@@ -9952,7 +9952,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           assert.equal(events('$pageview').at(-1).properties.$current_url, 'https://app.example/settings');
         }
         window.history.replaceState(null, '', '/apps');
-        await act(async () => root.render(createElement(Apps, { onAsk() {} })));
+        await act(async () => root.render(h(Apps, { onAsk() {} })));
         await settle(() => document.querySelectorAll('[role="tab"]').length === 2);
         assert.deepEqual(tabs(), [['apps', 'all']]);
         const connected = [...document.querySelectorAll('[role="tab"]')].find(item => item.textContent.startsWith('Connected'));
@@ -9965,7 +9965,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         assert.equal(events('app_connect_clicked')[0].properties.entry, 'apps');
         assert.equal(events('app_connection_completed').length, 0);
         window.history.replaceState(null, '', '/tasks');
-        await act(async () => root.render(createElement(Scheduled, { onAsk() {} })));
+        await act(async () => root.render(h(Scheduled, { onAsk() {} })));
         await settle(() => document.querySelector('.schedule-empty'));
         assert.equal(document.querySelector('[role="tab"]'), null);
         assert.deepEqual(tabs(), [['apps', 'all'], ['apps', 'connected']]);
@@ -9993,7 +9993,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       import { JSDOM } from 'jsdom';
       const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://nod.fixture.invalid/apps', pretendToBeVisual: true });
       Object.assign(globalThis, { window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
-        IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) });
       for (const name of ['Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLButtonElement', 'Event', 'CustomEvent', 'MutationObserver', 'NodeFilter', 'DocumentFragment']) globalThis[name] = dom.window[name];
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
@@ -10002,8 +10002,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       const channels = [];
       globalThis.BroadcastChannel = class { constructor() { channels.push(this); } close() {} };
       window.open = () => ({ closed: false, location: { href: '' }, document: { title: '', body: { textContent: '' } }, close() { this.closed = true; } });
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { Apps } = await import('./src/web/pages/apps.tsx');
       const { pageDataCache } = await import('./src/web/lib/page-data-cache.ts');
       const { setRequestAccount } = await import('./src/web/lib/api.ts');
@@ -10029,10 +10029,10 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         const value = this.options.before_send({ event, properties }); if (value) captured.push(value); return value;
       }, _send_request() {}, set_config(options) { this.options = { ...this.options, ...options }; }, reset() {} });
       configureAnalytics({ enabled: true, distinctId: 'synthetic-installation', environment: 'development' }, 'web');
-      const root = createRoot(document.querySelector('#root'));
+      const root = mountView(document.querySelector('#root'));
       const settle = async check => { for (let i = 0; i < 50; i++) { await act(async () => new Promise(resolve => setTimeout(resolve, 5))); if (check()) return; } assert.fail('The app state did not settle.'); };
       try {
-        await act(async () => root.render(createElement(Apps, { onAsk() { assert.fail('Navigation must not send a request.'); } })));
+        await act(async () => root.render(h(Apps, { onAsk() { assert.fail('Navigation must not send a request.'); } })));
         await settle(() => document.querySelector('[data-connect-service="gmail"]'));
         await act(async () => document.querySelector('[data-connect-service="gmail"]').click());
         await settle(() => statusReads > 0 && channels.length > 0);
@@ -10061,7 +10061,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         connected = false;
         statusReads = 0;
         window.history.replaceState(null, '', '/apps');
-        await act(async () => root.render(createElement(Apps, { key: 'synthetic-owner-two', onAsk() { assert.fail('Navigation must not send a request.'); } })));
+        await act(async () => root.render(h(Apps, { key: 'synthetic-owner-two', onAsk() { assert.fail('Navigation must not send a request.'); } })));
         await settle(() => document.querySelector('[data-connect-service="gmail"]'));
         assert.equal(handoff(), null);
         await act(async () => document.querySelector('[data-connect-service="gmail"]').click());
@@ -10078,7 +10078,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         connected = false;
         statusReads = 0;
         window.history.replaceState(null, '', '/apps');
-        await act(async () => root.render(createElement(Apps, { key: 'failed-sign-in', onAsk() {} })));
+        await act(async () => root.render(h(Apps, { key: 'failed-sign-in', onAsk() {} })));
         await settle(() => document.querySelector('[data-connect-service="gmail"]'));
         await act(async () => document.querySelector('[data-connect-service="gmail"]').click());
         await settle(() => statusReads > 0);
@@ -10089,7 +10089,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         pageDataCache.clear();
         statusReads = 0;
         failure = 'Sign-in could not finish: Synthetic polled refusal';
-        await act(async () => root.render(createElement(Apps, { key: 'polled-failure', onAsk() {} })));
+        await act(async () => root.render(h(Apps, { key: 'polled-failure', onAsk() {} })));
         await settle(() => document.querySelector('[data-connect-service="gmail"]'));
         await act(async () => document.querySelector('[data-connect-service="gmail"]').click());
         await settle(() => document.body.textContent.includes(failure));
@@ -10107,7 +10107,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       import { JSDOM } from 'jsdom';
       const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://nod.fixture.invalid', pretendToBeVisual: true });
       Object.assign(globalThis, { window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
-        IS_REACT_ACT_ENVIRONMENT: true, getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window), cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window) });
       for (const name of ['Node', 'NodeFilter', 'Element', 'HTMLElement', 'HTMLInputElement', 'HTMLButtonElement', 'MutationObserver', 'Event', 'KeyboardEvent', 'CustomEvent', 'DOMParser', 'DocumentFragment']) globalThis[name] = dom.window[name];
       Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator });
@@ -10116,8 +10116,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       HTMLElement.prototype.scrollIntoView = () => {};
       globalThis.BroadcastChannel = class { close() {} };
       window.open = () => ({ closed: false, location: { href: '' }, close() { this.closed = true; } });
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { Chat } = await import('./src/web/pages/chat.tsx');
       const { setRequestAccount } = await import('./src/web/lib/api.ts');
       const { setupLinkHash } = await import('./src/web/lib/connection-url.ts');
@@ -10161,7 +10161,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           suggestions: { intro: 'Synthetic ideas', tasks: [{ id: 'synthetic-task', title: 'Synthetic task', source: 'web', kind: 'now', origin: 'learned' }],
             apps: ['github', 'linear', 'slack', 'trello', 'notion', 'asana'] } }],
       };
-      const root = createRoot(document.getElementById('root'));
+      const root = mountView(document.getElementById('root'));
       const settle = async check => {
         for (let i = 0; i < 100 && !check(); i++) await act(async () => new Promise(resolve => setTimeout(resolve, 10)));
         assert.ok(check(), 'Expected the offer to settle');
@@ -10170,7 +10170,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       const buttons = () => [...offer().querySelectorAll('button.sender-app')].map(button => button.getAttribute('aria-label'));
       const events = event => captured.filter(item => item.event === event).map(item => item.properties.entry);
       try {
-        await act(async () => root.render(createElement(Chat, { ownerId: 'synthetic-owner', state, streams: {}, refresh: async () => {} })));
+        await act(async () => root.render(h(Chat, { ownerId: 'synthetic-owner', state, streams: {}, refresh: async () => {} })));
         await settle(() => releaseApps && requests.some(([path]) => path === '/api/apps/catalog'));
         await act(async () => new Promise(resolve => setTimeout(resolve, 50)));
         assert.deepEqual(buttons(), []);
@@ -10210,7 +10210,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -10235,11 +10235,11 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           notes: [], skills: [], archive: [], skillArchive: [], addedSkills: [] });
         throw new Error('Unexpected request: ' + path);
       };
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { AccountSettings } = await import('./src/web/components/account-settings.tsx');
       const { pageDataCache } = await import('./src/web/lib/page-data-cache.ts');
-      const root = createRoot(document.getElementById('root'));
+      const root = mountView(document.getElementById('root'));
       const account = { user: { id: 'synthetic-owner', email: null, name: 'Synthetic owner', avatarUrl: null },
         theme: 'system', usageData: false, saving: false, onSettings() {}, async onTheme() {},
         async onUsageData() {}, async onTraces() {} };
@@ -10271,8 +10271,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await settle();
       };
       try {
-        await act(async () => root.render(createElement(AccountSettings, {
-          account, open: true, initialTab: 'General', openRequest: 0, onOpenChange() {},
+        await act(async () => root.render(h(AccountSettings, {
+          account, open: true, initialTab: 'general', openRequest: 0, onOpenChange() {},
         })));
         await settle();
         const preparation = () => [...document.querySelectorAll('[role="switch"]')]
@@ -10347,7 +10347,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -10359,8 +10359,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
       window.HTMLElement.prototype.getClientRects = function() { return [{ top: 0, bottom: 40, left: 0, right: 640 }]; };
       window.HTMLElement.prototype.scrollTo = function() {};
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
       const { AccountSettings } = await import('./src/web/components/account-settings.tsx');
       const { pageDataCache } = await import('./src/web/lib/page-data-cache.ts');
       let preferences = { quietHoursEnabled: true, quietStart: '22:00', quietEnd: '08:00',
@@ -10402,7 +10402,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         }
         throw new Error('Unexpected request: ' + path);
       };
-      const root = createRoot(document.querySelector('#root'));
+      const root = mountView(document.querySelector('#root'));
       const account = { user: { id: 'synthetic-owner', email: null, name: 'Synthetic owner', avatarUrl: null },
         theme: 'system', usageData: false, saving: false, onSettings() {}, async onTheme() {},
         async onUsageData() {}, async onTraces() {} };
@@ -10434,8 +10434,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       const save = () => click(button('Save changes', document.querySelector('.settings-save-bar')));
       const discard = () => click(button('Discard', document.querySelector('.settings-save-bar')));
       try {
-        await act(async () => root.render(createElement(AccountSettings, {
-          account, open: true, initialTab: 'General', openRequest: 0, onOpenChange() {},
+        await act(async () => root.render(h(AccountSettings, {
+          account, open: true, initialTab: 'general', openRequest: 0, onOpenChange() {},
         })));
         await settle();
         const firstQuietTime = await startDrafts('Synthetic first edit');
@@ -10476,8 +10476,8 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         await act(async () => pageDataCache.update('/api/memory', () => memory));
         let open = true, activeAccount = account;
         const opened = [];
-        const renderSettings = () => root.render(createElement(AccountSettings, {
-          account: activeAccount, open, initialTab: 'Memory', openRequest: 0, onOpenChange() {},
+        const renderSettings = () => root.render(h(AccountSettings, {
+          account: activeAccount, open, initialTab: 'memory', openRequest: 0, onOpenChange() {},
           onOpenSource(messageId) { opened.push(messageId); open = false; renderSettings(); },
         }));
         await act(async () => renderSettings());
@@ -10548,13 +10548,13 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       globalThis.getComputedStyle = dom.window.getComputedStyle.bind(dom.window);
       globalThis.requestAnimationFrame = dom.window.requestAnimationFrame.bind(dom.window);
       globalThis.cancelAnimationFrame = dom.window.cancelAnimationFrame.bind(dom.window);
-      globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
       window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-      const { createElement, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
-      const { SearchPicker } = await import('./src/web/components/search-picker.tsx');
+      const {  h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
+      const { SearchPicker } = await import('./src/web/design/search-picker.tsx');
       const selected = [];
-      const root = createRoot(document.getElementById('root'));
+      const root = mountView(document.getElementById('root'));
       const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
       const trigger = () => document.querySelector('button[aria-haspopup="dialog"]');
       const open = async (keyboard = false) => {
@@ -10578,7 +10578,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       const activeOption = (input) => document.getElementById(input.getAttribute('aria-activedescendant'));
       try {
-        await act(async () => root.render(createElement(SearchPicker, {
+        await act(async () => root.render(h(SearchPicker, {
           value: 'mic-1',
           onChange: (value) => selected.push(value),
           options: [{ value: '', label: 'System default' }, { value: 'mic-1', label: 'Studio microphone' }],
@@ -10637,7 +10637,7 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
       });
       Object.assign(globalThis, {
         window: dom.window, document: dom.window.document,
-        IS_REACT_ACT_ENVIRONMENT: true, localStorage: dom.window.localStorage,
+         localStorage: dom.window.localStorage,
         innerWidth: 1024, innerHeight: 768,
         getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
@@ -10656,10 +10656,11 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
         return { x: 0, y: 100, top: 100, bottom: 124, left: 0, right: 80, width: 80, height: 24 };
       };
       globalThis.fetch = async path => { throw new Error('Unexpected request: ' + path); };
-      const { createElement: h, act } = await import('react');
-      const { createRoot } = await import('react-dom/client');
-      const { Button } = await import('./src/web/components/ui.tsx');
-      const root = createRoot(document.querySelector('#root'));
+      const {  h: h, act ,mountView,defineComponent } = await import('./tests/vue.ts');
+
+      globalThis.IntersectionObserver=class{observe(){}disconnect(){}};
+      const { Button } = await import('./src/web/design/ui.tsx');
+      const root = mountView(document.querySelector('#root'));
       const render = content => act(async () => root.render(content));
       const key = (node, key) => act(async () => node.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
       const tick = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 45)); });

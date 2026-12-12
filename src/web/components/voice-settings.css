@@ -28,12 +28,12 @@
   gap: 12px;
   font-weight: 400;
 }
-.voice-picker-trigger > span {
+.voice-picker-trigger span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.voice-picker-trigger > svg {
+.voice-picker-trigger svg {
   flex: none;
   color: var(--muted-foreground);
 }
@@ -87,11 +87,8 @@
   padding: 0;
   background: transparent;
 }
-.voice-choice-menu .voice-choice {
+.voice-picker-option .voice-choice {
   min-height: 44px;
-  padding: 8px 10px;
-  gap: 8px;
-  font-size: var(--text-control);
 }
 .voice-choice-menu .voice-picker-label > span {
   display: block;
@@ -183,9 +180,6 @@
 .voice-choice-menu .voice-refresh-option {
   margin-top: 5px;
   border-top: 1px solid var(--border);
-  border-top-left-radius: 0;
-  border-top-right-radius: 0;
-  min-height: 40px;
   font-size: 12px;
   color: var(--muted-foreground);
 }

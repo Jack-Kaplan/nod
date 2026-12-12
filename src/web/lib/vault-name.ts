@@ -1,5 +1,6 @@
+import { vaultText } from '../strings/vault';
 export function suggestLoginName(origin: string, existingNames: readonly string[] = []) {
-  let base = 'Website login';
+  let base: string = vaultText.websiteLogin;
   try {
     const url = new URL(origin);
     if (['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
@@ -21,6 +22,6 @@ export function originLabel(origin: string) {
   try {
     return new URL(origin).host;
   } catch {
-    return 'Website';
+    return vaultText.website;
   }
 }

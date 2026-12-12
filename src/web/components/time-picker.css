@@ -119,7 +119,7 @@
   opacity: 1;
 }
 .settings-time-control .settings-time-toggle.button:focus-visible,
-.settings-time-control .settings-time-toggle.button[data-popup-open] {
+.settings-time-control .settings-time-toggle.button[aria-expanded='true'] {
   background: var(--hover);
 }
 .settings-time-menu.action-menu-surface {

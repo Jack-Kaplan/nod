@@ -1,4 +1,4 @@
-import { createRoot } from 'react-dom/client';
+import { render as mount } from 'vue';
 import { BrandMark } from '../../src/web/components/brand';
 import { MessageBubble } from '../../src/web/components/message';
 import { Usage } from '../../src/web/pages/usage';
@@ -179,10 +179,10 @@ window.EventSource = class {
   close() {}
 } as unknown as typeof EventSource;
 let serial = 0;
-const root = createRoot(document.getElementById('root')!);
+const root = document.getElementById('root')!;
 function Brand() {
   return (
-    <div className="tour-brand">
+    <div class="tour-brand">
       <BrandMark />
       <span>Nod</span>
     </div>
@@ -190,7 +190,7 @@ function Brand() {
 }
 function Messages({ rows }: { rows: string[][] }) {
   return (
-    <div className="tour-messages chat-page">
+    <div class="tour-messages chat-page">
       {rows.map(([role, text], index) => (
         <MessageBubble
           key={index}
@@ -209,12 +209,12 @@ function Messages({ rows }: { rows: string[][] }) {
 }
 function Window({ scene }: { scene: (typeof scenes)[number] }) {
   return (
-    <div className="tour-window">
+    <div class="tour-window">
       <header>
         <Brand />
         <span>{scene.view === 'usage' ? 'Usage' : scene.view ? 'Private entry' : 'Chat'}</span>
       </header>
-      <div className="tour-window-body">
+      <div class="tour-window-body">
         {scene.view === 'usage' ? (
           <Usage />
         ) : scene.view === 'payment' ? (
@@ -222,7 +222,7 @@ function Window({ scene }: { scene: (typeof scenes)[number] }) {
         ) : (
           <>
             <Messages rows={scene.messages ?? []} />
-            <div className="tour-composer">
+            <div class="tour-composer">
               Message Nod…<span>↑</span>
             </div>
           </>
@@ -244,14 +244,14 @@ function render(index: number, kind = 'video') {
   document.documentElement.dataset.theme = document.documentElement.dataset.theme ?? 'light';
   document.body.dataset.kind = kind;
   const scene = scenes[index];
-  root.render(
+  mount(
     kind === 'vault' ? (
       <Vault key={serial} />
     ) : kind.startsWith('usage') ? (
       <Usage key={serial} />
     ) : (
-      <div className="tour-stage">
-        <header className="tour-header">
+      <div class="tour-stage">
+        <header class="tour-header">
           <Brand />
           <span>Trust and Vault</span>
           <small>
@@ -259,7 +259,7 @@ function render(index: number, kind = 'video') {
           </small>
         </header>
         {index === 0 || index === scenes.length - 1 ? (
-          <main className="tour-cover">
+          <main class="tour-cover">
             <Brand />
             <h1>{scene.title}</h1>
             <p>
@@ -274,7 +274,7 @@ function render(index: number, kind = 'video') {
             </div>
           </main>
         ) : (
-          <main className="tour-content">
+          <main class="tour-content">
             <Window key={serial} scene={scene} />
             <aside>
               <h1>{scene.title}</h1>
@@ -289,7 +289,7 @@ function render(index: number, kind = 'video') {
             </aside>
           </main>
         )}
-        <footer className="tour-footer">
+        <footer class="tour-footer">
           <span>Synthetic demonstration · No live accounts</span>
           <span>Nod · Trust and Vault</span>
           <div>
@@ -298,6 +298,7 @@ function render(index: number, kind = 'video') {
         </footer>
       </div>
     ),
+    root,
   );
 }
 Object.assign(window, { mediaScenes: scenes, renderMedia: render, mediaReady: true });

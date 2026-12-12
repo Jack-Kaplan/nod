@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { settingsText } from '../strings/settings';
+import { setter, onMount, onChanges } from '../lib/view';
+import { shallowRef, computed, watchEffect } from 'vue';
 import type {
   ModelConnection,
   ModelProvider,
@@ -12,11 +14,8 @@ import { defaultEffort, defaultModel } from '../../shared/model-defaults';
 import { ApiError, api, errorMessage, post } from '../lib/api';
 import { connectionUrl } from '../lib/connection-url';
 import { desktopLinksAvailable, openConnection } from '../lib/desktop';
-
-type Models = ReturnType<typeof useModels>;
-
+type Models = ReturnType<typeof useModels>['value'];
 export const localServerAddress = 'http://localhost:11434/v1';
-
 export interface KeySettings {
   workspaceId: string;
   region: string;
@@ -26,7 +25,6 @@ export interface KeySettings {
   accountId: string;
   gatewayId: string;
 }
-
 export const noKeySettings: KeySettings = {
   workspaceId: '',
   region: '',
@@ -36,7 +34,6 @@ export const noKeySettings: KeySettings = {
   accountId: '',
   gatewayId: '',
 };
-
 export function keySettingsReady(provider: ModelProvider, settings: KeySettings) {
   if (provider === 'amazon-bedrock') return !!settings.region.trim();
   if (provider === 'azure')
@@ -46,83 +43,112 @@ export function keySettingsReady(provider: ModelProvider, settings: KeySettings)
     return !!(settings.accountId.trim() && settings.gatewayId.trim());
   return true;
 }
-
 export function keyConnection(provider: ModelProvider, key: string, settings: KeySettings) {
   return {
     provider,
     key,
     ...(provider === 'openai' && settings.region && settings.region !== 'global'
-      ? { region: settings.region }
+      ? {
+          region: settings.region,
+        }
       : {}),
     ...(provider === 'anthropic' && settings.workspaceId.trim()
-      ? { workspaceId: settings.workspaceId.trim() }
+      ? {
+          workspaceId: settings.workspaceId.trim(),
+        }
       : {}),
-    ...(provider === 'amazon-bedrock' ? { region: settings.region.trim() } : {}),
+    ...(provider === 'amazon-bedrock'
+      ? {
+          region: settings.region.trim(),
+        }
+      : {}),
     ...(provider === 'azure'
       ? {
           url: settings.url.trim(),
           model: settings.model,
-          ...(settings.deployment.trim() ? { deployment: settings.deployment.trim() } : {}),
+          ...(settings.deployment.trim()
+            ? {
+                deployment: settings.deployment.trim(),
+              }
+            : {}),
         }
       : {}),
     ...(provider === 'cloudflare-workers-ai' || provider === 'cloudflare-ai-gateway'
-      ? { accountId: settings.accountId.trim() }
+      ? {
+          accountId: settings.accountId.trim(),
+        }
       : {}),
-    ...(provider === 'cloudflare-ai-gateway' ? { gatewayId: settings.gatewayId.trim() } : {}),
+    ...(provider === 'cloudflare-ai-gateway'
+      ? {
+          gatewayId: settings.gatewayId.trim(),
+        }
+      : {}),
   };
 }
-
 export function useModels() {
   const page = usePageData<ModelsResponse>('/api/models');
-  const pending = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<{ message: string; path?: string }>({ message: '' });
-  const [workspaces, setWorkspaces] = useState<ModelWorkspace[]>([]);
+  const pending = shallowRef(false);
+  const busy = shallowRef(false);
+
+  const failure = shallowRef<{
+    message: string;
+    path?: string;
+  }>({
+    message: '',
+  });
+
+  const workspaces = shallowRef<ModelWorkspace[]>([]);
+  const setWorkspaces = setter(workspaces);
   function setError(message: string) {
-    setFailure({ message });
+    failure.value = {
+      message,
+    };
   }
   async function change(path: string, method: string, body?: unknown) {
-    if (pending.current) return false;
-    pending.current = true;
-    setBusy(true);
+    if (pending.value) return false;
+    pending.value = true;
+    busy.value = true;
     setError('');
     try {
       const result = await api<ModelsResponse>(path, {
         method,
-        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        ...(body !== undefined
+          ? {
+              body: JSON.stringify(body),
+            }
+          : {}),
       });
-      page.update(() => result);
+      page.value.update(() => result);
       if (path === '/api/models/keys') setWorkspaces([]);
       return true;
     } catch (cause) {
-      setFailure({
+      failure.value = {
         message:
           cause instanceof ApiError
             ? errorMessage(cause)
-            : 'The change couldn’t be saved. Check your connection and try again.',
+            : settingsText.theChangeCouldntBeSavedCheckYourConnection,
         path,
-      });
+      };
       if (path === '/api/models/keys' && cause instanceof ApiError && cause.workspaces)
         setWorkspaces(cause.workspaces);
-      void page.refresh();
+      void page.value.refresh();
       return false;
     } finally {
-      pending.current = false;
-      setBusy(false);
+      pending.value = false;
+      busy.value = false;
     }
   }
-  return {
-    ...page,
-    busy,
-    error: failure.message || page.error,
-    errorPath: failure.message ? failure.path : undefined,
-    workspaces,
+  return computed(() => ({
+    ...page.value,
+    busy: busy.value,
+    error: failure.value.message || page.value.error,
+    errorPath: failure.value.message ? failure.value.path : undefined,
+    workspaces: workspaces.value,
     setWorkspaces,
     setError,
     change,
-  };
+  }));
 }
-
 export function modelReady(models: ModelsResponse | null | undefined) {
   return !!models?.connections.some(
     (connection) =>
@@ -134,7 +160,6 @@ export function modelReady(models: ModelsResponse | null | undefined) {
       ),
   );
 }
-
 export function modelSelection(source: ModelConnection, modelId: string): ModelSelection {
   const model = source.models.find((item) => item.id === modelId);
   return {
@@ -143,152 +168,189 @@ export function modelSelection(source: ModelConnection, modelId: string): ModelS
     effort: model ? defaultEffort(model) : 'off',
   };
 }
-
 export function recommendedModel(source: ModelConnection) {
   return defaultModel(source.provider, source.models, source.method);
 }
-
 export function useModelSignIn(
-  models: Models,
-  connected?: (provider: SignInModelProvider) => void,
+  source: () => { models: Models; onStart?: (provider: SignInModelProvider) => void },
 ) {
-  const [pending, setPending] = useState(false);
-  const [signIn, setSignIn] = useState<{
+  const inputs = computed(source);
+  const pending = shallowRef(false);
+
+  const signIn = shallowRef<{
     url?: string;
     attempt: string;
     provider: SignInModelProvider;
   } | null>(null);
-  const activeAttempt = useRef<string | null>(null);
-  const mounted = useRef(true);
-  const onConnected = useRef(connected);
-  onConnected.current = connected;
+
+  const activeAttempt = shallowRef<string | null>(null);
+  const mounted = shallowRef(true);
+  const onConnected = shallowRef(inputs.value.onStart);
+  watchEffect(() => {
+    onConnected.value = inputs.value.onStart;
+  });
   function finish() {
-    activeAttempt.current = null;
-    setSignIn(null);
+    activeAttempt.value = null;
+    signIn.value = null;
   }
-  useEffect(() => {
-    mounted.current = true;
+  onMount(() => {
+    mounted.value = true;
     return () => {
-      mounted.current = false;
-      if (activeAttempt.current)
-        void api(`/api/models/oauth/${activeAttempt.current}`, { method: 'DELETE' }).catch(
-          () => {},
-        );
+      mounted.value = false;
+      if (activeAttempt.value)
+        void api(`/api/models/oauth/${activeAttempt.value}`, {
+          method: 'DELETE',
+        }).catch(() => {});
     };
-  }, []);
-  useEffect(() => {
-    if (!signIn) return;
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const expires = Date.now() + 600000;
-    async function check() {
-      try {
-        const result = await api<{ status: 'waiting' | 'connected' | 'failed'; error?: string }>(
-          `/api/models/oauth/status/${signIn!.attempt}`,
-          { signal: controller.signal },
-        );
-        if (controller.signal.aborted) return;
-        if (result.status === 'connected') {
-          await models.refresh();
-          if (!controller.signal.aborted) {
-            models.setError(result.error ?? '');
-            finish();
-            onConnected.current?.(signIn!.provider);
+  });
+  onChanges(
+    () => [signIn.value, inputs.value.models.refresh],
+    () => {
+      if (!signIn.value) return;
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout>;
+      const expires = Date.now() + 600000;
+      async function check() {
+        try {
+          const result = await api<{
+            status: 'waiting' | 'connected' | 'failed';
+            error?: string;
+          }>(`/api/models/oauth/status/${signIn.value!.attempt}`, {
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+          if (result.status === 'connected') {
+            await inputs.value.models.refresh();
+            if (!controller.signal.aborted) {
+              inputs.value.models.setError(result.error ?? '');
+              finish();
+              onConnected.value?.(signIn.value!.provider);
+            }
+            return;
           }
-          return;
+          if (result.status === 'failed') {
+            inputs.value.models.setError(
+              result.error ?? settingsText.signInFailedStartANewConnection,
+            );
+            void inputs.value.models.refresh();
+            finish();
+            return;
+          }
+        } catch (cause) {
+          if (controller.signal.aborted) return;
+          inputs.value.models.setError(errorMessage(cause));
         }
-        if (result.status === 'failed') {
-          models.setError(result.error ?? 'Sign-in failed. Start a new connection.');
-          void models.refresh();
+        if (Date.now() >= expires) {
+          inputs.value.models.setError(settingsText.signInExpiredStartANewConnection);
+          void api(`/api/models/oauth/${signIn.value!.attempt}`, {
+            method: 'DELETE',
+          }).catch(() => {});
           finish();
-          return;
-        }
-      } catch (cause) {
-        if (controller.signal.aborted) return;
-        models.setError(errorMessage(cause));
+        } else timer = setTimeout(() => void check(), 2000);
       }
-      if (Date.now() >= expires) {
-        models.setError('Sign-in expired. Start a new connection.');
-        void api(`/api/models/oauth/${signIn!.attempt}`, { method: 'DELETE' }).catch(() => {});
-        finish();
-      } else timer = setTimeout(() => void check(), 2000);
-    }
-    void check();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-    };
-  }, [signIn, models.refresh]);
+      void check();
+      return () => {
+        controller.abort();
+        clearTimeout(timer);
+      };
+    },
+  );
   async function cancel() {
-    if (!signIn) return false;
-    setPending(true);
+    if (!signIn.value) return false;
+    pending.value = true;
     try {
-      await api(`/api/models/oauth/${signIn.attempt}`, { method: 'DELETE' });
-      activeAttempt.current = null;
-      if (mounted.current) setSignIn(null);
+      await api(`/api/models/oauth/${signIn.value.attempt}`, {
+        method: 'DELETE',
+      });
+      activeAttempt.value = null;
+      if (mounted.value) signIn.value = null;
       return true;
     } catch (cause) {
-      if (mounted.current) models.setError(errorMessage(cause));
+      if (mounted.value) inputs.value.models.setError(errorMessage(cause));
       return false;
     } finally {
-      if (mounted.current) setPending(false);
+      if (mounted.value) pending.value = false;
     }
   }
   async function connect(provider: SignInModelProvider, connectionId?: string) {
-    if (pending || signIn) return;
+    if (pending.value || signIn.value) return;
     const desktop = desktopLinksAvailable();
     const popup = desktop || provider === 'anthropic' ? null : window.open('about:blank', '_blank');
     if (popup) popup.opener = null;
-    setPending(true);
-    models.setError('');
+    pending.value = true;
+    inputs.value.models.setError('');
     try {
-      const response = await post<{ url?: string; attempt: string }>('/api/models/oauth', {
+      const response = await post<{
+        url?: string;
+        attempt: string;
+      }>('/api/models/oauth', {
         provider,
         connectionId,
       });
-      activeAttempt.current = response.attempt;
-      if (!mounted.current) {
-        await api(`/api/models/oauth/${response.attempt}`, { method: 'DELETE' });
-        activeAttempt.current = null;
+      activeAttempt.value = response.attempt;
+      if (!mounted.value) {
+        await api(`/api/models/oauth/${response.attempt}`, {
+          method: 'DELETE',
+        });
+        activeAttempt.value = null;
         popup?.close();
         return;
       }
       const url = response.url ? connectionUrl(response.url, window.location.origin) : undefined;
-      setSignIn({ ...(url ? { url } : {}), attempt: response.attempt, provider });
+      signIn.value = {
+        ...(url
+          ? {
+              url,
+            }
+          : {}),
+        attempt: response.attempt,
+        provider,
+      };
       if (url) {
         if (desktop) await openConnection(url);
         else if (popup) popup.location.replace(url);
       }
     } catch (cause) {
       popup?.close();
-      if (activeAttempt.current) {
-        await api(`/api/models/oauth/${activeAttempt.current}`, { method: 'DELETE' }).catch(
-          () => {},
-        );
-        activeAttempt.current = null;
+      if (activeAttempt.value) {
+        await api(`/api/models/oauth/${activeAttempt.value}`, {
+          method: 'DELETE',
+        }).catch(() => {});
+        activeAttempt.value = null;
       }
-      if (mounted.current) {
-        setSignIn(null);
-        models.setError(errorMessage(cause));
+      if (mounted.value) {
+        signIn.value = null;
+        inputs.value.models.setError(errorMessage(cause));
       }
     } finally {
-      if (mounted.current) setPending(false);
+      if (mounted.value) pending.value = false;
     }
   }
   function reopen() {
-    if (!signIn?.url) return;
+    if (!signIn.value?.url) return;
     if (desktopLinksAvailable())
-      void openConnection(signIn.url).catch((cause) => models.setError(errorMessage(cause)));
-    else window.open(signIn.url, '_blank', 'noopener,noreferrer');
+      void openConnection(signIn.value.url).catch((cause) =>
+        inputs.value.models.setError(errorMessage(cause)),
+      );
+    else window.open(signIn.value.url, '_blank', 'noopener,noreferrer');
   }
   async function complete(url: string) {
-    const provider = signIn?.provider;
-    const saved = await models.change('/api/models/oauth/complete', 'POST', { url });
+    const provider = signIn.value?.provider;
+    const saved = await inputs.value.models.change('/api/models/oauth/complete', 'POST', {
+      url,
+    });
     if (saved) {
       finish();
-      if (provider) onConnected.current?.(provider);
+      if (provider) onConnected.value?.(provider);
     }
     return saved;
   }
-  return { signIn, pending, connect, cancel, reopen, complete };
+  return computed(() => ({
+    signIn: signIn.value,
+    pending: pending.value,
+    connect,
+    cancel,
+    reopen,
+    complete,
+  }));
 }

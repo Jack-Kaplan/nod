@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { feedbackText } from '../../src/web/strings/feedback';
+import { commonText } from '../../src/web/strings/common';
+import { desktopText } from '../../src/web/strings/desktop';
+import { onMount, defineView } from '../../src/web/lib/view';
+import { shallowRef, computed } from 'vue';
 import type { FeedbackReceipt, StartupFeedbackContext } from '../../src/shared/feedback';
 import { feedbackLimits } from '../../src/shared/feedback';
-import { Button, Checkbox, Dialog, DialogContent, DialogTitle } from '../../src/web/components/ui';
+import { Button, Checkbox, Dialog, DialogContent, DialogTitle } from '../../src/web/design/ui';
 import './feedback.css';
-
 export type StartupFeedbackDesktop = {
   openStartupFeedback(): Promise<void>;
   closeStartupFeedback(): Promise<void>;
   startupFeedback(action: string, input?: unknown): Promise<unknown>;
   onStartupFeedback(listener: () => void): (() => void) | undefined;
 };
-
 type Review = {
   reviewId: string;
   feedback: string;
@@ -18,301 +20,336 @@ type Review = {
   recipient: string | null;
 };
 type Context = StartupFeedbackContext;
-
-export function StartupFeedback({
-  desktop,
-  onClose,
-}: {
+export const StartupFeedback = defineView(function StartupFeedback(props: {
   desktop: StartupFeedbackDesktop;
   onClose(): void;
 }) {
-  const [context, setContext] = useState<Context>();
-  const [feedback, setFeedback] = useState('');
-  const [includeReport, setIncludeReport] = useState(true);
-  const [review, setReview] = useState<Review>();
-  const [receipt, setReceipt] = useState<FeedbackReceipt | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const pending = useRef(false);
-  const active = useRef(true);
-  const httpStatus = receipt?.httpStatus ? ` (HTTP ${receipt.httpStatus})` : '';
+  const context = shallowRef<Context>();
 
-  useEffect(() => {
+  const feedback = shallowRef('');
+
+  const includeReport = shallowRef(true);
+
+  const review = shallowRef<Review>();
+
+  const receipt = shallowRef<FeedbackReceipt | null>(null);
+
+  const busy = shallowRef(false);
+
+  const error = shallowRef('');
+
+  const pending = shallowRef(false);
+  const active = shallowRef(true);
+  const httpStatus = computed(() =>
+    receipt.value?.httpStatus ? ` (HTTP ${receipt.value.httpStatus})` : '',
+  );
+  onMount(() => {
     void run(loadContext);
     return () => {
-      active.current = false;
+      active.value = false;
     };
-  }, []);
-
+  });
   async function loadContext() {
-    const value = (await desktop.startupFeedback('context')) as Context;
-    if (active.current) {
-      setContext(value);
-      setReceipt(value.pending);
-      setReview(undefined);
+    const value = (await props.desktop.startupFeedback('context')) as Context;
+    if (active.value) {
+      context.value = value;
+      receipt.value = value.pending;
+      review.value = undefined;
     }
   }
-
   async function reconcileAttempt(id: string) {
-    const value = (await desktop.startupFeedback('context')) as Context;
-    if (!active.current) return false;
-    setContext(value);
+    const value = (await props.desktop.startupFeedback('context')) as Context;
+    if (!active.value) return false;
+    context.value = value;
     if (value.notSentSubmissionId === id) {
-      setReceipt(null);
-      setReview(undefined);
+      receipt.value = null;
+      review.value = undefined;
       return true;
     }
     if (value.pending?.submissionId === id) {
-      setReceipt(value.pending);
+      receipt.value = value.pending;
       return true;
     }
     return false;
   }
-
   async function run(action: () => Promise<void>) {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    setError('');
+    if (pending.value) return;
+    pending.value = true;
+    busy.value = true;
+    error.value = '';
     try {
       await action();
     } catch (cause) {
-      if (active.current)
-        setError(cause instanceof Error ? cause.message : 'The report action failed.');
+      if (active.value)
+        error.value = cause instanceof Error ? cause.message : desktopText.theReportActionFailed;
     } finally {
-      pending.current = false;
-      if (active.current) setBusy(false);
+      pending.value = false;
+      if (active.value) busy.value = false;
     }
   }
-
-  const close = () => {
-    if (pending.current) return;
-    void run(async () => {
-      await desktop.closeStartupFeedback();
-      onClose();
-    });
-  };
-
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) close();
-      }}
-    >
-      <DialogContent className="startup-feedback" aria-busy={busy}>
-        <DialogTitle>Report a startup bug</DialogTitle>
-        <p>Nod can send this report while its background service is stopped.</p>
-        {context && (
-          <p>
-            Recipient:{' '}
-            <strong>
-              {context.recipient === 'n8n'
-                ? 'The Nod team at n8n'
-                : context.recipient || 'Reports are turned off'}
-            </strong>
-            .
-          </p>
-        )}
-        {context?.recovery && (
-          <p role="alert">
-            {context.recovery.message}{' '}
-            {context.recovery.canPreserve &&
-              'The previous report may already have been sent. Starting a new report can create a duplicate. Nod will first keep a local copy of the unreadable saved status.'}
-          </p>
-        )}
-        {!receipt && (
-          <>
-            <label htmlFor="startup-feedback-text">What happened?</label>
-            <textarea
-              id="startup-feedback-text"
-              rows={4}
-              maxLength={feedbackLimits.text}
-              value={feedback}
-              disabled={busy}
-              onChange={(event) => {
-                setFeedback(event.target.value);
-                setReview(undefined);
-              }}
-            />
-            <label className="startup-feedback-choice">
-              <Checkbox
-                checked={includeReport}
-                disabled={busy}
-                onCheckedChange={(checked) => {
-                  setIncludeReport(checked);
-                  setReview(undefined);
+  return () => {
+    const activeReview = review.value;
+    const activeReceipt = receipt.value;
+    const close = () => {
+      if (pending.value) return;
+      void run(async () => {
+        await props.desktop.closeStartupFeedback();
+        props.onClose();
+      });
+    };
+    return (
+      <Dialog
+        open
+        onOpenChange={(open) => {
+          if (!open) close();
+        }}
+      >
+        <DialogContent
+          aria-describedby={undefined}
+          className="startup-feedback"
+          aria-busy={busy.value}
+        >
+          <DialogTitle>{desktopText.reportAStartupBug}</DialogTitle>
+          <p>{desktopText.nodCanSendThisReportWhileIts}</p>
+          {context.value && (
+            <p>
+              {desktopText.recipient}{' '}
+              <strong>
+                {context.value.recipient === 'n8n'
+                  ? desktopText.theNodTeamAtN8n
+                  : context.value.recipient || desktopText.reportsAreTurnedOff}
+              </strong>
+              .
+            </p>
+          )}
+          {context.value?.recovery && (
+            <p role="alert">
+              {context.value.recovery.message}{' '}
+              {context.value.recovery.canPreserve &&
+                desktopText.thePreviousReportMayAlreadyHaveBeen}
+            </p>
+          )}
+          {!activeReceipt && (
+            <>
+              <label for="startup-feedback-text">{desktopText.whatHappened}</label>
+              <textarea
+                id="startup-feedback-text"
+                rows={4}
+                maxlength={feedbackLimits.text}
+                value={feedback.value}
+                disabled={busy.value}
+                onInput={(event) => {
+                  feedback.value = (event.currentTarget as HTMLTextAreaElement).value;
+                  review.value = undefined;
                 }}
               />
-              Include startup report
-            </label>
-            <p>
-              The startup report includes technical states, counts and error codes. It omits log
-              text and personal details. Review it before sending. Chat and app content are not
-              collected.
+              <label class="startup-feedback-choice">
+                <Checkbox
+                  checked={includeReport.value}
+                  disabled={busy.value}
+                  onCheckedChange={(checked) => {
+                    includeReport.value = checked;
+                    review.value = undefined;
+                  }}
+                />
+                {desktopText.includeStartupReport}
+              </label>
+              <p>{desktopText.theStartupReportIncludesTechnicalStatesCounts}</p>
+              {activeReview?.content && (
+                <>
+                  <label for="startup-feedback-report">{desktopText.exactReportAttachment}</label>
+                  <textarea
+                    id="startup-feedback-report"
+                    rows={12}
+                    readonly
+                    value={activeReview.content}
+                  />
+                </>
+              )}
+              {activeReview && (
+                <p>
+                  {activeReview.content
+                    ? desktopText.checkYourDescriptionAndTheReport
+                    : desktopText.checkYourDescription}{' '}
+                  {desktopText.only}
+                  <strong>{commonText.sendReport}</strong>
+                  {desktopText.sends}
+                  {activeReview.content ? desktopText.them : desktopText.it}.
+                </p>
+              )}
+            </>
+          )}
+          {activeReceipt && (
+            <p role="status">
+              {activeReceipt.status === 'submitted'
+                ? desktopText.yourReportWasSent
+                : activeReceipt.status === 'partial'
+                  ? desktopText.sentWithoutTheDiagnosticReport
+                  : activeReceipt.status === 'rejected'
+                    ? desktopText.theCollectorRejectedTheReportHttpstatusValue(
+                        String(httpStatus.value),
+                        String(activeReceipt.message || feedbackText.youCanEditItAndTryAgain),
+                      )
+                    : desktopText.theSendResultIsUnknownHttpstatusCheck(String(httpStatus.value))}
             </p>
-            {review?.content && (
-              <>
-                <label htmlFor="startup-feedback-report">Exact report attachment</label>
-                <textarea id="startup-feedback-report" rows={12} readOnly value={review.content} />
-              </>
+          )}
+          {error.value && <p role="alert">{error.value}</p>}
+          <div class="startup-feedback-actions">
+            <Button type="button" variant="outline" disabled={busy.value} onClick={close}>
+              {commonText.close}
+            </Button>
+            {(!context.value || context.value.recovery) && !busy.value && (
+              <Button type="button" onClick={() => void run(loadContext)}>
+                {context.value?.recovery ? desktopText.retrySavedStatus : commonText.tryAgain}
+              </Button>
             )}
-            {review && (
-              <p>
-                {review.content
-                  ? 'Check your description and the report.'
-                  : 'Check your description.'}{' '}
-                Only <strong>Send report</strong> sends {review.content ? 'them' : 'it'}.
-              </p>
+            {context.value?.recovery?.canPreserve && (
+              <Button
+                type="button"
+                disabled={busy.value || !context.value.enabled}
+                onClick={() =>
+                  void run(async () => {
+                    await props.desktop.startupFeedback('recover', {
+                      confirm: true,
+                    });
+                    await loadContext();
+                  })
+                }
+              >
+                {desktopText.startANewReport}
+              </Button>
             )}
-          </>
-        )}
-        {receipt && (
-          <p role="status">
-            {receipt.status === 'submitted'
-              ? 'Your report was sent.'
-              : receipt.status === 'partial'
-                ? 'Sent without the diagnostic report.'
-                : receipt.status === 'rejected'
-                  ? `The collector rejected the report${httpStatus}. ${receipt.message || 'You can edit it and try again.'}`
-                  : `The send result is unknown${httpStatus}. Check its status before sending another report.`}
-          </p>
-        )}
-        {error && <p role="alert">{error}</p>}
-        <div className="startup-feedback-actions">
-          <Button type="button" variant="outline" disabled={busy} onClick={close}>
-            Close
-          </Button>
-          {(!context || context.recovery) && !busy && (
-            <Button type="button" onClick={() => void run(loadContext)}>
-              {context?.recovery ? 'Retry saved status' : 'Try again'}
-            </Button>
-          )}
-          {context?.recovery?.canPreserve && (
-            <Button
-              type="button"
-              disabled={busy || !context.enabled}
-              onClick={() =>
-                void run(async () => {
-                  await desktop.startupFeedback('recover', { confirm: true });
-                  await loadContext();
-                })
-              }
-            >
-              Start a new report
-            </Button>
-          )}
-          {receipt?.status === 'partial' && receipt.canRetryAttachments && (
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  const id = receipt.submissionId;
-                  setReceipt({ ...receipt, status: 'unknown', canRetryAttachments: false });
-                  try {
-                    const value = (await desktop.startupFeedback('repair', id)) as FeedbackReceipt;
-                    if (active.current) setReceipt(value);
-                  } catch (cause) {
+            {activeReceipt?.status === 'partial' && activeReceipt.canRetryAttachments && (
+              <Button
+                type="button"
+                disabled={busy.value}
+                onClick={() =>
+                  void run(async () => {
+                    const id = activeReceipt.submissionId;
+                    receipt.value = {
+                      ...activeReceipt,
+                      status: 'unknown',
+                      canRetryAttachments: false,
+                    };
                     try {
-                      await reconcileAttempt(id);
-                    } catch {}
-                    throw cause;
-                  }
-                })
-              }
-            >
-              Send the report again
-            </Button>
-          )}
-          {(receipt?.status === 'unknown' || receipt?.status === 'partial') && (
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  const id = receipt.submissionId;
-                  const value = (await desktop.startupFeedback('status')) as FeedbackReceipt;
-                  if (value?.submissionId === id) {
-                    if (active.current) setReceipt(value);
-                  } else if (!(await reconcileAttempt(id))) {
-                    throw new Error(
-                      'The saved status belongs to a different report. This report is still unknown.',
-                    );
-                  }
-                })
-              }
-            >
-              Check status
-            </Button>
-          )}
-          {receipt?.status === 'rejected' && (
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setReceipt(null);
-                setReview(undefined);
-              }}
-            >
-              Edit report
-            </Button>
-          )}
-          {(receipt?.status === 'submitted' || receipt?.status === 'partial') && (
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() => {
-                setReceipt(null);
-                setReview(undefined);
-                setFeedback('');
-              }}
-            >
-              New report
-            </Button>
-          )}
-          {!receipt && !review && (
-            <Button
-              type="button"
-              disabled={busy || !context?.enabled || Boolean(context.recovery) || !feedback.trim()}
-              onClick={() =>
-                void run(async () => {
-                  const value = (await desktop.startupFeedback('review', {
-                    feedback,
-                    includeReport,
-                  })) as Review;
-                  if (active.current) setReview(value);
-                })
-              }
-            >
-              {busy ? 'Preparing…' : 'Review'}
-            </Button>
-          )}
-          {!receipt && review && (
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  const id = review.reviewId;
-                  try {
-                    const value = (await desktop.startupFeedback('send', id)) as FeedbackReceipt;
-                    if (active.current) setReceipt(value);
-                  } catch (cause) {
-                    if (active.current) setReceipt({ submissionId: id, status: 'unknown' });
+                      const value = (await props.desktop.startupFeedback(
+                        'repair',
+                        id,
+                      )) as FeedbackReceipt;
+                      if (active.value) receipt.value = value;
+                    } catch (cause) {
+                      try {
+                        await reconcileAttempt(id);
+                      } catch {}
+                      throw cause;
+                    }
+                  })
+                }
+              >
+                {commonText.sendTheReportAgain}
+              </Button>
+            )}
+            {(activeReceipt?.status === 'unknown' || activeReceipt?.status === 'partial') && (
+              <Button
+                type="button"
+                disabled={busy.value}
+                onClick={() =>
+                  void run(async () => {
+                    const id = activeReceipt.submissionId;
+                    const value = (await props.desktop.startupFeedback(
+                      'status',
+                    )) as FeedbackReceipt;
+                    if (value?.submissionId === id) {
+                      if (active.value) receipt.value = value;
+                    } else if (!(await reconcileAttempt(id))) {
+                      throw new Error(feedbackText.theSavedStatusBelongsToADifferentReport);
+                    }
+                  })
+                }
+              >
+                {commonText.checkStatus}
+              </Button>
+            )}
+            {activeReceipt?.status === 'rejected' && (
+              <Button
+                type="button"
+                disabled={busy.value}
+                onClick={() => {
+                  receipt.value = null;
+                  review.value = undefined;
+                }}
+              >
+                {desktopText.editReport}
+              </Button>
+            )}
+            {(activeReceipt?.status === 'submitted' || activeReceipt?.status === 'partial') && (
+              <Button
+                type="button"
+                disabled={busy.value}
+                onClick={() => {
+                  receipt.value = null;
+                  review.value = undefined;
+                  feedback.value = '';
+                }}
+              >
+                {desktopText.newReport}
+              </Button>
+            )}
+            {!activeReceipt && !activeReview && (
+              <Button
+                type="button"
+                disabled={
+                  busy.value ||
+                  !context.value?.enabled ||
+                  Boolean(context.value.recovery) ||
+                  !feedback.value.trim()
+                }
+                onClick={() =>
+                  void run(async () => {
+                    const value = (await props.desktop.startupFeedback('review', {
+                      feedback: feedback.value,
+                      includeReport: includeReport.value,
+                    })) as Review;
+                    if (active.value) review.value = value;
+                  })
+                }
+              >
+                {busy.value ? commonText.preparing : commonText.review}
+              </Button>
+            )}
+            {!activeReceipt && activeReview && (
+              <Button
+                type="button"
+                disabled={busy.value}
+                onClick={() =>
+                  void run(async () => {
+                    const id = activeReview.reviewId;
                     try {
-                      await reconcileAttempt(id);
-                    } catch {}
-                    throw cause;
-                  }
-                })
-              }
-            >
-              {busy ? 'Sending…' : 'Send report'}
-            </Button>
-          )}
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
+                      const value = (await props.desktop.startupFeedback(
+                        'send',
+                        id,
+                      )) as FeedbackReceipt;
+                      if (active.value) receipt.value = value;
+                    } catch (cause) {
+                      if (active.value)
+                        receipt.value = {
+                          submissionId: id,
+                          status: 'unknown',
+                        };
+                      try {
+                        await reconcileAttempt(id);
+                      } catch {}
+                      throw cause;
+                    }
+                  })
+                }
+              >
+                {busy.value ? commonText.sending : commonText.sendReport}
+              </Button>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    );
+  };
+});

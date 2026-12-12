@@ -2977,7 +2977,6 @@ test('scheduled controls reconcile pause and delete after a client timeout', asy
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
     requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
     cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
-    IS_REACT_ACT_ENVIRONMENT: true,
   };
   const originals = new Map(
     Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
@@ -3070,16 +3069,23 @@ test('scheduled controls reconcile pause and delete after a client timeout', asy
       );
     });
   });
-  const { act, createElement, Fragment } = await import('react');
-  const { createRoot } = await import('react-dom/client');
+  const { act, h, Fragment, mountView, defineComponent } = await import('./vue.ts');
+
   const { pageDataCache } = await import('../src/web/lib/page-data-cache.ts');
   const { PauseSwitch, PlanToast, ScheduleEditor, useDirectChange } =
     await import('../src/web/components/plan-controls.tsx');
   const { DeletePlan } = await import('../src/web/components/delete-plan.tsx');
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  const mockTimeout = globalThis.setTimeout;
+  t.mock.method(
+    globalThis,
+    'setTimeout',
+    (callback: (...args: unknown[]) => void, delay = 0, ...args: unknown[]) =>
+      mockTimeout(callback, delay, ...args),
+  );
   pageDataCache.clear();
   pageDataCache.update('/api/schedules', () => [schedule]);
-  const root = createRoot(dom.window.document.getElementById('root')!);
+  const root = mountView(dom.window.document.getElementById('root')!);
   t.after(async () => {
     await act(async () => root.unmount());
     pageDataCache.clear();
@@ -3088,24 +3094,21 @@ test('scheduled controls reconcile pause and delete after a client timeout', asy
       if (value) Object.defineProperty(globalThis, key, value);
       else Reflect.deleteProperty(globalThis, key);
   });
-  function Controls() {
-    const change = useDirectChange(schedule.id);
-    return createElement(
-      Fragment,
-      null,
-      createElement(PauseSwitch, { schedule, change }),
-      createElement(ScheduleEditor, { schedule, change }),
-    );
-  }
+  const Controls = defineComponent(() => {
+    const change = useDirectChange(() => schedule.id);
+    return () =>
+      h(Fragment, null, [
+        h(PauseSwitch, { schedule, change: change.value }),
+        h(ScheduleEditor, { schedule, change: change.value }),
+      ]);
+  });
   await act(async () =>
     root.render(
-      createElement(
-        Fragment,
-        null,
-        createElement(PlanToast),
-        createElement(Controls),
-        createElement(DeletePlan, { id: schedule.id, title: schedule.title }),
-      ),
+      h(Fragment, null, [
+        h(PlanToast),
+        h(Controls),
+        h(DeletePlan, { id: schedule.id, title: schedule.title }),
+      ]),
     ),
   );
   const click = async (selector: string) => {
@@ -3347,18 +3350,17 @@ test('waiting scheduled runs open their pending question without starting anothe
     CustomEvent: dom.window.CustomEvent,
     MutationObserver: dom.window.MutationObserver,
     getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
-    IS_REACT_ACT_ENVIRONMENT: true,
   };
   const originals = new Map(
     Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
   );
   for (const [key, value] of Object.entries(globals))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-  const { act, createElement } = await import('react');
-  const { createRoot } = await import('react-dom/client');
+  const { act, h, mountView, defineComponent } = await import('./vue.ts');
+
   const { pageDataCache } = await import('../src/web/lib/page-data-cache.ts');
   const { Scheduled } = await import('../src/web/pages/tasks.tsx');
-  const root = createRoot(dom.window.document.getElementById('root')!);
+  const root = mountView(dom.window.document.getElementById('root')!);
   t.after(async () => {
     await act(async () => root.unmount());
     pageDataCache.clear();
@@ -3462,9 +3464,7 @@ test('waiting scheduled runs open their pending question without starting anothe
   dom.window.addEventListener('nod:focus-message', (event) =>
     focused.push((event as CustomEvent).detail),
   );
-  await act(async () =>
-    root.render(createElement(Scheduled, { onAsk: (text) => asked.push(text) })),
-  );
+  await act(async () => root.render(h(Scheduled, { onAsk: (text) => asked.push(text) })));
   const runNow = dom.window.document.querySelector<HTMLButtonElement>(
     `button[aria-label="Run now for ${schedule.title}"]`,
   );

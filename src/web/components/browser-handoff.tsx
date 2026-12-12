@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { ArrowLeft, Keyboard, LockKeyhole, Maximize2, Minimize2, RotateCw } from './icons';
+import { browserText } from '../strings/browser';
+import { commonText } from '../strings/common';
+import { setter, onChanges, defineView, teleport, TargetEvent } from '../lib/view';
+import { computed, shallowRef } from 'vue';
+import { ArrowLeft, Keyboard, LockKeyhole, Maximize2, Minimize2, RotateCw } from '../design/icons';
 import type { BrowserHandoffInput } from '../../shared/browser-handoff';
 import { ApiError, api, apiStream, errorMessage } from '../lib/api';
 import { browserFrames } from '../lib/browser-frames';
 import { analyticsForCurrentSession } from '../lib/analytics';
 import { isPrimaryModifier } from '../lib/navigation';
 import { BrandMark } from './brand';
-import { Button, Loading } from './ui';
-
+import { Button, Loading } from '../design/ui';
 const namedKeys = new Set([
   'Enter',
   'Tab',
@@ -29,7 +30,6 @@ const batchBytes = 64 * 1024;
 const textPiece = 2000;
 const encoder = new TextEncoder();
 const revealed = new Set<string>();
-
 async function post<T = unknown>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
   try {
     return await api<T>(path, {
@@ -41,93 +41,117 @@ async function post<T = unknown>(path: string, body: unknown, signal?: AbortSign
     });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'TimeoutError')
-      throw new Error(
-        'The browser did not confirm this request. Check the page before trying again.',
-      );
+      throw new Error(browserText.theBrowserDidNotConfirmThisRequestCheck);
     throw error;
   }
 }
-
-export function BrowserHandoff({
-  turnId,
-  paused = false,
-  onKeep,
-}: {
+export const BrowserHandoff = defineView(function BrowserHandoff(props: {
   turnId: string;
   paused?: boolean;
   onKeep?(keep: boolean): void;
 }) {
-  const screen = useRef<HTMLDivElement>(null);
-  const keyboard = useRef<HTMLTextAreaElement>(null);
-  const typed = useRef('');
-  const drag = useRef<{ x: number; y: number } | null>(null);
-  const [touch] = useState(() => window.matchMedia('(any-pointer: coarse)').matches);
-  const dialog = useRef<HTMLDivElement>(null);
-  const pending = useRef<BrowserHandoffInput[]>([]);
-  const sending = useRef<Promise<void> | null>(null);
-  const lifetime = useRef(new AbortController());
-  const clipboardCopies = useRef(
+  const paused = computed(() => props.paused ?? false);
+  const screen = shallowRef<HTMLDivElement | null>(null);
+  const keyboard = shallowRef<HTMLTextAreaElement | null>(null);
+  const typed = shallowRef('');
+  const drag = shallowRef<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const touch = shallowRef(window.matchMedia('(any-pointer: coarse)').matches);
+  const dialog = shallowRef<HTMLDivElement | null>(null);
+  const pending = shallowRef<BrowserHandoffInput[]>([]);
+  const sending = shallowRef<Promise<void> | null>(null);
+  const lifetime = shallowRef(new AbortController());
+  const clipboardCopies = shallowRef(
     new Map<
       BrowserHandoffInput,
-      { resolve(value: Blob): void; reject(reason: unknown): void; writing: Promise<void> }
+      {
+        resolve(value: Blob): void;
+        reject(reason: unknown): void;
+        writing: Promise<void>;
+      }
     >(),
   );
-  const imageLoad = useRef<{
+  const imageLoad = shallowRef<{
     url: string;
     resolve: () => void;
     reject: (reason: unknown) => void;
   } | null>(null);
-  const pressed = useRef<{ x: number; y: number; button: (typeof buttons)[number] } | null>(null);
-  const pasteFallback = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pasteToken = useRef(0);
-  const [attempt, setAttempt] = useState(0);
-  const [live, setLive] = useState(false);
-  const [shown, setShown] = useState(false);
-  const [failures, setFailures] = useState(0);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState<'back' | 'reload' | 'resize' | null>(null);
-  const [returning, setReturning] = useState(false);
-  const [closed, setClosed] = useState(false);
-  const [returned, setReturned] = useState(false);
-  const [expanded, setExpanded] = useState(false);
-  const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
-  const [frame, setFrame] = useState('');
-  const [origin, setOrigin] = useState<string>();
-  const [savable, setSavable] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const [saveError, setSaveError] = useState('');
-  const unavailable = failures >= 3;
+  const pressed = shallowRef<{
+    x: number;
+    y: number;
+    button: (typeof buttons)[number];
+  } | null>(null);
+  const pasteFallback = shallowRef<ReturnType<typeof setTimeout> | null>(null);
+  const pasteToken = shallowRef(0);
+  const attempt = shallowRef(0);
+  const setAttempt = setter(attempt);
+  const live = shallowRef(false);
 
+  const shown = shallowRef(false);
+
+  const failures = shallowRef(0);
+  const setFailures = setter(failures);
+  const error = shallowRef('');
+
+  const loading = shallowRef<'back' | 'reload' | 'resize' | null>(null);
+
+  const returning = shallowRef(false);
+
+  const closed = shallowRef(false);
+
+  const returned = shallowRef(false);
+
+  const expanded = shallowRef(false);
+
+  const naturalSize = shallowRef({
+    width: 0,
+    height: 0,
+  });
+  const setNaturalSize = setter(naturalSize);
+  const frame = shallowRef('');
+
+  const origin = shallowRef<string>();
+
+  const savable = shallowRef(false);
+
+  const saving = shallowRef(false);
+
+  const saved = shallowRef(false);
+
+  const saveError = shallowRef('');
+
+  const unavailable = computed(() => failures.value >= 3);
   function clearPasteFallback() {
-    pasteToken.current += 1;
-    if (pasteFallback.current === null) return;
-    clearTimeout(pasteFallback.current);
-    pasteFallback.current = null;
+    pasteToken.value += 1;
+    if (pasteFallback.value === null) return;
+    clearTimeout(pasteFallback.value);
+    pasteFallback.value = null;
   }
-
-  function stopInput(controller: AbortController = lifetime.current) {
+  function stopInput(controller: AbortController = lifetime.value) {
     clearPasteFallback();
     controller.abort();
-    pending.current.length = 0;
-    for (const copy of clipboardCopies.current.values()) copy.reject(controller.signal.reason);
-    clipboardCopies.current.clear();
+    pending.value.length = 0;
+    for (const copy of clipboardCopies.value.values()) copy.reject(controller.signal.reason);
+    clipboardCopies.value.clear();
   }
-
-  useEffect(() => {
-    if (closed) return;
-    if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
-    const controller = lifetime.current;
-    return () => stopInput(controller);
-  }, [closed]);
-
+  onChanges(
+    () => [closed.value],
+    () => {
+      if (closed.value) return;
+      if (lifetime.value.signal.aborted) lifetime.value = new AbortController();
+      const controller = lifetime.value;
+      return () => stopInput(controller);
+    },
+  );
   function flush(): Promise<void> {
-    const signal = lifetime.current.signal;
-    sending.current ??= (async () => {
-      while (pending.current.length && !signal.aborted) {
+    const signal = lifetime.value.signal;
+    sending.value ??= (async () => {
+      while (pending.value.length && !signal.aborted) {
         const inputs: BrowserHandoffInput[] = [];
         let bytes = 0;
-        for (const input of pending.current) {
+        for (const input of pending.value) {
           const size = encoder.encode(JSON.stringify(input)).length;
           if (
             inputs.length &&
@@ -137,65 +161,71 @@ export function BrowserHandoff({
           inputs.push(input);
           bytes += size;
         }
-        pending.current.splice(0, inputs.length);
+        pending.value.splice(0, inputs.length);
         try {
-          const result = await post<{ copiedText?: string }>(
+          const result = await post<{
+            copiedText?: string;
+          }>(
             '/api/browser-handoff',
-            { turnId, inputs },
+            {
+              turnId: props.turnId,
+              inputs,
+            },
             signal,
           );
           if (signal.aborted) return;
           if (inputs.some((input) => input.type !== 'mouse' || input.event !== 'move'))
-            setError('');
+            error.value = '';
           const copy = inputs.find((input) => input.type === 'copy');
-          const deferred = copy ? clipboardCopies.current.get(copy) : undefined;
+          const deferred = copy ? clipboardCopies.value.get(copy) : undefined;
           const copiedText =
             typeof result.copiedText === 'string' && result.copiedText.length
               ? result.copiedText
               : undefined;
-          if (copy) clipboardCopies.current.delete(copy);
+          if (copy) clipboardCopies.value.delete(copy);
           if (deferred) {
             if (copiedText) {
               void deferred.writing.catch(() => {
-                if (!signal.aborted)
-                  setError('The selected text could not be copied to your clipboard.');
+                if (!signal.aborted) error.value = browserText.theSelectedTextCouldNotBeCopied;
               });
-              deferred.resolve(new Blob([copiedText], { type: 'text/plain' }));
-            } else deferred.reject(new Error('No selected text.'));
+              deferred.resolve(
+                new Blob([copiedText], {
+                  type: 'text/plain',
+                }),
+              );
+            } else deferred.reject(new Error(browserText.noSelectedText));
           } else if (copy && copiedText)
             try {
               void navigator.clipboard.writeText(copiedText).catch(() => {
-                if (!signal.aborted)
-                  setError('The selected text could not be copied to your clipboard.');
+                if (!signal.aborted) error.value = browserText.theSelectedTextCouldNotBeCopied;
               });
             } catch {
-              setError('The selected text could not be copied to your clipboard.');
+              error.value = browserText.theSelectedTextCouldNotBeCopied;
             }
         } catch (reason) {
           if (signal.aborted) return;
-          for (const input of [...inputs, ...pending.current]) {
-            const deferred = clipboardCopies.current.get(input);
+          for (const input of [...inputs, ...pending.value]) {
+            const deferred = clipboardCopies.value.get(input);
             if (!deferred) continue;
-            clipboardCopies.current.delete(input);
+            clipboardCopies.value.delete(input);
             deferred.reject(reason);
           }
-          setError(errorMessage(reason));
-          setLive(false);
-          pending.current.length = 0;
+          error.value = errorMessage(reason);
+          live.value = false;
+          pending.value.length = 0;
           setAttempt((value) => value + 1);
           throw reason;
         }
       }
     })().finally(() => {
-      sending.current = null;
-      if (pending.current.length && !signal.aborted) void flush().catch(() => {});
+      sending.value = null;
+      if (pending.value.length && !signal.aborted) void flush().catch(() => {});
     });
-    return sending.current;
+    return sending.value;
   }
-
   function queue(input: BrowserHandoffInput) {
-    if (!live || returning || loading) return;
-    const queued = pending.current;
+    if (!live.value || returning.value || loading.value) return;
+    const queued = pending.value;
     const last = queued.at(-1);
     if (
       last?.type === 'mouse' &&
@@ -215,96 +245,129 @@ export function BrowserHandoff({
       input.type === 'text' &&
       last.text.length + input.text.length <= textPiece
     )
-      queued[queued.length - 1] = { type: 'text', text: last.text + input.text };
+      queued[queued.length - 1] = {
+        type: 'text',
+        text: last.text + input.text,
+      };
     else queued.push(input);
     void flush().catch(() => {});
   }
-
   function zoom(element: HTMLImageElement) {
     const box = element.getBoundingClientRect();
-    if (!box.width || !box.height || !naturalSize.width || !naturalSize.height) return null;
+    if (!box.width || !box.height || !naturalSize.value.width || !naturalSize.value.height)
+      return null;
     return {
       box,
-      scale: Math.min(box.width / naturalSize.width, box.height / naturalSize.height),
+      scale: Math.min(box.width / naturalSize.value.width, box.height / naturalSize.value.height),
     };
   }
-
   function point(element: HTMLImageElement, clientX: number, clientY: number) {
     const shown = zoom(element);
     if (!shown) return null;
     const { box, scale } = shown;
-    const width = naturalSize.width * scale;
-    const height = naturalSize.height * scale;
+    const width = naturalSize.value.width * scale;
+    const height = naturalSize.value.height * scale;
     const x = (clientX - box.left - (box.width - width) / 2) / width;
     const y = (clientY - box.top - (box.height - height) / 2) / height;
-    return x < 0 || x > 1 || y < 0 || y > 1 ? null : { x, y };
+    return x < 0 || x > 1 || y < 0 || y > 1
+      ? null
+      : {
+          x,
+          y,
+        };
   }
-
   function forget() {
-    typed.current = '';
-    if (keyboard.current) keyboard.current.value = '';
+    typed.value = '';
+    if (keyboard.value) keyboard.value.value = '';
   }
-
   function retype(next: string) {
-    const before = Array.from(typed.current);
+    const before = Array.from(typed.value);
     const after = Array.from(next);
     let same = 0;
     while (same < before.length && same < after.length && before[same] === after[same]) same++;
-    for (let index = same; index < before.length; index++) queue({ type: 'key', key: 'Backspace' });
+    for (let index = same; index < before.length; index++)
+      queue({
+        type: 'key',
+        key: 'Backspace',
+      });
     const text = after.slice(same).join('');
-    if (text) queue({ type: 'text', text });
-    typed.current = next;
+    if (text)
+      queue({
+        type: 'text',
+        text,
+      });
+    typed.value = next;
   }
-
-  function typing(event: React.FormEvent<HTMLTextAreaElement>) {
-    const field = event.currentTarget;
+  function typing(event: Event) {
+    const field = event.currentTarget as HTMLTextAreaElement;
     const [line, ...rest] = field.value.split('\n');
     retype(line);
     if (rest.length) {
-      queue({ type: 'key', key: 'Enter' });
+      queue({
+        type: 'key',
+        key: 'Enter',
+      });
       return forget();
     }
-    if (!(event.nativeEvent as InputEvent).isComposing && line.length > 64) forget();
+    if (!(event as InputEvent).isComposing && line.length > 64) forget();
   }
-
-  function typingKey(event: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing || event.key === 'Backspace' || !namedKeys.has(event.key))
-      return;
+  function typingKey(event: KeyboardEvent) {
+    if (event.isComposing || event.key === 'Backspace' || !namedKeys.has(event.key)) return;
     event.preventDefault();
-    queue({ type: 'key', key: `${event.shiftKey ? 'Shift+' : ''}${event.key}` });
+    queue({
+      type: 'key',
+      key: `${event.shiftKey ? 'Shift+' : ''}${event.key}`,
+    });
     forget();
   }
-
   function showKeyboard() {
-    keyboard.current?.blur();
-    keyboard.current?.focus();
+    keyboard.value?.blur();
+    keyboard.value?.focus();
   }
-
-  function mouse(event: React.MouseEvent<HTMLImageElement>, kind: 'move' | 'down' | 'up') {
-    const at = point(event.currentTarget, event.clientX, event.clientY);
+  function mouse(event: MouseEvent, kind: 'move' | 'down' | 'up') {
+    const at = point(event.currentTarget as HTMLImageElement, event.clientX, event.clientY);
     const button = buttons[event.button];
     if (kind !== 'move' && !button) return event.preventDefault();
     if (!at) return;
     if (kind === 'down') {
-      if (keyboard.current && document.activeElement === keyboard.current) {
+      if (keyboard.value && document.activeElement === keyboard.value) {
         event.preventDefault();
         forget();
-      } else screen.current?.focus();
-      pressed.current = { ...at, button };
+      } else screen.value?.focus();
+      pressed.value = {
+        ...at,
+        button,
+      };
     }
-    if (kind === 'up') pressed.current = null;
-    queue({ type: 'mouse', event: kind, ...at, ...(kind === 'move' ? {} : { button }) });
+    if (kind === 'up') pressed.value = null;
+    queue({
+      type: 'mouse',
+      event: kind,
+      ...at,
+      ...(kind === 'move'
+        ? {}
+        : {
+            button,
+          }),
+    });
   }
-
   function release() {
-    const held = pressed.current;
-    pressed.current = null;
-    if (held) queue({ type: 'mouse', event: 'up', x: held.x, y: held.y, button: held.button });
+    const held = pressed.value;
+    pressed.value = null;
+    if (held)
+      queue({
+        type: 'mouse',
+        event: 'up',
+        x: held.x,
+        y: held.y,
+        button: held.button,
+      });
   }
-
   function copy() {
-    if (!live || returning || loading) return;
-    const input: BrowserHandoffInput = { type: 'copy' };
+    if (!live.value || returning.value || loading.value) return;
+    const input: BrowserHandoffInput = {
+      type: 'copy',
+    };
     if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
       let resolve!: (value: Blob) => void;
       let reject!: (reason: unknown) => void;
@@ -313,16 +376,23 @@ export function BrowserHandoff({
         reject = fail;
       });
       try {
-        const writing = navigator.clipboard.write([new ClipboardItem({ 'text/plain': data })]);
+        const writing = navigator.clipboard.write([
+          new ClipboardItem({
+            'text/plain': data,
+          }),
+        ]);
         void writing.catch(() => {});
-        clipboardCopies.current.set(input, { resolve, reject, writing });
+        clipboardCopies.value.set(input, {
+          resolve,
+          reject,
+          writing,
+        });
       } catch {}
     }
     queue(input);
   }
-
-  function key(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.target !== event.currentTarget) return;
+  function key(event: KeyboardEvent) {
+    if (event.target !== (event.currentTarget as HTMLDivElement)) return;
     const mac = /Mac|iPhone|iPad/.test(window.navigator.platform);
     if (
       event.key.length === 1 &&
@@ -330,7 +400,10 @@ export function BrowserHandoff({
       (event.getModifierState('AltGraph') || (!event.ctrlKey && (!event.altKey || mac)))
     ) {
       event.preventDefault();
-      return queue({ type: 'text', text: event.key });
+      return queue({
+        type: 'text',
+        text: event.key,
+      });
     }
     if (event.altKey) return;
     const letter = event.key.toLowerCase();
@@ -339,14 +412,14 @@ export function BrowserHandoff({
       if (letter === 'v') {
         if (typeof navigator.clipboard?.readText === 'function') {
           clearPasteFallback();
-          const token = pasteToken.current;
-          pasteFallback.current = setTimeout(() => {
-            pasteFallback.current = null;
-            if (pasteToken.current !== token || lifetime.current.signal.aborted) return;
+          const token = pasteToken.value;
+          pasteFallback.value = setTimeout(() => {
+            pasteFallback.value = null;
+            if (pasteToken.value !== token || lifetime.value.signal.aborted) return;
             void navigator.clipboard
               .readText()
               .then((text) => {
-                if (text && pasteToken.current === token && !lifetime.current.signal.aborted)
+                if (text && pasteToken.value === token && !lifetime.value.signal.aborted)
                   pasteText(text);
               })
               .catch(() => {});
@@ -356,7 +429,10 @@ export function BrowserHandoff({
       }
       event.preventDefault();
       if (letter === 'c' && !event.shiftKey) return copy();
-      return queue({ type: 'key', key: `Control+${event.shiftKey ? 'Shift+' : ''}${letter}` });
+      return queue({
+        type: 'key',
+        key: `Control+${event.shiftKey ? 'Shift+' : ''}${letter}`,
+      });
     }
     if (namedKeys.has(event.key)) {
       event.preventDefault();
@@ -366,494 +442,584 @@ export function BrowserHandoff({
       });
     }
   }
-
   function pasteText(raw: string) {
     const text = raw.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
-    for (const piece of text.match(/[\s\S]{1,2000}/gu) ?? []) queue({ type: 'text', text: piece });
+    for (const piece of text.match(/[\s\S]{1,2000}/gu) ?? [])
+      queue({
+        type: 'text',
+        text: piece,
+      });
   }
-
-  function paste(event: ClipboardEvent | React.ClipboardEvent<HTMLDivElement>) {
+  function paste(event: ClipboardEvent | TargetEvent<ClipboardEvent, HTMLDivElement>) {
     clearPasteFallback();
     event.preventDefault();
     const text = event.clipboardData?.getData('text/plain');
     if (text) pasteText(text);
   }
-
   async function navigate(action: 'back' | 'reload') {
     const capture = analyticsForCurrentSession();
-    setLoading(action);
+    loading.value = action;
     try {
       await flush();
-      await post('/api/browser-handoff/navigate', { turnId, action });
-      capture('browser_handoff_action', { action });
-      setError('');
+      await post('/api/browser-handoff/navigate', {
+        turnId: props.turnId,
+        action,
+      });
+      capture('browser_handoff_action', {
+        action,
+      });
+      error.value = '';
     } catch (reason) {
-      setError(errorMessage(reason));
+      error.value = errorMessage(reason);
     } finally {
-      setLoading(null);
+      loading.value = null;
     }
   }
-
   async function done() {
-    if (paused) return;
+    if (paused.value) return;
     const capture = analyticsForCurrentSession();
-    setReturning(true);
-    onKeep?.(true);
+    returning.value = true;
+    props.onKeep?.(true);
     try {
       await flush();
-      const result = await post<{ savableLogin?: { host: string } }>('/api/browser-handoff/done', {
-        turnId,
+      const result = await post<{
+        savableLogin?: {
+          host: string;
+        };
+      }>('/api/browser-handoff/done', {
+        turnId: props.turnId,
       });
-      setSavable(Boolean(result.savableLogin));
-      onKeep?.(Boolean(result.savableLogin));
-      capture('browser_handoff_action', { action: 'done' });
-      setReturned(true);
+      savable.value = Boolean(result.savableLogin);
+      props.onKeep?.(Boolean(result.savableLogin));
+      capture('browser_handoff_action', {
+        action: 'done',
+      });
+      returned.value = true;
       stopInput();
-      setClosed(true);
+      closed.value = true;
     } catch (reason) {
-      onKeep?.(false);
-      setError(errorMessage(reason));
+      props.onKeep?.(false);
+      error.value = errorMessage(reason);
     } finally {
-      setReturning(false);
+      returning.value = false;
     }
   }
-
   async function saveLogin() {
-    if (saving) return;
-    setSaving(true);
-    setSaveError('');
+    if (saving.value) return;
+    saving.value = true;
+    saveError.value = '';
     try {
-      await post('/api/browser-handoff/save-login', { turnId });
-      setSaved(true);
+      await post('/api/browser-handoff/save-login', {
+        turnId: props.turnId,
+      });
+      saved.value = true;
     } catch (reason) {
-      setSaveError(errorMessage(reason));
+      saveError.value = errorMessage(reason);
     } finally {
-      setSaving(false);
+      saving.value = false;
     }
   }
-
   async function resize(value: boolean) {
-    if (returning || loading) return;
+    if (returning.value || loading.value) return;
     const capture = analyticsForCurrentSession();
-    setLoading('resize');
+    loading.value = 'resize';
     try {
       await flush();
-      setLive(false);
-      setShown(false);
-      setExpanded(value);
-      if (value !== expanded)
-        capture('browser_handoff_action', { action: value ? 'expand' : 'collapse' });
+      live.value = false;
+      shown.value = false;
+      const previous = expanded.value;
+      expanded.value = value;
+      if (value !== previous)
+        capture('browser_handoff_action', {
+          action: value ? 'expand' : 'collapse',
+        });
     } catch (reason) {
-      setError(errorMessage(reason));
+      error.value = errorMessage(reason);
     } finally {
-      setLoading(null);
+      loading.value = null;
     }
   }
-
-  useEffect(() => {
-    if (closed || unavailable) return;
-    const controller = new AbortController();
-    const viewId = crypto.randomUUID();
-    let activeSignal: AbortSignal | undefined = controller.signal;
-    let current = '';
-    const release = () => {
-      if (imageLoad.current?.url === current) imageLoad.current = null;
-      if (current) URL.revokeObjectURL(current);
-      current = '';
-    };
-    setLive(false);
-    setShown(false);
-    setFrame('');
-    void apiStream(
-      `/api/browser-handoff/stream?turnId=${encodeURIComponent(turnId)}&view=${viewId}`,
-      { signal: controller.signal },
-      (body, signal) => {
-        activeSignal = signal;
-        return browserFrames(body, async (bytes) => {
-          await new Promise<void>((resolve, reject) => {
-            signal?.throwIfAborted();
-            const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
-            release();
-            current = url;
-            const finish = (error?: unknown) => {
-              window.clearTimeout(timeout);
-              signal?.removeEventListener('abort', abort);
-              if (imageLoad.current?.url === url) imageLoad.current = null;
-              if (error) reject(error);
-              else resolve();
-            };
-            const abort = () => finish(signal?.reason);
-            const timeout = window.setTimeout(
-              () => finish(new Error('The browser frame did not load.')),
-              10_000,
-            );
-            imageLoad.current = { url, resolve: () => finish(), reject: finish };
-            signal?.addEventListener('abort', abort, { once: true });
-            setFrame(url);
-          });
-          const acknowledged = await post<{ origin?: string }>(
-            '/api/browser-handoff/frame-ack',
-            { turnId, view: viewId },
-            signal,
-          );
-          if (!signal?.aborted) setOrigin(acknowledged.origin);
-        });
-      },
-    )
-      .catch((reason) => {
-        if (controller.signal.aborted) return;
-        setLive(false);
-        if (
-          activeSignal?.aborted ||
-          (reason instanceof DOMException && reason.name === 'AbortError') ||
-          (reason instanceof ApiError && reason.status === 423)
-        ) {
-          stopInput();
-          setClosed(true);
-          return;
-        }
-        setFailures((value) => value + 1);
-      })
-      .finally(release);
-    return () => {
-      controller.abort();
-      release();
-    };
-  }, [turnId, attempt, closed, expanded, unavailable]);
-
-  useEffect(() => {
-    const element = dialog.current;
-    if (!shown || !element || revealed.has(turnId)) return;
-    const reveal = () => {
-      if (revealed.has(turnId) || !element.getClientRects().length) return;
-      revealed.add(turnId);
-      observer?.disconnect();
-      element.scrollIntoView({
-        block: 'nearest',
-        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
-          ? 'instant'
-          : 'smooth',
-      });
-    };
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reveal);
-    observer?.observe(element);
-    reveal();
-    return () => observer?.disconnect();
-  }, [shown, turnId]);
-
-  useEffect(() => {
-    if (closed || live || failures >= 3) return;
-    const timer = window.setTimeout(() => setFailures((value) => value + 1), 15_000);
-    return () => window.clearTimeout(timer);
-  }, [attempt, closed, live, failures]);
-
-  useEffect(() => {
-    if (closed || !failures || failures >= 3) return;
-    const timer = window.setTimeout(() => setAttempt((value) => value + 1), 1000);
-    return () => window.clearTimeout(timer);
-  }, [closed, failures]);
-
-  useEffect(() => {
-    const element = screen.current;
-    if (!element || closed) return;
-    const wheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const scale = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 800 : 1;
-      queue({
-        type: 'wheel',
-        deltaX: Math.round(event.deltaX * scale),
-        deltaY: Math.round(event.deltaY * scale),
-      });
-    };
-    const touchStart = (event: TouchEvent) => {
-      const [finger] = event.touches;
-      drag.current = null;
-      if (event.touches.length !== 1 || !(event.target instanceof HTMLImageElement)) return;
-      drag.current = { x: finger.clientX, y: finger.clientY };
-    };
-    const touchMove = (event: TouchEvent) => {
-      const from = drag.current;
-      const [finger] = event.touches;
-      if (!from || event.touches.length !== 1 || !(event.target instanceof HTMLImageElement))
-        return;
-      const shown = zoom(event.target);
-      if (!shown) return;
-      const deltaX = Math.round((from.x - finger.clientX) / shown.scale);
-      const deltaY = Math.round((from.y - finger.clientY) / shown.scale);
-      if (!deltaX && !deltaY) return;
-      const at = point(event.target, finger.clientX, finger.clientY);
-      if (at) queue({ type: 'mouse', event: 'move', ...at });
-      queue({ type: 'wheel', deltaX, deltaY });
-      drag.current = { x: from.x - deltaX * shown.scale, y: from.y - deltaY * shown.scale };
-    };
-    const touchEnd = () => {
-      drag.current = null;
-    };
-    const erase = (event: InputEvent) => {
-      const field = keyboard.current;
-      if (!field || event.target !== field || field.value) return;
-      if (event.inputType.startsWith('delete')) queue({ type: 'key', key: 'Backspace' });
-    };
-    element.addEventListener('wheel', wheel, { passive: false });
-    element.addEventListener('touchstart', touchStart, { passive: true });
-    element.addEventListener('touchmove', touchMove, { passive: true });
-    element.addEventListener('touchend', touchEnd);
-    element.addEventListener('touchcancel', touchEnd);
-    element.addEventListener('beforeinput', erase);
-    return () => {
-      element.removeEventListener('wheel', wheel);
-      element.removeEventListener('touchstart', touchStart);
-      element.removeEventListener('touchmove', touchMove);
-      element.removeEventListener('touchend', touchEnd);
-      element.removeEventListener('touchcancel', touchEnd);
-      element.removeEventListener('beforeinput', erase);
-    };
-  }, [closed, live, expanded, loading, returning, naturalSize]);
-
-  useEffect(() => {
-    if (closed) return;
-    const onPaste = (event: ClipboardEvent) => {
-      const element = screen.current;
-      if (!element || document.activeElement !== element) return;
-      if (event.defaultPrevented) return;
-      paste(event);
-    };
-    document.addEventListener('paste', onPaste);
-    return () => document.removeEventListener('paste', onPaste);
-  }, [closed, live, loading, returning]);
-
-  useEffect(() => {
-    if (!expanded || closed) return;
-    screen.current?.focus();
-    const keydown = (event: KeyboardEvent) => {
-      if (
-        event.key === 'Escape' &&
-        !event.defaultPrevented &&
-        !event.isComposing &&
-        !event.altKey &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.shiftKey &&
-        !screen.current?.contains(event.target as Node)
-      )
-        void resize(false);
-    };
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
-  }, [expanded, closed, loading, returning]);
-
-  if (closed)
-    return (
-      <div className="browser-handoff-feedback">
-        <p role="status">
-          {returned
-            ? 'Control returned to Nod. It will check the page and continue.'
-            : 'This browser handoff has ended. Continue in chat.'}
-        </p>
-        {returned &&
-          savable &&
-          (saved ? (
-            <p role="status">Saved to Vault</p>
-          ) : (
-            <Button variant="ghost" size="sm" disabled={saving} onClick={() => void saveLogin()}>
-              Save login to Vault
-            </Button>
-          ))}
-        {saveError && <p role="alert">{saveError}</p>}
-      </div>
-    );
-  const busy = returning || loading !== null;
-  const status = returning
-    ? 'Returning control…'
-    : unavailable
-      ? 'Disconnected'
-      : live
-        ? 'You have control'
-        : failures
-          ? 'Reconnecting…'
-          : 'Opening browser…';
-  const sizeToggle = (
-    <Button
-      variant="ghost"
-      size="icon"
-      onClick={() => void resize(!expanded)}
-      disabled={busy}
-      aria-label={expanded ? 'Shrink browser' : 'Enlarge browser'}
-      title={expanded ? 'Shrink browser' : 'Enlarge browser'}
-    >
-      {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-    </Button>
-  );
-  const panel = (
-    <div
-      ref={dialog}
-      className={`browser-handoff${expanded ? ' browser-handoff-expanded' : ''}`}
-      role={expanded ? 'dialog' : undefined}
-      aria-modal={expanded || undefined}
-      aria-label={expanded ? "Nod's browser" : undefined}
-      style={
-        expanded && naturalSize.width
-          ? { width: `min(${naturalSize.width + 2}px, calc(100vw - 48px))` }
-          : undefined
-      }
-    >
-      <div className="browser-handoff-header">
-        <BrandMark small />
-        <span className="browser-handoff-title">
-          {origin?.startsWith('https:') && <LockKeyhole size={14} aria-hidden="true" />}
-          <span>{origin ? new URL(origin).host : 'Browser'}</span>
-        </span>
-        <span className="browser-handoff-state" role="status" aria-live="polite">
-          {status}
-        </span>
-        {sizeToggle}
-      </div>
-      <div
-        className="browser-handoff-screen"
-        ref={screen}
-        tabIndex={0}
-        role="application"
-        aria-disabled={!live || busy}
-        aria-label="Nod's browser. Click and type to use it."
-        onKeyDown={key}
-        onPaste={paste}
-      >
-        {touch && (
-          <textarea
-            ref={keyboard}
-            className="browser-handoff-keyboard"
-            aria-label="Type in Nod's browser"
-            tabIndex={-1}
-            autoCapitalize="off"
-            autoComplete="off"
-            autoCorrect="off"
-            spellCheck={false}
-            onInput={typing}
-            onKeyDown={typingKey}
-          />
-        )}
-        {!unavailable && (
-          <img
-            key={attempt}
-            src={frame || undefined}
-            alt="Nod's browser"
-            draggable={false}
-            hidden={!shown}
-            onLoad={(event) => {
-              if (imageLoad.current?.url !== event.currentTarget.src) return;
-              setLive(true);
-              setShown(true);
-              setFailures(0);
-              const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
-              setNaturalSize((size) =>
-                size.width === width && size.height === height ? size : { width, height },
+  onChanges(
+    () => [props.turnId, attempt.value, closed.value, expanded.value, unavailable.value],
+    () => {
+      if (closed.value || unavailable.value) return;
+      const controller = new AbortController();
+      const viewId = crypto.randomUUID();
+      let activeSignal: AbortSignal | undefined = controller.signal;
+      let current = '';
+      const release = () => {
+        if (imageLoad.value?.url === current) imageLoad.value = null;
+        if (current) URL.revokeObjectURL(current);
+        current = '';
+      };
+      live.value = false;
+      shown.value = false;
+      frame.value = '';
+      void apiStream(
+        `/api/browser-handoff/stream?turnId=${encodeURIComponent(props.turnId)}&view=${viewId}`,
+        {
+          signal: controller.signal,
+        },
+        (body, signal) => {
+          activeSignal = signal;
+          return browserFrames(body, async (bytes) => {
+            await new Promise<void>((resolve, reject) => {
+              signal?.throwIfAborted();
+              const url = URL.createObjectURL(
+                new Blob([bytes], {
+                  type: 'image/jpeg',
+                }),
               );
-              imageLoad.current.resolve();
-            }}
-            onError={(event) => {
-              if (imageLoad.current?.url !== event.currentTarget.src) return;
-              imageLoad.current?.reject(new Error('The browser frame could not load.'));
-            }}
-            onMouseMove={(event) => mouse(event, 'move')}
-            onMouseDown={(event) => mouse(event, 'down')}
-            onMouseUp={(event) => mouse(event, 'up')}
-            onMouseLeave={release}
-            onContextMenu={(event) => event.preventDefault()}
-          />
-        )}
-        {unavailable ? (
-          <div className="browser-handoff-recovery">
-            <strong>The browser view could not connect.</strong>
-            <p>
-              Your task is waiting. Try to reconnect the view. Your last input will not run again.
-            </p>
-            <Button
-              variant="outline"
-              onClick={() => {
+              release();
+              current = url;
+              const finish = (error?: unknown) => {
+                window.clearTimeout(timeout);
+                signal?.removeEventListener('abort', abort);
+                if (imageLoad.value?.url === url) imageLoad.value = null;
+                if (error) reject(error);
+                else resolve();
+              };
+              const abort = () => finish(signal?.reason);
+              const timeout = window.setTimeout(
+                () => finish(new Error(browserText.theBrowserFrameDidNotLoad)),
+                10_000,
+              );
+              imageLoad.value = {
+                url,
+                resolve: () => finish(),
+                reject: finish,
+              };
+              signal?.addEventListener('abort', abort, {
+                once: true,
+              });
+              frame.value = url;
+            });
+            const acknowledged = await post<{
+              origin?: string;
+            }>(
+              '/api/browser-handoff/frame-ack',
+              {
+                turnId: props.turnId,
+                view: viewId,
+              },
+              signal,
+            );
+            if (!signal?.aborted) origin.value = acknowledged.origin;
+          });
+        },
+      )
+        .catch((reason) => {
+          if (controller.signal.aborted) return;
+          live.value = false;
+          if (
+            activeSignal?.aborted ||
+            (reason instanceof DOMException && reason.name === 'AbortError') ||
+            (reason instanceof ApiError && reason.status === 423)
+          ) {
+            stopInput();
+            closed.value = true;
+            return;
+          }
+          setFailures((value) => value + 1);
+        })
+        .finally(release);
+      return () => {
+        controller.abort();
+        release();
+      };
+    },
+  );
+  onChanges(
+    () => [shown.value, props.turnId],
+    () => {
+      const element = dialog.value;
+      if (!shown.value || !element || revealed.has(props.turnId)) return;
+      const reveal = () => {
+        if (revealed.has(props.turnId) || !element.getClientRects().length) return;
+        revealed.add(props.turnId);
+        observer?.disconnect();
+        element.scrollIntoView({
+          block: 'nearest',
+          behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+            ? 'instant'
+            : 'smooth',
+        });
+      };
+      const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reveal);
+      observer?.observe(element);
+      reveal();
+      return () => observer?.disconnect();
+    },
+  );
+  onChanges(
+    () => [attempt.value, closed.value, live.value, failures.value],
+    () => {
+      if (closed.value || live.value || failures.value >= 3) return;
+      const timer = window.setTimeout(() => setFailures((value) => value + 1), 15_000);
+      return () => window.clearTimeout(timer);
+    },
+  );
+  onChanges(
+    () => [closed.value, failures.value],
+    () => {
+      if (closed.value || !failures.value || failures.value >= 3) return;
+      const timer = window.setTimeout(() => setAttempt((value) => value + 1), 1000);
+      return () => window.clearTimeout(timer);
+    },
+  );
+  onChanges(
+    () => [
+      closed.value,
+      live.value,
+      expanded.value,
+      loading.value,
+      returning.value,
+      naturalSize.value,
+    ],
+    () => {
+      const element = screen.value;
+      if (!element || closed.value) return;
+      const wheel = (event: WheelEvent) => {
+        event.preventDefault();
+        const scale = event.deltaMode === 1 ? 40 : event.deltaMode === 2 ? 800 : 1;
+        queue({
+          type: 'wheel',
+          deltaX: Math.round(event.deltaX * scale),
+          deltaY: Math.round(event.deltaY * scale),
+        });
+      };
+      const touchStart = (event: TouchEvent) => {
+        const [finger] = event.touches;
+        drag.value = null;
+        if (event.touches.length !== 1 || !(event.target instanceof HTMLImageElement)) return;
+        drag.value = {
+          x: finger.clientX,
+          y: finger.clientY,
+        };
+      };
+      const touchMove = (event: TouchEvent) => {
+        const from = drag.value;
+        const [finger] = event.touches;
+        if (!from || event.touches.length !== 1 || !(event.target instanceof HTMLImageElement))
+          return;
+        const shown = zoom(event.target);
+        if (!shown) return;
+        const deltaX = Math.round((from.x - finger.clientX) / shown.scale);
+        const deltaY = Math.round((from.y - finger.clientY) / shown.scale);
+        if (!deltaX && !deltaY) return;
+        const at = point(event.target, finger.clientX, finger.clientY);
+        if (at)
+          queue({
+            type: 'mouse',
+            event: 'move',
+            ...at,
+          });
+        queue({
+          type: 'wheel',
+          deltaX,
+          deltaY,
+        });
+        drag.value = {
+          x: from.x - deltaX * shown.scale,
+          y: from.y - deltaY * shown.scale,
+        };
+      };
+      const touchEnd = () => {
+        drag.value = null;
+      };
+      const erase = (event: InputEvent) => {
+        const field = keyboard.value;
+        if (!field || event.target !== field || field.value) return;
+        if (event.inputType.startsWith('delete'))
+          queue({
+            type: 'key',
+            key: 'Backspace',
+          });
+      };
+      element.addEventListener('wheel', wheel, {
+        passive: false,
+      });
+      element.addEventListener('touchstart', touchStart, {
+        passive: true,
+      });
+      element.addEventListener('touchmove', touchMove, {
+        passive: true,
+      });
+      element.addEventListener('touchend', touchEnd);
+      element.addEventListener('touchcancel', touchEnd);
+      element.addEventListener('beforeinput', erase);
+      return () => {
+        element.removeEventListener('wheel', wheel);
+        element.removeEventListener('touchstart', touchStart);
+        element.removeEventListener('touchmove', touchMove);
+        element.removeEventListener('touchend', touchEnd);
+        element.removeEventListener('touchcancel', touchEnd);
+        element.removeEventListener('beforeinput', erase);
+      };
+    },
+  );
+  onChanges(
+    () => [closed.value, live.value, loading.value, returning.value],
+    () => {
+      if (closed.value) return;
+      const onPaste = (event: ClipboardEvent) => {
+        const element = screen.value;
+        if (!element || document.activeElement !== element) return;
+        if (event.defaultPrevented) return;
+        paste(event);
+      };
+      document.addEventListener('paste', onPaste);
+      return () => document.removeEventListener('paste', onPaste);
+    },
+  );
+  onChanges(
+    () => [expanded.value, closed.value, loading.value, returning.value],
+    () => {
+      if (!expanded.value || closed.value) return;
+      screen.value?.focus();
+      const keydown = (event: KeyboardEvent) => {
+        if (
+          event.key === 'Escape' &&
+          !event.defaultPrevented &&
+          !event.isComposing &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.shiftKey &&
+          !screen.value?.contains(event.target as Node)
+        )
+          void resize(false);
+      };
+      window.addEventListener('keydown', keydown);
+      return () => window.removeEventListener('keydown', keydown);
+    },
+  );
+  return () => {
+    const activeImageLoad = imageLoad.value;
+    if (closed.value)
+      return (
+        <div class="browser-handoff-feedback">
+          <p role="status">
+            {returned.value
+              ? browserText.controlReturnedToNodItWillCheck
+              : browserText.thisBrowserHandoffHasEndedContinueIn}
+          </p>
+          {returned.value &&
+            savable.value &&
+            (saved.value ? (
+              <p role="status">{browserText.savedToVault}</p>
+            ) : (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={saving.value}
+                onClick={() => void saveLogin()}
+              >
+                {browserText.saveLoginToVault}
+              </Button>
+            ))}
+          {saveError.value && <p role="alert">{saveError.value}</p>}
+        </div>
+      );
+    const busy = returning.value || loading.value !== null;
+    const status = returning.value
+      ? browserText.returningControl
+      : unavailable.value
+        ? browserText.disconnected
+        : live.value
+          ? browserText.youHaveControl
+          : failures.value
+            ? browserText.reconnecting
+            : browserText.openingBrowser;
+    const sizeToggle = (
+      <Button
+        variant="ghost"
+        size="icon"
+        onClick={() => void resize(!expanded.value)}
+        disabled={busy}
+        aria-label={expanded.value ? browserText.shrinkBrowser : browserText.enlargeBrowser}
+        title={expanded.value ? browserText.shrinkBrowser : browserText.enlargeBrowser}
+      >
+        {expanded.value ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+      </Button>
+    );
+    const panel = (
+      <div
+        ref={dialog}
+        class={`browser-handoff${expanded.value ? ' browser-handoff-expanded' : ''}`}
+        role={expanded.value ? 'dialog' : undefined}
+        aria-modal={expanded.value || undefined}
+        aria-label={expanded.value ? browserText.nodsBrowser : undefined}
+        style={
+          expanded.value && naturalSize.value.width
+            ? {
+                width: `min(${naturalSize.value.width + 2}px, calc(100vw - 48px))`,
+              }
+            : undefined
+        }
+      >
+        <div class="browser-handoff-header">
+          <BrandMark small />
+          <span class="browser-handoff-title">
+            {origin.value?.startsWith('https:') && <LockKeyhole size={14} aria-hidden="true" />}
+            <span>{origin.value ? new URL(origin.value).host : browserText.browser}</span>
+          </span>
+          <span class="browser-handoff-state" role="status" aria-live="polite">
+            {status}
+          </span>
+          {sizeToggle}
+        </div>
+        <div
+          class="browser-handoff-screen"
+          ref={screen}
+          tabindex={0}
+          role="application"
+          aria-disabled={!live.value || busy}
+          aria-label={browserText.nodsBrowserClickAndTypeToUse}
+          onKeydown={key}
+          onPaste={paste}
+        >
+          {touch.value && (
+            <textarea
+              ref={keyboard}
+              class="browser-handoff-keyboard"
+              aria-label={browserText.typeInNodsBrowser}
+              tabindex={-1}
+              autocapitalize="off"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck={false}
+              onInput={typing}
+              onKeydown={typingKey}
+            />
+          )}
+          {!unavailable.value && (
+            <img
+              key={attempt.value}
+              src={frame.value || undefined}
+              alt={browserText.nodsBrowser}
+              draggable={false}
+              hidden={!shown.value}
+              onLoad={(event) => {
+                if (activeImageLoad?.url !== (event.currentTarget as HTMLImageElement).src) return;
+                live.value = true;
+                shown.value = true;
                 setFailures(0);
-                setShown(false);
-                setError('');
-                setAttempt((value) => value + 1);
+                const { naturalWidth: width, naturalHeight: height } =
+                  event.currentTarget as HTMLImageElement;
+                setNaturalSize((size) =>
+                  size.width === width && size.height === height
+                    ? size
+                    : {
+                        width,
+                        height,
+                      },
+                );
+                activeImageLoad.resolve();
               }}
-            >
-              Reconnect view
-            </Button>
-          </div>
-        ) : !shown ? (
-          <Loading label="Opening Nod's browser…" />
-        ) : null}
-      </div>
-      {error && (
-        <p className="browser-handoff-feedback" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="browser-handoff-bar">
-        <div className="browser-handoff-actions">
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => void navigate('back')}
-            disabled={!live || busy}
-            aria-label="Back"
-            title="Back"
-          >
-            <ArrowLeft size={16} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={() => void navigate('reload')}
-            disabled={!live || busy}
-            aria-label={loading === 'reload' ? 'Reloading' : 'Reload'}
-            title="Reload"
-          >
-            <RotateCw size={16} className={loading ? 'spin' : undefined} />
-          </Button>
-          {touch && (
+              onError={(event) => {
+                if (activeImageLoad?.url !== (event.currentTarget as HTMLImageElement).src) return;
+                activeImageLoad?.reject(new Error(browserText.theBrowserFrameCouldNotLoad));
+              }}
+              onMousemove={(event) => mouse(event, 'move')}
+              onMousedown={(event) => mouse(event, 'down')}
+              onMouseup={(event) => mouse(event, 'up')}
+              onMouseleave={release}
+              onContextmenu={(event) => event.preventDefault()}
+            />
+          )}
+          {unavailable.value ? (
+            <div class="browser-handoff-recovery">
+              <strong>{browserText.theBrowserViewCouldNotConnect}</strong>
+              <p>{browserText.yourTaskIsWaitingTryToReconnect}</p>
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setFailures(0);
+                  shown.value = false;
+                  error.value = '';
+                  setAttempt((value) => value + 1);
+                }}
+              >
+                {browserText.reconnectView}
+              </Button>
+            </div>
+          ) : !shown.value ? (
+            <Loading label={browserText.openingNodsBrowser} />
+          ) : null}
+        </div>
+        {error.value && (
+          <p class="browser-handoff-feedback" role="alert">
+            {error.value}
+          </p>
+        )}
+        <div class="browser-handoff-bar">
+          <div class="browser-handoff-actions">
             <Button
               variant="ghost"
               size="icon"
-              onClick={showKeyboard}
-              disabled={!live || busy}
-              aria-label="Keyboard"
-              title="Keyboard"
+              onClick={() => void navigate('back')}
+              disabled={!live.value || busy}
+              aria-label={commonText.back}
+              title={commonText.back}
             >
-              <Keyboard size={16} />
+              <ArrowLeft size={16} />
             </Button>
-          )}
-        </div>
-        <span>
-          {paused
-            ? 'Reply in chat to continue this task.'
-            : 'Nod is paused while you use this page.'}
-        </span>
-        <div className="browser-handoff-actions">
-          <Button
-            onClick={() => void done()}
-            disabled={busy || paused}
-            title={paused ? 'Paused at the spending limit.' : undefined}
-          >
-            {returning ? 'Returning…' : 'Return to Nod'}
-          </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => void navigate('reload')}
+              disabled={!live.value || busy}
+              aria-label={loading.value === 'reload' ? browserText.reloading : commonText.reload}
+              title={commonText.reload}
+            >
+              <RotateCw size={16} className={loading.value ? 'spin' : undefined} />
+            </Button>
+            {touch.value && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={showKeyboard}
+                disabled={!live.value || busy}
+                aria-label={browserText.keyboard}
+                title={browserText.keyboard}
+              >
+                <Keyboard size={16} />
+              </Button>
+            )}
+          </div>
+          <span>
+            {paused.value
+              ? browserText.replyInChatToContinueThisTask
+              : browserText.nodIsPausedWhileYouUseThis}
+          </span>
+          <div class="browser-handoff-actions">
+            <Button
+              onClick={() => void done()}
+              disabled={busy || paused.value}
+              title={paused.value ? browserText.pausedAtTheSpendingLimit : undefined}
+            >
+              {returning.value ? browserText.returning : browserText.returnToNod}
+            </Button>
+          </div>
         </div>
       </div>
-    </div>
-  );
-  if (!expanded) return panel;
-  return (
-    <>
-      <div className="browser-handoff browser-handoff-placeholder">
-        <span>Nod's browser is open in a larger view.</span>
-        {sizeToggle}
-      </div>
-      {createPortal(
-        <>
-          <div className="browser-handoff-overlay" onClick={() => void resize(false)} />
-          {panel}
-        </>,
-        document.body,
-      )}
-    </>
-  );
-}
+    );
+    if (!expanded.value) return panel;
+    return (
+      <>
+        <div class="browser-handoff browser-handoff-placeholder">
+          <span>{browserText.nodsBrowserIsOpenInALarger}</span>
+          {sizeToggle}
+        </div>
+        {teleport(
+          <>
+            <div class="browser-handoff-overlay" onClick={() => void resize(false)} />
+            {panel}
+          </>,
+          document.body,
+        )}
+      </>
+    );
+  };
+});

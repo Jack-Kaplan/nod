@@ -1,3 +1,4 @@
+import { feedbackText } from '../strings/feedback';
 import { resetFeedbackClient } from './feedback-client';
 
 type FeedbackError = {
@@ -29,7 +30,11 @@ export function setFeedbackErrorOwner(id: string | null) {
 export function recordFeedbackError(type: FeedbackError['type'], error: unknown) {
   if (!owner || switchedOwner) return;
   const message =
-    error instanceof Error ? error.message : typeof error === 'string' ? error : 'Unknown error';
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : feedbackText.unknownError;
   const last = entries.at(-1);
   if (
     last &&

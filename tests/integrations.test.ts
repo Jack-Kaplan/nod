@@ -6923,7 +6923,7 @@ test(
       document: dom.window.document,
       navigator: dom.window.navigator,
       HTMLElement: dom.window.HTMLElement,
-      IS_REACT_ACT_ENVIRONMENT: true,
+
       BroadcastChannel: class {
         onmessage?: (event: { data: Record<string, string> }) => void;
         constructor() {
@@ -6950,8 +6950,8 @@ test(
       windows.push(popup);
       return popup as unknown as Window;
     };
-    const { act, createElement } = await import('react');
-    const { createRoot } = await import('react-dom/client');
+    const { act, h, mountView, defineComponent } = await import('./vue.ts');
+
     const { useAppSignIn } = await import('../src/web/hooks/use-app-sign-in.ts');
     try {
       for (const outcome of ['connected', 'failed', 'opener-failed'])
@@ -7016,43 +7016,43 @@ test(
           };
           let signIn!: ReturnType<typeof useAppSignIn>;
           let settled = 0;
-          function SignIn() {
-            signIn = useAppSignIn({
+          const SignIn = defineComponent(() => {
+            signIn = useAppSignIn(() => ({
               entry: 'onboarding',
               name: (service) => service,
               onSettled() {
                 settled++;
               },
-            });
-            return null;
-          }
-          const root = createRoot(dom.window.document.getElementById('root')!);
+            }));
+            return () => null;
+          });
+          const root = mountView(dom.window.document.getElementById('root')!);
           let restarting: Promise<void> | undefined;
           try {
-            await act(async () => root.render(createElement(SignIn)));
+            await act(async () => root.render(h(SignIn)));
             await act(async () => {
-              await signIn.connect({ service: 'gmail' });
+              await signIn.value.connect({ service: 'gmail' });
               await statusRead;
             });
             if (outcome === 'opener-failed') {
-              await act(async () => signIn.connect({ service: 'gmail' }));
+              await act(async () => signIn.value.connect({ service: 'gmail' }));
               assert.equal(opened, 2);
               assert.equal(f.callbacks.length, 2);
-              assert.equal(signIn.error, openerFailure.message);
-              assert.equal(signIn.signInUrl, undefined);
-              assert.equal(signIn.pending, undefined);
-              assert.equal(signIn.completed, undefined);
+              assert.equal(signIn.value.error, openerFailure.message);
+              assert.equal(signIn.value.signInUrl, undefined);
+              assert.equal(signIn.value.pending, undefined);
+              assert.equal(signIn.value.completed, undefined);
               return;
             }
             assert.equal(windows.at(-1)!.closed, false);
-            assert.equal(windows.at(-1)!.location.href, signIn.signInUrl);
-            assert.equal(signIn.signInOpened, true);
+            assert.equal(windows.at(-1)!.location.href, signIn.value.signInUrl);
+            assert.equal(signIn.value.signInOpened, true);
             const callback = new URL(f.callbacks.at(-1)!);
             callback.searchParams.set('account', [...f.accounts.keys()].at(-1)!);
             const completion = f.app.inject({ url: callback.pathname + callback.search });
             await checking;
             await act(async () => {
-              restarting = signIn.connect({ service: 'gmail' });
+              restarting = signIn.value.connect({ service: 'gmail' });
               assert.equal(await responseReady, 409);
             });
             release();
@@ -7067,17 +7067,17 @@ test(
                 },
               });
             });
-            const completed = signIn.completed;
-            const error = signIn.error;
+            const completed = signIn.value.completed;
+            const error = signIn.value.error;
             assert.equal(Boolean(completed), outcome === 'connected');
             assert.equal(settled, 1);
             await act(async () => {
               respond();
               await restarting;
             });
-            assert.equal(signIn.completed, completed);
-            assert.equal(signIn.error, error);
-            assert.equal(signIn.pending, undefined);
+            assert.equal(signIn.value.completed, completed);
+            assert.equal(signIn.value.error, error);
+            assert.equal(signIn.value.pending, undefined);
             assert.equal(settled, 1);
             assert.equal(f.callbacks.length, 1);
           } finally {

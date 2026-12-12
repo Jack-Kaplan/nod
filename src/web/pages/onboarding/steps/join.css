@@ -40,7 +40,7 @@
 .ob-join-consent > .checkbox {
   margin: 1px 0 0;
 }
-.ob-join-consent > .checkbox[aria-invalid='true'] {
+.ob-join-consent > .checkbox:has([aria-invalid='true']) {
   outline: 2px solid var(--error);
   outline-offset: 2px;
 }

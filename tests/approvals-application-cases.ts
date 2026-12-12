@@ -13,8 +13,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import pg from 'pg';
 import { z } from 'zod';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { h } from 'vue';
+import { renderToString } from 'vue/server-renderer';
 import type { MemoryCurator } from '../src/ports/memory-curator.ts';
 import type { AgentToolResult, AgentSessionOptions } from '../src/ports/agent.ts';
 import type { MessagingTransport } from '../src/ports/messaging.ts';
@@ -5236,11 +5236,14 @@ export const approvalCases = inParts(
             assert.equal(saved.result.error, message.approval.failure);
             assert.doesNotMatch(JSON.stringify({ saved, message }), /PRIVATE_UPLOAD_CANARY/);
             for (const Component of [ApprovalCard, ApprovalChoiceCard]) {
-              const html = renderToStaticMarkup(
-                createElement(Component, {
-                  approval: message.approval,
-                  children: 'Synthetic attachment approval',
-                }),
+              const html = await renderToString(
+                h(
+                  Component,
+                  {
+                    approval: message.approval,
+                  },
+                  () => 'Synthetic attachment approval',
+                ),
               );
               assert.match(html, /Not run/);
               assert.match(html, /HTTP 503/);
@@ -5374,11 +5377,14 @@ export const approvalCases = inParts(
                 .find((item: { id: string }) => item.id === card.confirmation_message_id);
               assert.equal(message.approval.state, 'done');
               assert.equal(message.text, question);
-              const html = renderToStaticMarkup(
-                createElement(ApprovalCard, {
-                  approval: message.approval,
-                  children: message.text,
-                }),
+              const html = await renderToString(
+                h(
+                  ApprovalCard,
+                  {
+                    approval: message.approval,
+                  },
+                  () => message.text,
+                ),
               );
               assert.ok(html.includes('/v2/signals'));
               assert.ok(html.includes(method));

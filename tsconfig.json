@@ -5,6 +5,8 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
+    "jsxImportSource": "@nod/view",
+    "paths": { "@nod/view/*": ["./src/web/lib/*"] },
     "strict": true,
     "skipLibCheck": true,
     "esModuleInterop": true,

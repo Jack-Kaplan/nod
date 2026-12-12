@@ -1,14 +1,8 @@
 @import 'tailwindcss';
 @import './components/motion.css';
-@import './components/controls.css';
+@import './design/controls.css';
 @import './components/setup-progress.css';
-@import './components/message-presentation.css';
 @import './components/bots.css';
-@import './components/presentation-booking.css';
-@import './components/presentation-travel.css';
-@import './components/presentation-places.css';
-@import './components/presentation-chart.css';
-@import './components/presentation-cards.css';
 
 @font-face {
   font-family: 'Geist';
@@ -244,7 +238,7 @@ select.input {
   color: var(--foreground);
   box-shadow: var(--shadow-menu);
 }
-.menu > [role^='menuitem'],
+:is(.menu, .menu-list) > [role^='menuitem'],
 .menu-item {
   display: flex;
   align-items: center;
@@ -262,24 +256,24 @@ select.input {
   text-decoration: none;
   cursor: pointer;
 }
-.menu > [role^='menuitem']:hover:not(:disabled),
-.menu > [role^='menuitem']:focus-visible,
+:is(.menu, .menu-list) > [role^='menuitem']:hover:not(:disabled),
+:is(.menu, .menu-list) > [role^='menuitem']:focus-visible,
 .menu-item:hover:not(:disabled),
 .menu-item:focus-visible,
 .menu-item[data-highlighted] {
   background: var(--hover);
   outline: none;
 }
-.menu > [role^='menuitem']:focus-visible,
+:is(.menu, .menu-list) > [role^='menuitem']:focus-visible,
 .menu-item:focus-visible {
   outline: 1px solid var(--muted-foreground);
   outline-offset: -1px;
 }
 .menu-item[aria-selected='true'],
-.menu > [aria-current='page'] {
+:is(.menu, .menu-list) > [aria-current='page'] {
   background: var(--accent-soft);
 }
-.menu > [role^='menuitem']:disabled,
+:is(.menu, .menu-list) > [role^='menuitem']:disabled,
 .menu-item:disabled {
   opacity: 0.5;
   cursor: default;
@@ -296,12 +290,12 @@ select.input {
     min-height: 44px;
     font-size: 16px;
   }
-  .menu > [role^='menuitem'],
+  :is(.menu, .menu-list) > [role^='menuitem'],
   .menu-item {
     min-height: 44px;
   }
 }
-.input[data-popup-open],
+.input[aria-expanded='true'],
 .input:focus-visible {
   border-color: var(--focus-border);
   box-shadow: var(--focus-halo);

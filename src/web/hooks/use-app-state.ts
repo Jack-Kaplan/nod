@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { workspaceText } from '../strings/workspace';
+import { setter, dispatchTo, onChanges } from '../lib/view';
+import { computed, shallowRef } from 'vue';
 import type { Activity, AppState } from '../../shared/contracts';
 import { api, errorMessage, post } from '../lib/api';
 import { initialStreamState, streamReducer, type StreamDelta } from '../lib/streams';
@@ -6,50 +8,60 @@ import { pageDataCache } from '../lib/page-data-cache';
 import { subscribeAppEvents } from '../lib/app-events';
 import { feedbackClient } from '../lib/feedback-client';
 import { recordFeedbackError } from '../lib/feedback-errors';
+export function useAppState(source: () => string | undefined = () => undefined) {
+  const ownerId = computed(source);
+  const state = shallowRef<AppState | null>(null);
+  const setState = setter(state);
+  const streamState = shallowRef(initialStreamState);
+  const dispatchStream = dispatchTo(streamState, streamReducer);
+  const error = shallowRef('');
 
-export function useAppState(accountId?: string) {
-  const [state, setState] = useState<AppState | null>(null);
-  const [streamState, dispatchStream] = useReducer(streamReducer, initialStreamState);
-  const [error, setError] = useState('');
-  const [connected, setConnected] = useState(false);
-  const requestVersion = useRef(0);
-  const threadId = useRef('');
-  const retiredThreads = useRef(new Set<string>());
-  const resetRequest = useRef<Promise<string> | null>(null);
-  const active = useRef(false);
-  const stateRequest = useRef<AbortController | null>(null);
-  const activitySeen = useRef(0);
-  const stateRequestDone = useRef<Promise<void> | null>(null);
-  const nextRefresh = useRef<Promise<void> | null>(null);
-  const pendingDeltas = useRef(new Map<string, StreamDelta>());
-  const flushFrame = useRef<number | null>(null);
-  const flushDeltas = useCallback(() => {
-    if (flushFrame.current !== null) {
-      cancelAnimationFrame(flushFrame.current);
-      flushFrame.current = null;
+  const connected = shallowRef(false);
+
+  const requestVersion = shallowRef(0);
+  const threadId = shallowRef('');
+  const retiredThreads = shallowRef(new Set<string>());
+  const resetRequest = shallowRef<Promise<string> | null>(null);
+  const active = shallowRef(false);
+  const stateRequest = shallowRef<AbortController | null>(null);
+  const activitySeen = shallowRef(0);
+  const stateRequestDone = shallowRef<Promise<void> | null>(null);
+  const nextRefresh = shallowRef<Promise<void> | null>(null);
+  const pendingDeltas = shallowRef(new Map<string, StreamDelta>());
+  const flushFrame = shallowRef<number | null>(null);
+  const flushDeltas = () => {
+    if (flushFrame.value !== null) {
+      cancelAnimationFrame(flushFrame.value);
+      flushFrame.value = null;
     }
-    if (!pendingDeltas.current.size) return;
-    const items = [...pendingDeltas.current.values()];
-    pendingDeltas.current.clear();
-    dispatchStream({ type: 'deltas', items });
-  }, []);
-  const cancelStateRead = useCallback(() => {
-    stateRequest.current?.abort();
-    stateRequest.current = null;
-    stateRequestDone.current = null;
-    nextRefresh.current = null;
-  }, []);
-  const advanceThread = useCallback((next: string) => {
-    if (next === threadId.current) return;
-    if (threadId.current) {
-      retiredThreads.current.add(threadId.current);
-      const [oldest] = retiredThreads.current;
-      if (retiredThreads.current.size > 20 && oldest) retiredThreads.current.delete(oldest);
-      requestVersion.current++;
+    if (!pendingDeltas.value.size) return;
+    const items = [...pendingDeltas.value.values()];
+    pendingDeltas.value.clear();
+    dispatchStream({
+      type: 'deltas',
+      items,
+    });
+  };
+  const cancelStateRead = () => {
+    stateRequest.value?.abort();
+    stateRequest.value = null;
+    stateRequestDone.value = null;
+    nextRefresh.value = null;
+  };
+  const advanceThread = (next: string) => {
+    if (next === threadId.value) return;
+    if (threadId.value) {
+      retiredThreads.value.add(threadId.value);
+      const [oldest] = retiredThreads.value;
+      if (retiredThreads.value.size > 20 && oldest) retiredThreads.value.delete(oldest);
+      requestVersion.value++;
     }
-    threadId.current = next;
+    threadId.value = next;
     flushDeltas();
-    dispatchStream({ type: 'thread', threadId: next });
+    dispatchStream({
+      type: 'thread',
+      threadId: next,
+    });
     setState((current) =>
       current && current.threadId !== next
         ? {
@@ -64,31 +76,32 @@ export function useAppState(accountId?: string) {
           }
         : current,
     );
-  }, []);
-  const refresh = useCallback((): Promise<void> => {
-    if (!active.current) return Promise.resolve();
-    if (stateRequest.current) {
-      if (!nextRefresh.current) {
-        const queued = stateRequestDone.current!.then(() => {
-          if (nextRefresh.current !== queued) return;
-          nextRefresh.current = null;
+  };
+  const refresh = (): Promise<void> => {
+    if (!active.value) return Promise.resolve();
+    if (stateRequest.value) {
+      if (!nextRefresh.value) {
+        const queued = stateRequestDone.value!.then(() => {
+          if (nextRefresh.value !== queued) return;
+          nextRefresh.value = null;
           return refresh();
         });
-        nextRefresh.current = queued;
+        nextRefresh.value = queued;
       }
-      return nextRefresh.current;
+      return nextRefresh.value;
     }
-    const version = ++requestVersion.current;
-    const seen = activitySeen.current;
+    const version = ++requestVersion.value;
+    const seen = activitySeen.value;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
-    stateRequest.current = controller;
+    stateRequest.value = controller;
     const request = (async () => {
       try {
-        const next = await api<AppState>('/api/state', { signal });
-        if (!active.current || controller.signal.aborted || version !== requestVersion.current)
-          return;
-        if (retiredThreads.current.has(next.threadId)) return;
+        const next = await api<AppState>('/api/state', {
+          signal,
+        });
+        if (!active.value || controller.signal.aborted || version !== requestVersion.value) return;
+        if (retiredThreads.value.has(next.threadId)) return;
         advanceThread(next.threadId);
         flushDeltas();
         dispatchStream({
@@ -103,176 +116,213 @@ export function useAppState(accountId?: string) {
           activeBotIds: (next.bots ?? []).map((bot) => bot.id),
         });
         setState((current) =>
-          current && activitySeen.current !== seen ? { ...next, activity: current.activity } : next,
+          current && activitySeen.value !== seen
+            ? {
+                ...next,
+                activity: current.activity,
+              }
+            : next,
         );
-        setError('');
+        error.value = '';
       } catch (cause) {
-        if (active.current && !controller.signal.aborted && version === requestVersion.current)
-          setError(
+        if (active.value && !controller.signal.aborted && version === requestVersion.value)
+          error.value =
             signal.aborted && signal.reason?.name === 'TimeoutError'
-              ? 'The chat update did not finish within 15 seconds.'
-              : errorMessage(cause),
-          );
+              ? workspaceText.theChatUpdateDidNotFinishWithin
+              : errorMessage(cause);
       } finally {
-        if (stateRequest.current === controller) stateRequest.current = null;
+        if (stateRequest.value === controller) stateRequest.value = null;
       }
     })();
-    stateRequestDone.current = request;
+    stateRequestDone.value = request;
     return request;
-  }, [advanceThread, flushDeltas]);
-
-  const resetConversation = useCallback(
-    (expectedThreadId: string, forget = false) => {
-      if (resetRequest.current) return resetRequest.current;
-      const request = (async () => {
-        requestVersion.current++;
-        cancelStateRead();
-        const result = await post<{ ok: true; threadId: string }>('/api/conversation/reset', {
-          threadId: expectedThreadId,
-          ...(forget ? { forget } : {}),
-        });
-        if (typeof result.threadId !== 'string' || !result.threadId)
-          throw new Error('The conversation could not be restarted. Try again.');
-        if (!active.current) return result.threadId;
-        advanceThread(result.threadId);
-        setError('');
-        return result.threadId;
-      })();
-      resetRequest.current = request;
-      void request
-        .finally(() => {
-          if (resetRequest.current === request) resetRequest.current = null;
-        })
-        .catch(() => {});
-      return request;
-    },
-    [advanceThread, cancelStateRead],
-  );
-
-  useEffect(() => {
-    active.current = true;
-    let subscribed = true;
-    let activityWithoutScheduleRuns = '[]';
-    const queueDelta = (delta: StreamDelta) => {
-      const key = `${delta.threadId ?? ''}\0${delta.turnId}\0${delta.streamId ?? ''}`;
-      const existing = pendingDeltas.current.get(key);
-      if (existing) {
-        existing.text += delta.text;
-        if (delta.done) existing.done = true;
-      } else {
-        pendingDeltas.current.set(key, { ...delta });
-      }
-      if (delta.done) {
-        flushDeltas();
-        return;
-      }
-      if (flushFrame.current === null) flushFrame.current = requestAnimationFrame(flushDeltas);
-    };
-    void refresh();
-    const closeEvents = subscribeAppEvents(accountId, {
-      open() {
-        if (!subscribed) return;
-        setConnected(true);
-        void refresh();
-      },
-      error() {
-        if (!subscribed || !active.current) return;
-        setConnected(false);
-      },
-      message(event) {
-        if (!subscribed || !active.current) return;
-        try {
-          const data = JSON.parse(event.data) as {
-            type: string;
-            threadId?: string;
-            turnId?: string;
-            botId?: string | null;
-            text?: string;
-            streamId?: string;
-            done?: boolean;
-            items?: Activity[];
-          };
-          if (data.type === 'activity' && Array.isArray(data.items)) {
-            const activity = data.items;
-            setState((current) => (current ? { ...current, activity } : current));
-            activitySeen.current++;
-            const taskRelatedActivity = JSON.stringify(
-              activity.filter((item) => Boolean(item.taskId)),
-            );
-            if (taskRelatedActivity !== activityWithoutScheduleRuns) {
-              activityWithoutScheduleRuns = taskRelatedActivity;
-              pageDataCache.revalidateActive('/api/tasks');
-            }
-          }
-          if (data.type === 'trace' && typeof data.turnId === 'string')
-            window.dispatchEvent(new CustomEvent('nod:trace', { detail: { turnId: data.turnId } }));
-          if (data.type === 'refresh') {
-            pageDataCache.revalidateActive();
-            void refresh();
-          }
-          if (
-            data.type === 'delta' &&
-            typeof data.threadId === 'string' &&
-            typeof data.turnId === 'string' &&
-            (typeof data.text === 'string' || data.done === true)
-          ) {
-            if (threadId.current && data.threadId !== threadId.current) {
-              if (!retiredThreads.current.has(data.threadId)) void refresh();
-              return;
-            }
-            queueDelta({
-              threadId: data.threadId,
-              turnId: data.turnId,
-              botId: typeof data.botId === 'string' ? data.botId : null,
-              text: typeof data.text === 'string' ? data.text : '',
-              ...(typeof data.streamId === 'string' ? { streamId: data.streamId } : {}),
-              done: data.done === true,
-            });
-          }
-        } catch {
-          recordFeedbackError('error', 'stream message could not be read');
-          setError('An update could not be read. Refresh the page to reconnect.');
-        }
-      },
-    });
-    return () => {
-      active.current = false;
-      subscribed = false;
-      if (flushFrame.current !== null) {
-        cancelAnimationFrame(flushFrame.current);
-        flushFrame.current = null;
-      }
-      pendingDeltas.current.clear();
-      requestVersion.current++;
+  };
+  const resetConversation = (expectedThreadId: string, forget = false) => {
+    if (resetRequest.value) return resetRequest.value;
+    const request = (async () => {
+      requestVersion.value++;
       cancelStateRead();
-      closeEvents();
-    };
-  }, [refresh, advanceThread, cancelStateRead, flushDeltas, accountId]);
-
-  useEffect(() => {
-    feedbackClient.savedMessages = state ? state.messages.length : null;
-    feedbackClient.pendingTurn = state
-      ? state.turns.some((turn) => turn.status === 'queued' || turn.status === 'running')
-      : null;
-    return () => {
-      feedbackClient.savedMessages = null;
-      feedbackClient.pendingTurn = null;
-    };
-  }, [state]);
-
-  const persistBotStreams = useCallback(
-    (botId: string, messages: AppState['messages'], settledTurnIds: string[]) => {
-      flushDeltas();
-      dispatchStream({
-        type: 'persisted',
-        botId,
-        streamIds: messages.flatMap((message) => (message.streamId ? [message.streamId] : [])),
-        discardedTurnIds: settledTurnIds,
+      const result = await post<{
+        ok: true;
+        threadId: string;
+      }>('/api/conversation/reset', {
+        threadId: expectedThreadId,
+        ...(forget
+          ? {
+              forget,
+            }
+          : {}),
       });
+      if (typeof result.threadId !== 'string' || !result.threadId)
+        throw new Error(workspaceText.theConversationCouldNotBeRestartedTryAgain);
+      if (!active.value) return result.threadId;
+      advanceThread(result.threadId);
+      error.value = '';
+      return result.threadId;
+    })();
+    resetRequest.value = request;
+    void request
+      .finally(() => {
+        if (resetRequest.value === request) resetRequest.value = null;
+      })
+      .catch(() => {});
+    return request;
+  };
+  onChanges(
+    () => [refresh, advanceThread, cancelStateRead, flushDeltas, ownerId.value],
+    () => {
+      active.value = true;
+      let subscribed = true;
+      let activityWithoutScheduleRuns = '[]';
+      const queueDelta = (delta: StreamDelta) => {
+        const key = `${delta.threadId ?? ''}\0${delta.turnId}\0${delta.streamId ?? ''}`;
+        const existing = pendingDeltas.value.get(key);
+        if (existing) {
+          existing.text += delta.text;
+          if (delta.done) existing.done = true;
+        } else {
+          pendingDeltas.value.set(key, {
+            ...delta,
+          });
+        }
+        if (delta.done) {
+          flushDeltas();
+          return;
+        }
+        if (flushFrame.value === null) flushFrame.value = requestAnimationFrame(flushDeltas);
+      };
+      void refresh();
+      const closeEvents = subscribeAppEvents(ownerId.value, {
+        open() {
+          if (!subscribed) return;
+          connected.value = true;
+          void refresh();
+        },
+        error() {
+          if (!subscribed || !active.value) return;
+          connected.value = false;
+        },
+        message(event) {
+          if (!subscribed || !active.value) return;
+          try {
+            const data = JSON.parse(event.data) as {
+              type: string;
+              threadId?: string;
+              turnId?: string;
+              botId?: string | null;
+              text?: string;
+              streamId?: string;
+              done?: boolean;
+              items?: Activity[];
+            };
+            if (data.type === 'activity' && Array.isArray(data.items)) {
+              const activity = data.items;
+              setState((current) =>
+                current
+                  ? {
+                      ...current,
+                      activity,
+                    }
+                  : current,
+              );
+              activitySeen.value++;
+              const taskRelatedActivity = JSON.stringify(
+                activity.filter((item) => Boolean(item.taskId)),
+              );
+              if (taskRelatedActivity !== activityWithoutScheduleRuns) {
+                activityWithoutScheduleRuns = taskRelatedActivity;
+                pageDataCache.revalidateActive('/api/tasks');
+              }
+            }
+            if (data.type === 'trace' && typeof data.turnId === 'string')
+              window.dispatchEvent(
+                new CustomEvent('nod:trace', {
+                  detail: {
+                    turnId: data.turnId,
+                  },
+                }),
+              );
+            if (data.type === 'refresh') {
+              pageDataCache.revalidateActive();
+              void refresh();
+            }
+            if (
+              data.type === 'delta' &&
+              typeof data.threadId === 'string' &&
+              typeof data.turnId === 'string' &&
+              (typeof data.text === 'string' || data.done === true)
+            ) {
+              if (threadId.value && data.threadId !== threadId.value) {
+                if (!retiredThreads.value.has(data.threadId)) void refresh();
+                return;
+              }
+              queueDelta({
+                threadId: data.threadId,
+                turnId: data.turnId,
+                botId: typeof data.botId === 'string' ? data.botId : null,
+                text: typeof data.text === 'string' ? data.text : '',
+                ...(typeof data.streamId === 'string'
+                  ? {
+                      streamId: data.streamId,
+                    }
+                  : {}),
+                done: data.done === true,
+              });
+            }
+          } catch {
+            recordFeedbackError('error', 'stream message could not be read');
+            error.value = workspaceText.anUpdateCouldNotBeReadRefresh;
+          }
+        },
+      });
+      return () => {
+        active.value = false;
+        subscribed = false;
+        if (flushFrame.value !== null) {
+          cancelAnimationFrame(flushFrame.value);
+          flushFrame.value = null;
+        }
+        pendingDeltas.value.clear();
+        requestVersion.value++;
+        cancelStateRead();
+        closeEvents();
+      };
     },
-    [flushDeltas],
   );
-
-  const streams = streamState.active;
-  return { state, streams, error, connected, refresh, resetConversation, persistBotStreams };
+  onChanges(
+    () => [state.value],
+    () => {
+      feedbackClient.savedMessages = state.value ? state.value.messages.length : null;
+      feedbackClient.pendingTurn = state.value
+        ? state.value.turns.some((turn) => turn.status === 'queued' || turn.status === 'running')
+        : null;
+      return () => {
+        feedbackClient.savedMessages = null;
+        feedbackClient.pendingTurn = null;
+      };
+    },
+  );
+  const persistBotStreams = (
+    botId: string,
+    messages: AppState['messages'],
+    settledTurnIds: string[],
+  ) => {
+    flushDeltas();
+    dispatchStream({
+      type: 'persisted',
+      botId,
+      streamIds: messages.flatMap((message) => (message.streamId ? [message.streamId] : [])),
+      discardedTurnIds: settledTurnIds,
+    });
+  };
+  const streams = computed(() => streamState.value.active);
+  return computed(() => ({
+    state: state.value,
+    streams: streams.value,
+    error: error.value,
+    connected: connected.value,
+    refresh,
+    resetConversation,
+    persistBotStreams,
+  }));
 }

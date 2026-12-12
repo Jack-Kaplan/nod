@@ -1,5 +1,8 @@
-import { useState } from 'react';
-import { RotateCcw } from './icons';
+import { commonText } from '../strings/common';
+import { workspaceText } from '../strings/workspace';
+import { setter, defineView } from '../lib/view';
+import { shallowRef } from 'vue';
+import { RotateCcw } from '../design/icons';
 import {
   AlertDialog,
   AlertDialogTrigger,
@@ -8,61 +11,64 @@ import {
   DialogDescription,
   DialogTitle,
   Notice,
-} from './ui';
-import { Tooltip } from './tooltip';
+} from '../design/ui';
+import { Tooltip } from '../design/tooltip';
 import { errorMessage } from '../lib/api';
+export const ResetChat = defineView(function ResetChat(props: { onReset(): Promise<unknown> }) {
+  const open = shallowRef(false);
+  const setOpen = setter(open);
+  const busy = shallowRef(false);
 
-export function ResetChat({ onReset }: { onReset(): Promise<unknown> }) {
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  async function reset() {
-    setBusy(true);
-    setError('');
-    try {
-      await onReset();
-      setOpen(false);
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setBusy(false);
+  const error = shallowRef('');
+
+  return () => {
+    async function reset() {
+      busy.value = true;
+      error.value = '';
+      try {
+        await props.onReset();
+        setOpen(false);
+      } catch (cause) {
+        error.value = errorMessage(cause);
+      } finally {
+        busy.value = false;
+      }
     }
-  }
-  return (
-    <AlertDialog open={open} onOpenChange={(value) => !busy && setOpen(value)}>
-      <Tooltip content="Reset chat">
-        <AlertDialogTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Reset chat"
-              onClick={() => setError('')}
-            />
-          }
-        >
-          <RotateCcw size={16} />
-        </AlertDialogTrigger>
-      </Tooltip>
-      <DialogContent className="delete-plan-dialog">
-        <DialogTitle>Reset chat?</DialogTitle>
-        <DialogDescription>
-          Starts an empty chat and forgets every memory note and learned skill.
-          <span>
-            Running work stops. Past tasks, files, connected accounts, schedules and settings stay.
-            Dev mode only.
-          </span>
-        </DialogDescription>
-        {error && <Notice kind="error">{error}</Notice>}
-        <div className="delete-plan-actions">
-          <Button variant="ghost" disabled={busy} onClick={() => setOpen(false)}>
-            Cancel
-          </Button>
-          <Button variant="destructive" disabled={busy} onClick={() => void reset()}>
-            {busy ? 'Resetting…' : 'Reset chat'}
-          </Button>
-        </div>
-      </DialogContent>
-    </AlertDialog>
-  );
-}
+    return (
+      <AlertDialog open={open.value} onOpenChange={(value) => !busy.value && setOpen(value)}>
+        <Tooltip content={workspaceText.resetChat}>
+          <AlertDialogTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={workspaceText.resetChat}
+                onClick={() => {
+                  error.value = '';
+                }}
+              />
+            }
+          >
+            <RotateCcw size={16} />
+          </AlertDialogTrigger>
+        </Tooltip>
+        <DialogContent className="delete-plan-dialog">
+          <DialogTitle>{workspaceText.resetChat2}</DialogTitle>
+          <DialogDescription>
+            {workspaceText.startsAnEmptyChatAndForgetsEvery}
+            <span>{workspaceText.runningWorkStopsPastTasksFilesConnected}</span>
+          </DialogDescription>
+          {error.value && <Notice kind="error">{error.value}</Notice>}
+          <div class="delete-plan-actions">
+            <Button variant="ghost" disabled={busy.value} onClick={() => setOpen(false)}>
+              {commonText.cancel}
+            </Button>
+            <Button variant="destructive" disabled={busy.value} onClick={() => void reset()}>
+              {busy.value ? workspaceText.resetting : workspaceText.resetChat}
+            </Button>
+          </div>
+        </DialogContent>
+      </AlertDialog>
+    );
+  };
+});

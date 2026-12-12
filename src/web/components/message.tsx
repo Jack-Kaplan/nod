@@ -1,23 +1,23 @@
+import ReactionPicker from './emoji-picker';
+import { chatText } from '../strings/chat';
+import { commonText } from '../strings/common';
 import {
-  lazy,
-  memo,
+  setter,
+  onChanges,
+  defineView,
+  injectValue,
+  onMount,
+  teleport,
   Suspense,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
-import { Menu } from '@base-ui/react/menu';
-import { Popover } from '@base-ui/react/popover';
+} from '../lib/view';
+import { computed, shallowRef, defineAsyncComponent, type VNodeChild } from 'vue';
+import { Menu, Popover } from '../design/controls';
+
 import { TaskMark } from './task-mark';
 import { ChatBot, botIdOf, botPath, focusMessage } from '../lib/bots';
 import { navigate } from '../lib/navigation';
-import { createPortal } from 'react-dom';
-import { CalendarClock, Copy, Check, CornerUpLeft, Ellipsis, SmilePlus } from './icons';
-import Markdown from 'react-markdown';
+import { CalendarClock, Copy, Check, CornerUpLeft, Ellipsis, SmilePlus } from '../design/icons';
+import Markdown from './markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
@@ -36,8 +36,13 @@ import {
   presentationText,
   scheduleRunText,
 } from '../../shared/presentation';
-import { Button, Loading, Notice, PopoverPositioner, PopoverRoot } from './ui';
-import { ActionMenuItem, ActionMenuPopup, focusMenuItem, useActionMenu } from './action-menu';
+import { Button, Notice, PopoverPositioner, PopoverRoot } from '../design/ui';
+import {
+  ActionMenuItem,
+  ActionMenuPopup,
+  focusMenuItem,
+  useActionMenu,
+} from '../design/action-menu';
 import { errorMessage, post } from '../lib/api';
 import {
   analyticsForCurrentSession,
@@ -61,75 +66,100 @@ import { nextReaction, reactionName } from '../lib/reactions';
 import { SetupActions } from './setup-link';
 import { TelegramChatLink, useTelegramChatUrl } from './telegram-chat-link';
 import { MessageAttachments } from './attachment-card';
-
-const BrowserHandoff = lazy(() =>
-  import('./browser-handoff').then((m) => ({ default: m.BrowserHandoff })),
+const BrowserHandoff = defineAsyncComponent(() =>
+  import('./browser-handoff').then((m) => m.BrowserHandoff),
 );
 import { AudioPlayer } from './audio-player';
 import { AnswerChoices, ChoiceAnswer, type AnswerChoicesProps } from './answer-choices';
 import { ApprovalCard, ApprovalChoiceCard, ApprovalFields, CodeRequestCard } from './action-card';
-import {
-  MessageExternalLink,
-  MessageLinkTooltip,
-  useMessageLinkPreview,
-} from './message-link-tooltip';
-import { Tooltip } from './tooltip';
+import { MessageExternalLink } from './message-link-tooltip';
+import { Tooltip } from '../design/tooltip';
 import type { ImagePreview } from './attachment-images';
 import { MessagePresentation } from './message-presentation';
 import { CardPickContext, type CardPick } from './card-pick-context';
 import { formatFullDateTime, formatTime, useDateFormat } from '../lib/date-format';
 import { copyContent, selectedText } from '../lib/clipboard';
+const BugReportCard = defineAsyncComponent(() =>
+  import('./bug-report-card').then((m) => m.BugReportCard),
+);
+const BugReportNotice = defineAsyncComponent(() =>
+  import('./bug-report-card').then((m) => m.BugReportNotice),
+);
+const ScheduleRunTrack = defineAsyncComponent(() =>
+  import('./schedule-run').then((m) => m.ScheduleRunTrack),
+);
+const CopyBlock = defineView(function CopyBlock(
+  props: {
+    children: VNodeChild;
+    table?: boolean;
+  },
+  renderSlotContent,
+) {
+  const table = computed(() => props.table ?? false);
+  const content = shallowRef<HTMLDivElement | null>(null);
+  const status = shallowRef('');
 
-const BugReportCard = lazy(() =>
-  import('./bug-report-card').then((m) => ({ default: m.BugReportCard })),
-);
-const BugReportNotice = lazy(() =>
-  import('./bug-report-card').then((m) => ({ default: m.BugReportNotice })),
-);
-const ScheduleRunTrack = lazy(() =>
-  import('./schedule-run').then((m) => ({ default: m.ScheduleRunTrack })),
-);
-
-function CopyBlock({ children, table = false }: { children: React.ReactNode; table?: boolean }) {
-  const content = useRef<HTMLDivElement>(null);
-  const [status, setStatus] = useState('');
-  useEffect(() => {
-    if (!status) return;
-    const timer = setTimeout(() => setStatus(''), 3000);
-    return () => clearTimeout(timer);
-  }, [status]);
-  return (
-    <div className="message-copy-block" ref={content}>
-      {children}
-      <Tooltip content={status === 'Copied' ? 'Copied' : table ? 'Copy table' : 'Copy code'}>
+  onChanges(
+    () => [status.value],
+    () => {
+      if (!status.value) return;
+      const timer = setTimeout(() => {
+        status.value = '';
+      }, 3000);
+      return () => clearTimeout(timer);
+    },
+  );
+  return () => (
+    <div class="message-copy-block" ref={content}>
+      {renderSlotContent()}
+      <Tooltip
+        content={
+          status.value === 'Copied'
+            ? commonText.copied
+            : table.value
+              ? chatText.copyTable
+              : chatText.copyCode
+        }
+      >
         <button
           type="button"
-          className="copy-block"
+          class="copy-block"
           onClick={() => {
-            const element = content.current?.querySelector<HTMLElement>(table ? 'table' : 'pre');
-            void copyContent(element?.textContent ?? '', table ? element : undefined)
-              .then(() => setStatus('Copied'))
-              .catch(() => setStatus('Could not copy. Select the text and copy it.'));
+            const element = content.value?.querySelector<HTMLElement>(
+              table.value ? 'table' : 'pre',
+            );
+            void copyContent(element?.textContent ?? '', table.value ? element : undefined)
+              .then(() => {
+                status.value = commonText.copied;
+              })
+              .catch(() => {
+                status.value = chatText.couldNotCopySelectTheTextAndCopy;
+              });
           }}
-          aria-label={status === 'Copied' ? 'Copied' : table ? 'Copy table' : 'Copy code'}
+          aria-label={
+            status.value === 'Copied'
+              ? commonText.copied
+              : table.value
+                ? chatText.copyTable
+                : chatText.copyCode
+          }
         >
-          {status === 'Copied' ? (
+          {status.value === 'Copied' ? (
             <Check size={14} aria-hidden="true" />
           ) : (
             <Copy size={14} aria-hidden="true" />
           )}
-          {status && (
-            <span className={status === 'Copied' ? 'sr-only' : undefined} role="status">
-              {status}
+          {status.value && (
+            <span class={status.value === 'Copied' ? 'sr-only' : undefined} role="status">
+              {status.value}
             </span>
           )}
         </button>
       </Tooltip>
     </div>
   );
-}
+});
 
-const ReactionPicker = lazy(() => import('./emoji-picker'));
 const analyticsReactions: Record<string, ReactionAnalytics['reaction']> = {
   '👍': 'thumbs_up',
   '❤️': 'heart',
@@ -144,11 +174,9 @@ const messageSchema = {
   ...defaultSchema,
   tagNames: [...(defaultSchema.tagNames ?? []), 'u'],
 };
-
-function QuoteBlock({ children }: { children?: React.ReactNode }) {
+function QuoteBlock({ children }: { children?: VNodeChild }) {
   return <span> {children} </span>;
 }
-
 const quoteRemarkPlugins = [remarkGfm];
 const quoteRehypePlugins: NonNullable<Parameters<typeof Markdown>[0]['rehypePlugins']> = [
   rehypeRaw,
@@ -177,7 +205,7 @@ const quoteAllowedElements = [
   'br',
   'img',
 ];
-const QuoteImage = ({ alt }: { alt?: string }) => <span>{alt || 'Image'}</span>;
+const QuoteImage = ({ alt }: { alt?: string }) => <span>{alt || commonText.image}</span>;
 const quoteComponents = {
   p: QuoteBlock,
   div: QuoteBlock,
@@ -194,33 +222,38 @@ const quoteComponents = {
   h6: QuoteBlock,
   img: QuoteImage,
 };
-
-export const MessageQuote = memo(function MessageQuote({
-  message,
-  composing = false,
-}: {
-  message: NonNullable<Message['replyTo']> & { from?: string };
+export const MessageQuote = defineView(function MessageQuote(props: {
+  message: NonNullable<Message['replyTo']> & {
+    from?: string;
+  };
   composing?: boolean;
 }) {
-  const botId = useContext(ChatBot);
-  return (
-    <Tooltip content="Go to original message">
+  const composing = computed(() => props.composing ?? false);
+  const botId = injectValue(ChatBot);
+  return () => (
+    <Tooltip content={chatText.goToOriginalMessage}>
       <button
         type="button"
-        className="message-reply-quote"
-        onClick={() => focusMessage(message.id, botId)}
+        class="message-reply-quote"
+        onClick={() => focusMessage(props.message.id, botId.value)}
       >
-        {!composing && <CornerUpLeft className="message-reply-icon" size={14} />}
+        {!composing.value && <CornerUpLeft className="message-reply-icon" size={14} />}
         <strong>
-          {composing ? 'Replying to ' : ''}
-          {message.role === 'assistant' ? (message.from ?? 'Nod') : composing ? 'yourself' : 'You'}
+          {composing.value ? chatText.replyingTo : ''}
+          {props.message.role === 'assistant'
+            ? (props.message.from ?? commonText.nod)
+            : composing.value
+              ? chatText.yourself
+              : commonText.you}
         </strong>
         <span
-          className="message-excerpt"
-          style={{ whiteSpace: message.isQuote ? 'pre-wrap' : 'normal' }}
+          class="message-excerpt"
+          style={{
+            whiteSpace: props.message.isQuote ? 'pre-wrap' : 'normal',
+          }}
         >
-          {message.isQuote ? (
-            message.text
+          {props.message.isQuote ? (
+            props.message.text
           ) : (
             <Markdown
               remarkPlugins={quoteRemarkPlugins}
@@ -229,7 +262,7 @@ export const MessageQuote = memo(function MessageQuote({
               unwrapDisallowed
               components={quoteComponents}
             >
-              {message.text || 'Attachment'}
+              {props.message.text || chatText.attachment}
             </Markdown>
           )}
         </span>
@@ -237,17 +270,17 @@ export const MessageQuote = memo(function MessageQuote({
     </Tooltip>
   );
 });
-
 function mentionsSchedules(text: string, origin: string) {
   return /\]\(\s*\/tasks\s*\)/.test(text) || text.includes(`${origin}/tasks)`);
 }
-
 function openSchedule(schedule?: Schedule) {
   const open = () =>
     !window.dispatchEvent(
       new CustomEvent('nod:open-schedule', {
         cancelable: true,
-        detail: { scheduleId: schedule?.id },
+        detail: {
+          scheduleId: schedule?.id,
+        },
       }),
     );
   const home = schedule?.botId ? botPath(schedule.botId) : '/';
@@ -263,32 +296,27 @@ function openSchedule(schedule?: Schedule) {
   };
   requestAnimationFrame(retry);
 }
-
-function ScheduleActions({ scheduleId }: { scheduleId?: string }) {
+const ScheduleActions = defineView(function ScheduleActions(props: { scheduleId?: string }) {
   const schedules = usePageData<Schedule[]>(schedulesPath);
-  const schedule = scheduleId ? schedules.data?.find((item) => item.id === scheduleId) : undefined;
-  return (
-    <div className="message-schedule">
-      <button
-        type="button"
-        className="message-schedule-button"
-        onClick={() => openSchedule(schedule)}
-      >
-        <CalendarClock size={16} aria-hidden="true" />
-        {schedule ? 'See schedule' : 'See schedules'}
-      </button>
-    </div>
-  );
-}
-
-export const MessageText = memo(function MessageText({
-  text,
-  connectedAppIds,
-  handoff,
-  handoffPaused,
-  handoffTurnId,
-  scheduleId,
-}: {
+  return () => {
+    const schedule = props.scheduleId
+      ? schedules.value.data?.find((item) => item.id === props.scheduleId)
+      : undefined;
+    return (
+      <div class="message-schedule">
+        <button
+          type="button"
+          class="message-schedule-button"
+          onClick={() => openSchedule(schedule)}
+        >
+          <CalendarClock size={16} aria-hidden="true" />
+          {schedule ? chatText.seeSchedule : chatText.seeSchedules}
+        </button>
+      </div>
+    );
+  };
+});
+export const MessageText = defineView(function MessageText(props: {
   text: string;
   connectedAppIds?: ReadonlySet<string>;
   handoff?: boolean;
@@ -296,117 +324,122 @@ export const MessageText = memo(function MessageText({
   handoffTurnId?: string;
   scheduleId?: string;
 }) {
-  const preview = useMessageLinkPreview();
-  const [kept, setKept] = useState(false);
-  const telegramUrl = useTelegramChatUrl(text);
-  const origin = typeof window === 'undefined' ? 'http://localhost:4310' : window.location.origin;
-  const actions = messageSetupLinks(text, origin);
-  const connected = (href: string) =>
-    href.startsWith('/apps?connect=') &&
-    Boolean(connectedAppIds?.has(href.slice('/apps?connect='.length)));
-  return (
-    <>
-      <div className="message-text">
-        <Markdown
-          remarkPlugins={[remarkGfm, remarkLinkDestinations]}
-          rehypePlugins={[
-            rehypeRaw,
-            rehypeMessageBreaks,
-            rehypeLocalLinks,
-            [rehypeSanitize, messageSchema],
-            rehypeTextDirection,
-            rehypeDropBlankMessage,
-          ]}
-          components={{
-            table: ({ node, ...props }) => (
-              <CopyBlock table>
-                <table {...props} tabIndex={0} />
-              </CopyBlock>
-            ),
-            pre: ({ node, ...props }) => (
-              <CopyBlock>
-                <pre {...props} />
-              </CopyBlock>
-            ),
-            a: ({ href, children, node }) => {
-              const link = safeMessageLink(href ?? '', origin);
-              if (!link) return <span>{children}</span>;
-              if (href === telegramUrl) return <TelegramChatLink href={telegramUrl} />;
-              const linkText = messageLinkText(node?.children ?? []);
-              const setup = setupLink(link, linkText);
-              if (setup && actions.some((action) => action.href === setup.href)) {
-                const phrase = linkText.trim().replace(/\s+/g, ' ');
-                const bare = !phrase || phrase.includes(setup.href);
-                if (!connected(setup.href) && (bare || phrase === setup.label)) return null;
-                return <strong className="setup-phrase">{bare ? setup.label : children}</strong>;
-              }
-              if (link.kind === 'navigation' && link.href === '/tasks')
-                return scheduleId ? null : <span>{children}</span>;
-              const anchor = {
-                target:
-                  link.kind === 'navigation' ||
-                  setup?.href.startsWith('/apps?connect=') ||
-                  link.href.startsWith('/e2e/connect/')
-                    ? undefined
-                    : '_blank',
-                rel:
-                  setup?.setup === 'vault' && link.href.startsWith('/payments/')
-                    ? 'opener'
-                    : 'noopener noreferrer',
-                referrerPolicy: 'no-referrer',
-              } as const;
-              const label = setup ? setup.label : children;
-              return link.kind === 'external' && href ? (
-                <MessageExternalLink preview={preview} href={href} {...anchor}>
-                  {label}
-                </MessageExternalLink>
-              ) : (
-                <a href={link.href} {...anchor}>
-                  {label}
-                </a>
-              );
-            },
-            img: ({ src, alt }) =>
-              typeof src === 'string' && /^\/api\/artifacts\/[a-f0-9-]+$/.test(src) ? (
-                <img src={src} alt={alt ?? ''} loading="lazy" />
-              ) : (
-                <span>{alt || 'Image'}</span>
+  const kept = shallowRef(false);
+  const setKept = setter(kept);
+  const telegramUrl = useTelegramChatUrl(() => props.text);
+  return () => {
+    const origin = typeof window === 'undefined' ? 'http://localhost:4310' : window.location.origin;
+    const actions = messageSetupLinks(props.text, origin);
+    const connected = (href: string) =>
+      href.startsWith('/apps?connect=') &&
+      Boolean(props.connectedAppIds?.has(href.slice('/apps?connect='.length)));
+    return (
+      <>
+        <div class="message-text">
+          <Markdown
+            remarkPlugins={[remarkGfm, remarkLinkDestinations]}
+            rehypePlugins={[
+              rehypeRaw,
+              rehypeMessageBreaks,
+              rehypeLocalLinks,
+              [rehypeSanitize, messageSchema],
+              rehypeTextDirection,
+              rehypeDropBlankMessage,
+            ]}
+            components={{
+              table: ({ node, ...props }) => (
+                <CopyBlock table>
+                  <table {...props} tabindex={0} />
+                </CopyBlock>
               ),
-            input: ({ checked }) => (
-              <input
-                type="checkbox"
-                className="message-task-checkbox"
-                checked={checked ?? false}
-                readOnly
-                disabled
+              pre: ({ node, ...props }) => (
+                <CopyBlock>
+                  <pre {...props} />
+                </CopyBlock>
+              ),
+              a: ({ href, children, node }) => {
+                const link = safeMessageLink(href ?? '', origin);
+                if (!link) return <span>{children}</span>;
+                if (href === telegramUrl.value)
+                  return <TelegramChatLink href={telegramUrl.value} />;
+                const linkText = messageLinkText(node?.children ?? []);
+                const setup = setupLink(link, linkText);
+                if (setup && actions.some((action) => action.href === setup.href)) {
+                  const phrase = linkText.trim().replace(/\s+/g, ' ');
+                  const bare = !phrase || phrase.includes(setup.href);
+                  if (!connected(setup.href) && (bare || phrase === setup.label)) return null;
+                  return <strong class="setup-phrase">{bare ? setup.label : children}</strong>;
+                }
+                if (link.kind === 'navigation' && link.href === '/tasks')
+                  return props.scheduleId ? null : <span>{children}</span>;
+                const anchor = {
+                  target:
+                    link.kind === 'navigation' ||
+                    setup?.href.startsWith('/apps?connect=') ||
+                    link.href.startsWith('/e2e/connect/')
+                      ? undefined
+                      : '_blank',
+                  rel:
+                    setup?.setup === 'vault' && link.href.startsWith('/payments/')
+                      ? 'opener'
+                      : 'noopener noreferrer',
+                  referrerPolicy: 'no-referrer',
+                } as const;
+                const label = setup ? setup.label : children;
+                return link.kind === 'external' && href ? (
+                  <MessageExternalLink href={href} {...anchor}>
+                    {label}
+                  </MessageExternalLink>
+                ) : (
+                  <a href={link.href} {...anchor}>
+                    {label}
+                  </a>
+                );
+              },
+              img: ({ src, alt }) =>
+                typeof src === 'string' && /^\/api\/artifacts\/[a-f0-9-]+$/.test(src) ? (
+                  <img src={src} alt={alt ?? ''} loading="lazy" />
+                ) : (
+                  <span>{alt || commonText.image}</span>
+                ),
+              input: ({ checked }) => (
+                <input
+                  type="checkbox"
+                  class="message-task-checkbox"
+                  checked={checked ?? false}
+                  readonly
+                  disabled
+                />
+              ),
+            }}
+          >
+            {props.text}
+          </Markdown>
+          <SetupActions actions={actions.filter((action) => !connected(action.href))} />
+          {(props.scheduleId || mentionsSchedules(props.text, origin)) && (
+            <ScheduleActions scheduleId={props.scheduleId} />
+          )}
+          {(props.handoff || kept.value) && props.handoffTurnId && (
+            <Suspense fallback={null}>
+              <BrowserHandoff
+                key={props.handoffTurnId}
+                turnId={props.handoffTurnId}
+                paused={props.handoffPaused}
+                onKeep={setKept}
               />
-            ),
-          }}
-        >
-          {text}
-        </Markdown>
-        <SetupActions actions={actions.filter((action) => !connected(action.href))} />
-        {(scheduleId || mentionsSchedules(text, origin)) && (
-          <ScheduleActions scheduleId={scheduleId} />
-        )}
-        {(handoff || kept) && handoffTurnId && (
-          <Suspense fallback={null}>
-            <BrowserHandoff
-              key={handoffTurnId}
-              turnId={handoffTurnId}
-              paused={handoffPaused}
-              onKeep={setKept}
-            />
-          </Suspense>
-        )}
-      </div>
-      <MessageLinkTooltip preview={preview} />
-    </>
-  );
+            </Suspense>
+          )}
+        </div>
+      </>
+    );
+  };
 });
-
 type MessagePanel =
-  | { kind: 'menu'; anchor?: PointAnchor; compact: boolean }
+  | {
+      kind: 'menu';
+      anchor?: PointAnchor;
+      compact: boolean;
+    }
   | {
       kind: 'reactions';
       expanded: boolean;
@@ -415,21 +448,28 @@ type MessagePanel =
       anchor?: PointAnchor;
     };
 type PointAnchor = ReturnType<typeof pointAnchor>;
-
-function pointAnchor(element: HTMLElement, point: { x: number; y: number }) {
+function pointAnchor(
+  element: HTMLElement,
+  point: {
+    x: number;
+    y: number;
+  },
+) {
   const start = element.getBoundingClientRect();
-  const offset = { x: point.x - start.left, y: point.y - start.top };
+  const offset = {
+    x: point.x - start.left,
+    y: point.y - start.top,
+  };
   return {
     contextElement: element,
     getBoundingClientRect() {
       const box = element.getBoundingClientRect();
       const x = box.left + offset.x;
       const y = box.top + offset.y;
-      return { x, y, left: x, top: y, right: x, bottom: y, width: 0, height: 0 };
+      return new DOMRect(x, y, 0, 0);
     },
   };
 }
-
 export interface MessageWork {
   title: string;
   status: 'needs_you' | 'working' | 'idle';
@@ -437,7 +477,6 @@ export interface MessageWork {
   live?: Activity;
   onOpen?(): void;
 }
-
 export function WorkLabel({ work, mark = true }: { work: MessageWork; mark?: boolean }) {
   const content = (
     <>
@@ -447,65 +486,36 @@ export function WorkLabel({ work, mark = true }: { work: MessageWork; mark?: boo
         ) : (
           work.done && <TaskMark status="done" size={22} />
         ))}
-      <span className="message-work-title">{work.title}</span>
+      <span class="message-work-title">{work.title}</span>
       {work.status === 'working' && (
-        <span className="message-work-step">
+        <span class="message-work-step">
           <LiveLine item={work.live} history={false} />
         </span>
       )}
     </>
   );
   return work.onOpen ? (
-    <Tooltip content="Go to task">
-      <button
-        type="button"
-        className="message-work"
-        data-status={work.status}
-        onClick={work.onOpen}
-      >
+    <Tooltip content={chatText.goToTask}>
+      <button type="button" class="message-work" data-status={work.status} onClick={work.onOpen}>
         {content}
       </button>
     </Tooltip>
   ) : (
-    <div className="message-work" data-status={work.status}>
+    <div class="message-work" data-status={work.status}>
       {content}
     </div>
   );
 }
-
-export const MessageBubble = memo(function MessageBubble({
-  message,
-  pendingAudio,
-  connectedAppIds,
-  grouped = false,
-  streaming = false,
-  arriving = false,
-  onReply,
-  onRetry,
-  modelRecovery,
-  onAnswer,
-  onDismiss,
-  answersDisabled,
-  onApprove,
-  onStopTask,
-  taskStopped,
-  codeRequest,
-  handoff,
-  handoffPaused,
-  work,
-  task,
-  replyFrom,
-  speakerName = 'Nod',
-  onChoose,
-  chosenText,
-  onPass,
-}: {
+export const MessageBubble = defineView(function MessageBubble(props: {
   message: Message;
   onChoose?(text: string): Promise<boolean>;
   chosenText?: string;
-  onPass?(): Promise<{ botId: string; alreadySent: boolean }>;
+  onPass?(): Promise<{
+    botId: string;
+    alreadySent: boolean;
+  }>;
   work?: MessageWork;
-  task?: ReactNode;
+  task?: VNodeChild;
   replyFrom?: string;
   speakerName?: string;
   pendingAudio?: ImagePreview;
@@ -526,326 +536,413 @@ export const MessageBubble = memo(function MessageBubble({
   handoff?: boolean;
   handoffPaused?: boolean;
 }) {
+  const grouped = computed(() => props.grouped ?? false);
+  const streaming = computed(() => props.streaming ?? false);
+  const arriving = computed(() => props.arriving ?? false);
+  const speakerName = computed(() => props.speakerName ?? 'Nod');
   const dateFormat = useDateFormat();
-  const run =
-    message.role === 'assistant' && message.presentation?.type === 'schedule-run'
-      ? message.presentation
-      : null;
-  const visibleText =
-    (message.role === 'user' ? message.displayText : undefined) ??
-    message.audioCaption ??
-    message.text;
-  const hasCardChoices = Boolean(
-    message.role === 'assistant' &&
-    !streaming &&
-    message.answerChoices &&
-    (message.presentation?.type === 'items' || message.presentation?.type === 'compare'),
+  const run = computed(() =>
+    props.message.role === 'assistant' && props.message.presentation?.type === 'schedule-run'
+      ? props.message.presentation
+      : null,
   );
-  const card =
-    message.role !== 'assistant' || streaming
+  const visibleText = computed(
+    () =>
+      (props.message.role === 'user' ? props.message.displayText : undefined) ??
+      props.message.audioCaption ??
+      props.message.text,
+  );
+  const hasCardChoices = computed(() =>
+    Boolean(
+      props.message.role === 'assistant' &&
+      !streaming.value &&
+      props.message.answerChoices &&
+      (props.message.presentation?.type === 'items' ||
+        props.message.presentation?.type === 'compare'),
+    ),
+  );
+  const card = computed(() =>
+    props.message.role !== 'assistant' || streaming.value
       ? null
-      : message.approval && !message.approval.fields
+      : props.message.approval && !props.message.approval.fields
         ? 'approval'
-        : !message.answerChoices
+        : !props.message.answerChoices
           ? null
-          : hasCardChoices
+          : hasCardChoices.value
             ? null
-            : message.answerChoicesPending
-              ? onAnswer
+            : props.message.answerChoicesPending
+              ? props.onAnswer
                 ? 'choices'
                 : null
-              : message.choiceAnswer
+              : props.message.choiceAnswer
                 ? 'answered'
-                : null;
-  const outsideCard =
-    message.role === 'assistant' &&
-    !streaming &&
-    (message.presentation?.type === 'items' ||
-      message.presentation?.type === 'schedule' ||
-      message.presentation?.type === 'facts' ||
-      message.presentation?.type === 'compare' ||
-      message.presentation?.type === 'draft' ||
-      message.presentation?.type === 'pass');
-  const cardText = card ? splitQuestion(visibleText) : null;
-  const shownText =
-    message.role === 'assistant' && message.approval?.fields && message.approval.cardQuestion
-      ? message.approval.cardQuestion
-      : visibleText;
-  const cardTitle = cardText && (
-    <MessageText text={cardText.question} connectedAppIds={connectedAppIds} />
+                : null,
   );
-  const canCopy = Boolean(
-    visibleText.trim() || presentationSchema.safeParse(message.presentation).success,
+  const outsideCard = computed(
+    () =>
+      props.message.role === 'assistant' &&
+      !streaming.value &&
+      (props.message.presentation?.type === 'items' ||
+        props.message.presentation?.type === 'schedule' ||
+        props.message.presentation?.type === 'facts' ||
+        props.message.presentation?.type === 'compare' ||
+        props.message.presentation?.type === 'draft' ||
+        props.message.presentation?.type === 'pass'),
   );
-  const visibleReply =
-    message.replyTo && !(message.role === 'assistant' && message.replyTo.role === 'assistant')
-      ? message.replyTo
-      : null;
-  const hasBubbleText = Boolean(
-    visibleReply ||
-    cardText?.lead ||
-    pendingAudio ||
-    (message.role === 'user' && message.attachments.length > 0) ||
-    card ||
-    shownText ||
-    (message.role === 'assistant' &&
-      !streaming &&
-      message.presentation &&
-      !outsideCard &&
-      message.presentation.type !== 'apps' &&
-      message.presentation.type !== 'schedule-run') ||
-    (message.role === 'assistant' &&
-      message.attachments.some(
-        (attachment) =>
-          !message.presentation ||
-          !presentationImages(message.presentation).some(
-            (image) => image.artifactId === attachment.id,
-          ),
-      )),
+  const cardText = computed(() => (card.value ? splitQuestion(visibleText.value) : null));
+  const shownText = computed(() =>
+    props.message.role === 'assistant' &&
+    props.message.approval?.fields &&
+    props.message.approval.cardQuestion
+      ? props.message.approval.cardQuestion
+      : visibleText.value,
   );
-  const cardInRow = outsideCard && !hasBubbleText;
-  const hasBubbleContent = hasBubbleText || cardInRow;
-  const [error, setError] = useState('');
-  const [picked, setPicked] = useState<number[]>([]);
-  const [written, setWritten] = useState('');
-  const [sending, setSending] = useState(false);
-  const [gone, setGone] = useState(false);
-  const pickOptions = hasCardChoices ? message.answerChoices?.options : undefined;
-  const multiple = hasCardChoices && message.answerChoices?.multiple === true;
-  const answeredIds = hasCardChoices ? message.choiceAnswer?.choiceIds : undefined;
-  const openChoices =
-    !pickOptions && onChoose && message.role === 'assistant' && !streaming && message.presentation
-      ? presentationChoices(message.presentation).map((choice, index) => ({
+  const cardTitle = computed(
+    () =>
+      cardText.value && (
+        <MessageText text={cardText.value.question} connectedAppIds={props.connectedAppIds} />
+      ),
+  );
+  const canCopy = computed(() =>
+    Boolean(
+      visibleText.value.trim() || presentationSchema.safeParse(props.message.presentation).success,
+    ),
+  );
+  const visibleReply = computed(() =>
+    props.message.replyTo &&
+    !(props.message.role === 'assistant' && props.message.replyTo.role === 'assistant')
+      ? props.message.replyTo
+      : null,
+  );
+  const hasBubbleText = computed(() =>
+    Boolean(
+      visibleReply.value ||
+      cardText.value?.lead ||
+      props.pendingAudio ||
+      (props.message.role === 'user' && props.message.attachments.length > 0) ||
+      card.value ||
+      shownText.value ||
+      (props.message.role === 'assistant' &&
+        !streaming.value &&
+        props.message.presentation &&
+        !outsideCard.value &&
+        props.message.presentation.type !== 'apps' &&
+        props.message.presentation.type !== 'schedule-run') ||
+      (props.message.role === 'assistant' &&
+        props.message.attachments.some(
+          (attachment) =>
+            !props.message.presentation ||
+            !presentationImages(props.message.presentation).some(
+              (image) => image.artifactId === attachment.id,
+            ),
+        )),
+    ),
+  );
+  const cardInRow = computed(() => outsideCard.value && !hasBubbleText.value);
+  const hasBubbleContent = computed(() => hasBubbleText.value || cardInRow.value);
+  const error = shallowRef('');
+
+  const picked = shallowRef<number[]>([]);
+  const setPicked = setter(picked);
+  const written = shallowRef('');
+
+  const sending = shallowRef(false);
+
+  const gone = shallowRef(false);
+
+  const pickOptions = computed(() =>
+    hasCardChoices.value ? props.message.answerChoices?.options : undefined,
+  );
+  const multiple = computed(
+    () => hasCardChoices.value && props.message.answerChoices?.multiple === true,
+  );
+  const answeredIds = computed(() =>
+    hasCardChoices.value ? props.message.choiceAnswer?.choiceIds : undefined,
+  );
+  const openChoices = computed(() =>
+    !pickOptions.value &&
+    props.onChoose &&
+    props.message.role === 'assistant' &&
+    !streaming.value &&
+    props.message.presentation
+      ? presentationChoices(props.message.presentation).map((choice, index) => ({
           ...choice,
           id: String(index),
         }))
-      : [];
-  const openChosen = openChoices.findIndex(
-    (choice) => chosenText !== undefined && choiceAnswerText([choice]) === chosenText,
+      : [],
   );
-  const openAnswered = chosenText !== undefined;
-  const interactionClosed = Boolean(
-    hasCardChoices &&
-    message.interaction &&
-    (message.interaction.status === 'expired' ||
-      message.interaction.status === 'superseded' ||
-      message.interaction.status === 'cancelled'),
+  const openChosen = computed(() =>
+    openChoices.value.findIndex(
+      (choice) => props.chosenText !== undefined && choiceAnswerText([choice]) === props.chosenText,
+    ),
   );
-  const interactionSelected = hasCardChoices ? message.interaction?.selectedOptionIds : undefined;
-  const effectiveAnsweredIds = answeredIds ?? interactionSelected;
-  const pickChoices = openChoices.length ? openChoices : (pickOptions ?? []);
-  const answered = openChoices.length
-    ? openChosen >= 0
-      ? [openChosen]
-      : []
-    : pickOptions && effectiveAnsweredIds
-      ? pickOptions.flatMap((option, index) =>
-          effectiveAnsweredIds.includes(option.id) ? [index] : [],
-        )
-      : [];
-  const pickedChoices = picked.map((index) => pickChoices[index]!);
-  const cardPickClosed =
-    gone ||
-    interactionClosed ||
-    (!openChoices.length &&
-      hasCardChoices &&
-      !message.answerChoicesPending &&
-      !message.choiceAnswer &&
-      !sending);
-  const cardPickSent =
-    answered.length > 0 ||
-    openAnswered ||
-    (hasCardChoices &&
-      (Boolean(message.choiceAnswer) ||
-        message.interaction?.status === 'selected' ||
-        message.interaction?.status === 'fulfilled'));
-  const cardPick: CardPick | null =
-    pickChoices.length && (!cardPickClosed || cardPickSent)
+  const openAnswered = computed(() => props.chosenText !== undefined);
+  const interactionClosed = computed(() =>
+    Boolean(
+      hasCardChoices.value &&
+      props.message.interaction &&
+      (props.message.interaction.status === 'expired' ||
+        props.message.interaction.status === 'superseded' ||
+        props.message.interaction.status === 'cancelled'),
+    ),
+  );
+  const interactionSelected = computed(() =>
+    hasCardChoices.value ? props.message.interaction?.selectedOptionIds : undefined,
+  );
+  const effectiveAnsweredIds = computed(() => answeredIds.value ?? interactionSelected.value);
+  const pickChoices = computed(() =>
+    openChoices.value.length ? openChoices.value : (pickOptions.value ?? []),
+  );
+  const answered = computed(() =>
+    openChoices.value.length
+      ? openChosen.value >= 0
+        ? [openChosen.value]
+        : []
+      : pickOptions.value && effectiveAnsweredIds.value
+        ? pickOptions.value.flatMap((option, index) =>
+            effectiveAnsweredIds.value?.includes(option.id) ? [index] : [],
+          )
+        : [],
+  );
+  const pickedChoices = computed(() => picked.value.map((index) => pickChoices.value[index]!));
+  const cardPickClosed = computed(
+    () =>
+      gone.value ||
+      interactionClosed.value ||
+      (!openChoices.value.length &&
+        hasCardChoices.value &&
+        !props.message.answerChoicesPending &&
+        !props.message.choiceAnswer &&
+        !sending.value),
+  );
+  const cardPickSent = computed(
+    () =>
+      answered.value.length > 0 ||
+      openAnswered.value ||
+      (hasCardChoices.value &&
+        (Boolean(props.message.choiceAnswer) ||
+          props.message.interaction?.status === 'selected' ||
+          props.message.interaction?.status === 'fulfilled')),
+  );
+  const cardPick = computed<CardPick | null>(() =>
+    pickChoices.value.length && (!cardPickClosed.value || cardPickSent.value)
       ? {
-          chosen: answered.length ? answered : picked,
-          written,
-          multiple,
-          sent: cardPickSent,
-          disabled: openChoices.length
-            ? answersDisabled === true || sending || openAnswered
-            : gone ||
-              interactionClosed ||
-              !message.answerChoicesPending ||
-              !onAnswer ||
-              answersDisabled === true ||
-              sending,
+          chosen: answered.value.length ? answered.value : picked.value,
+          written: written.value,
+          multiple: multiple.value,
+          sent: cardPickSent.value,
+          disabled: openChoices.value.length
+            ? props.answersDisabled === true || sending.value || openAnswered.value
+            : gone.value ||
+              interactionClosed.value ||
+              !props.message.answerChoicesPending ||
+              !props.onAnswer ||
+              props.answersDisabled === true ||
+              sending.value,
           choose(index) {
-            if (sending || openAnswered) return;
+            if (sending.value || openAnswered.value) return;
             setPicked((current) =>
-              !multiple
+              !multiple.value
                 ? [index]
                 : current.includes(index)
                   ? current.filter((value) => value !== index)
                   : [...current, index].sort((a, b) => a - b),
             );
-            if (!multiple) setWritten('');
-            setError('');
+            if (!multiple.value) written.value = '';
+            error.value = '';
           },
           write(next) {
-            if (sending || openAnswered) return;
-            setWritten(next);
-            if (!multiple && next.trim()) setPicked([]);
-            setError('');
+            if (sending.value || openAnswered.value) return;
+            written.value = next;
+            if (!multiple.value && next.trim()) setPicked([]);
+            error.value = '';
           },
           send(fallback) {
-            if (sending || openAnswered || gone) return;
-            const note = (written.trim() || fallback?.trim() || '').trim();
-            const chosen = multiple || !note ? pickedChoices : [];
+            if (sending.value || openAnswered.value || gone.value) return;
+            const note = (written.value.trim() || fallback?.trim() || '').trim();
+            const chosen = multiple.value || !note ? pickedChoices.value : [];
             if (!note && !chosen.length) return;
             const text = [choiceAnswerText(chosen), note].filter(Boolean).join('\n');
             const choiceIds = chosen.map((choice) => choice.id);
-            const outcome = openChoices.length
-              ? onChoose?.(text)
-              : onAnswer?.(
+            const outcome = openChoices.value.length
+              ? props.onChoose?.(text)
+              : props.onAnswer?.(
                   text,
                   !choiceIds.length
-                    ? { custom: true }
+                    ? {
+                        custom: true,
+                      }
                     : note
-                      ? { choiceIds, custom: true }
-                      : { choiceIds },
+                      ? {
+                          choiceIds,
+                          custom: true,
+                        }
+                      : {
+                          choiceIds,
+                        },
                 );
             if (!outcome) return;
-            setSending(true);
-            setError('');
+            sending.value = true;
+            error.value = '';
             void outcome.then(
               (result) => {
-                setSending(false);
+                sending.value = false;
                 if (result === true) {
-                  setWritten('');
+                  written.value = '';
                   if (!chosen.length) setPicked([]);
                 } else if (result === 'unavailable') {
-                  setGone(true);
-                  setError('This choice is no longer available.');
+                  gone.value = true;
+                  error.value = chatText.thisChoiceIsNoLongerAvailable;
                 } else if (result === false) {
-                  setError('Your choice could not be sent. Try again.');
+                  error.value = chatText.yourChoiceCouldNotBeSentTry;
                 }
               },
               (cause) => {
-                setSending(false);
-                setError(errorMessage(cause));
+                sending.value = false;
+                error.value = errorMessage(cause);
               },
             );
           },
           skip() {
-            if (sending || openAnswered || gone) return;
-            if (!onDismiss) {
-              setGone(true);
-              setWritten('');
+            if (sending.value || openAnswered.value || gone.value) return;
+            if (!props.onDismiss) {
+              gone.value = true;
+              written.value = '';
               setPicked([]);
               return;
             }
-            setSending(true);
-            setError('');
-            void onDismiss().then(
+            sending.value = true;
+            error.value = '';
+            void props.onDismiss().then(
               (ok) => {
-                setSending(false);
+                sending.value = false;
                 if (ok) {
-                  setGone(true);
-                  setWritten('');
+                  gone.value = true;
+                  written.value = '';
                   setPicked([]);
                 } else {
-                  setError('Could not dismiss this prompt. Try again.');
+                  error.value = chatText.couldNotDismissThisPromptTryAgain;
                 }
               },
               (cause) => {
-                setSending(false);
-                setError(errorMessage(cause));
+                sending.value = false;
+                error.value = errorMessage(cause);
               },
             );
           },
         }
-      : null;
-  const [copied, setCopied] = useState(false);
-  const [quote, setQuote] = useState('');
-  const [quotePoint, setQuotePoint] = useState({ left: 0, top: 0 });
-  const quoteButton = useRef<HTMLButtonElement>(null);
+      : null,
+  );
+  const copied = shallowRef(false);
+
+  const quote = shallowRef('');
+
+  const quotePoint = shallowRef({
+    left: 0,
+    top: 0,
+  });
+
+  const quoteButton = shallowRef<HTMLButtonElement | null>(null);
   function selectQuote() {
-    const value = selectedText(articleElement.current).trim().slice(0, 4000);
+    const value = selectedText(articleElement.value).trim().slice(0, 4000);
     const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
     if (value && range && typeof range.getBoundingClientRect === 'function') {
       const box = range.getBoundingClientRect();
-      setQuotePoint({
+      quotePoint.value = {
         left: Math.max(8, Math.min(box.left, window.innerWidth - 190)),
         top: Math.max(8, box.top - 40),
-      });
+      };
     }
-    setQuote(value);
+    quote.value = value;
   }
-  useLayoutEffect(() => {
-    const selection = window.getSelection();
-    if (!quote || !quoteButton.current || !selection?.rangeCount) return;
-    const box = selection.getRangeAt(0).getBoundingClientRect();
-    const button = quoteButton.current.getBoundingClientRect();
-    const top = box.top - button.height - 8;
-    setQuotePoint({
-      left: Math.max(8, Math.min(box.left, window.innerWidth - button.width - 8)),
-      top: Math.max(
-        8,
-        Math.min(top >= 8 ? top : box.bottom + 8, window.innerHeight - button.height - 8),
-      ),
-    });
-  }, [quote]);
-  useEffect(() => {
-    if (!quote) return;
-    const clear = () => setQuote('');
-    const selectionChanged = () => {
-      if (selectedText(articleElement.current).trim().slice(0, 4000) !== quote) clear();
-    };
-    window.addEventListener('scroll', clear, true);
-    window.addEventListener('resize', clear);
-    document.addEventListener('selectionchange', selectionChanged);
-    return () => {
-      window.removeEventListener('scroll', clear, true);
-      window.removeEventListener('resize', clear);
-      document.removeEventListener('selectionchange', selectionChanged);
-    };
-  }, [quote]);
-  const [reaction, setReaction] = useState(message.reaction ?? null);
-  const [reacting, setReacting] = useState(false);
-  const [selectedName, setSelectedName] = useState('');
-  const [panel, setPanel] = useState<MessagePanel | null>(null);
-  const articleElement = useRef<HTMLElement>(null);
-  const messageBody = useRef<HTMLDivElement>(null);
-  const menuTrigger = useRef<HTMLButtonElement>(null);
-  const pickerTrigger = useRef<HTMLButtonElement>(null);
-  const switchingPanel = useRef(false);
-  const reactionFocus = useRef<HTMLElement | null>(null);
-  const copyTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const hold = useRef<{
+  onChanges(
+    () => [quote.value],
+    () => {
+      const selection = window.getSelection();
+      if (!quote.value || !quoteButton.value || !selection?.rangeCount) return;
+      const box = selection.getRangeAt(0).getBoundingClientRect();
+      const button = quoteButton.value.getBoundingClientRect();
+      const top = box.top - button.height - 8;
+      quotePoint.value = {
+        left: Math.max(8, Math.min(box.left, window.innerWidth - button.width - 8)),
+        top: Math.max(
+          8,
+          Math.min(top >= 8 ? top : box.bottom + 8, window.innerHeight - button.height - 8),
+        ),
+      };
+    },
+  );
+  onChanges(
+    () => [quote.value],
+    () => {
+      if (!quote.value) return;
+      const clear = () => {
+        quote.value = '';
+      };
+      const selectionChanged = () => {
+        if (selectedText(articleElement.value).trim().slice(0, 4000) !== quote.value) clear();
+      };
+      window.addEventListener('scroll', clear, true);
+      window.addEventListener('resize', clear);
+      document.addEventListener('selectionchange', selectionChanged);
+      return () => {
+        window.removeEventListener('scroll', clear, true);
+        window.removeEventListener('resize', clear);
+        document.removeEventListener('selectionchange', selectionChanged);
+      };
+    },
+  );
+  const reaction = shallowRef(props.message.reaction ?? null);
+
+  const reacting = shallowRef(false);
+
+  const selectedName = shallowRef('');
+
+  const panel = shallowRef<MessagePanel | null>(null);
+  const setPanel = setter(panel);
+  const articleElement = shallowRef<HTMLElement | null>(null);
+  const messageBody = shallowRef<HTMLDivElement | null>(null);
+  const menuMounted = shallowRef(false);
+  const menuTrigger = shallowRef<HTMLButtonElement | null>(null);
+  const pickerTrigger = shallowRef<HTMLButtonElement | null>(null);
+  const switchingPanel = shallowRef(false);
+  const reactionFocus = shallowRef<HTMLElement | null>(null);
+  const copyTimeout = shallowRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hold = shallowRef<{
     timer: ReturnType<typeof setTimeout>;
     pointerId: number;
     x: number;
     y: number;
   } | null>(null);
-  const canOpenMenu = !streaming && Boolean(onReply || canCopy || message.role === 'assistant');
-  const holdListeners = useRef(false);
-  const cancelHold = useCallback(() => {
-    if (hold.current) clearTimeout(hold.current.timer);
-    hold.current = null;
-    if (!holdListeners.current) return;
-    holdListeners.current = false;
+  const canOpenMenu = computed(
+    () =>
+      !streaming.value &&
+      Boolean(props.onReply || canCopy.value || props.message.role === 'assistant'),
+  );
+  const holdListeners = shallowRef(false);
+  const cancelHold = () => {
+    if (hold.value) clearTimeout(hold.value.timer);
+    hold.value = null;
+    if (!holdListeners.value) return;
+    holdListeners.value = false;
     document.removeEventListener('scroll', cancelHold, true);
     document.removeEventListener('pointerup', cancelHold);
     document.removeEventListener('pointercancel', cancelHold);
     window.removeEventListener('blur', cancelHold);
-  }, []);
-  const attachHoldListeners = useCallback(() => {
-    if (holdListeners.current) return;
-    holdListeners.current = true;
+  };
+  const attachHoldListeners = () => {
+    if (holdListeners.value) return;
+    holdListeners.value = true;
     document.addEventListener('scroll', cancelHold, true);
     document.addEventListener('pointerup', cancelHold);
     document.addEventListener('pointercancel', cancelHold);
     window.addEventListener('blur', cancelHold);
-  }, [cancelHold]);
+  };
   function openMenu(point?: { x: number; y: number }) {
     cancelHold();
-    const body = messageBody.current;
-    switchingPanel.current = false;
+    const body = messageBody.value;
+    switchingPanel.value = false;
+    menuMounted.value = true;
     setPanel({
       kind: 'menu',
       anchor: body && point ? pointAnchor(body, point) : undefined,
@@ -855,10 +952,10 @@ export const MessageBubble = memo(function MessageBubble({
     });
   }
   function openReactions(fromMenu: boolean, keyboard: boolean) {
-    const body = messageBody.current;
-    const menuBox = menu.popup.ref.current?.getBoundingClientRect();
-    switchingPanel.current = fromMenu;
-    reactionFocus.current = fromMenu ? menuTrigger.current : pickerTrigger.current;
+    const body = messageBody.value;
+    const menuBox = menu.value.popup.elementRef.value?.getBoundingClientRect();
+    switchingPanel.value = fromMenu;
+    reactionFocus.value = fromMenu ? menuTrigger.value : pickerTrigger.value;
     setPanel({
       kind: 'reactions',
       expanded: false,
@@ -866,602 +963,693 @@ export const MessageBubble = memo(function MessageBubble({
       fromMenu,
       anchor:
         fromMenu && body && menuBox
-          ? pointAnchor(body, { x: menuBox.left, y: menuBox.top })
+          ? pointAnchor(body, {
+              x: menuBox.left,
+              y: menuBox.top,
+            })
           : undefined,
     });
   }
-  const menu = useActionMenu({
-    open: panel?.kind === 'menu',
+  const menu = useActionMenu(() => ({
+    open: panel.value?.kind === 'menu',
     onOpenChange(next) {
       if (!next) setPanel((current) => (current?.kind === 'menu' ? null : current));
     },
-    control: () => menuTrigger.current,
-    restoreFocus: () => !switchingPanel.current,
+    control: () => menuTrigger.value,
+    restoreFocus: () => !switchingPanel.value,
     onOpened: (popup) =>
       focusMenuItem(popup.querySelector<HTMLElement>('[role^="menuitem"]:not([data-disabled])')),
-  });
-  const agentReaction =
-    message.role === 'user'
-      ? reactionEmoji(message.reactions?.find((item) => item.actor === 'assistant')?.reaction ?? '')
-      : '';
-  const shownReaction = reaction || agentReaction;
-  const mountedReaction = useRef(shownReaction);
-  const [leaving, setLeaving] = useState(false);
-  const reactionClass = `reaction-pin${shownReaction && shownReaction !== mountedReaction.current ? ' is-new' : ''}${leaving ? ' is-leaving' : ''}`;
-  useEffect(() => {
-    setSelectedName('');
-    setReaction(
-      message.reaction ??
-        message.reactions?.find((item) => item.actor === 'user')?.reaction ??
-        null,
-    );
-  }, [message.reaction, message.reactions]);
-  useEffect(
-    () => () => {
-      clearTimeout(copyTimeout.current);
-    },
-    [],
+  }));
+  const agentReaction = computed(() =>
+    props.message.role === 'user'
+      ? reactionEmoji(
+          props.message.reactions?.find((item) => item.actor === 'assistant')?.reaction ?? '',
+        )
+      : '',
   );
-  useEffect(() => () => cancelHold(), [cancelHold]);
-  async function leave(value: string, method: ReactionAnalytics['method']) {
-    if (reacting || leaving) return;
-    setLeaving(true);
-    await react(
-      value,
-      method,
-      reactionName(value),
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180,
-    );
-    setLeaving(false);
-  }
-  async function react(
-    value: string,
-    method: ReactionAnalytics['method'],
-    name = reactionName(value),
-    delay = 0,
-  ) {
-    if (reacting || message.role !== 'assistant' || streaming) return;
-    const capture = analyticsForCurrentSession();
-    const next = nextReaction(reaction, value);
-    setReacting(true);
-    setPanel(null);
-    if (panel?.kind === 'reactions') reactionFocus.current?.focus({ preventScroll: true });
-    setError('');
-    try {
-      if (delay) await new Promise((done) => setTimeout(done, delay));
-      await post(`/api/messages/${message.id}/reaction`, { reaction: next });
-      setReaction(next);
-      setSelectedName(next ? name : '');
-      capture('message_reaction_changed', {
-        operation: !next ? 'remove' : reaction ? 'change' : 'add',
-        reaction: analyticsReactions[reactionEmoji(next ?? value)] ?? 'other',
+  const shownReaction = computed(() => reaction.value || agentReaction.value);
+  const mountedReaction = shallowRef(shownReaction.value);
+  const leaving = shallowRef(false);
+
+  const reactionClass = computed(
+    () =>
+      `reaction-pin${shownReaction.value && shownReaction.value !== mountedReaction.value ? ' is-new' : ''}${leaving.value ? ' is-leaving' : ''}`,
+  );
+  onChanges(
+    () => [props.message.reaction, props.message.reactions],
+    () => {
+      selectedName.value = '';
+      reaction.value =
+        props.message.reaction ??
+        props.message.reactions?.find((item) => item.actor === 'user')?.reaction ??
+        null;
+    },
+  );
+  onMount(() => () => {
+    clearTimeout(copyTimeout.value);
+  });
+  onChanges(
+    () => [cancelHold],
+    () => () => cancelHold(),
+  );
+  return () => {
+    const activeReaction = reaction.value;
+    async function leave(value: string, method: ReactionAnalytics['method']) {
+      if (reacting.value || leaving.value) return;
+      leaving.value = true;
+      await react(
+        value,
         method,
-        role: message.role,
-      });
-    } catch (cause) {
-      setError(errorMessage(cause));
-    } finally {
-      setReacting(false);
+        reactionName(value),
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180,
+      );
+      leaving.value = false;
     }
-  }
-  async function copy(method: 'button' | 'context_menu', markdown = false) {
-    if (!canCopy) return;
-    const capture = analyticsForCurrentSession();
-    setPanel(null);
-    try {
-      const visual = presentationSchema.safeParse(message.presentation);
-      const content = message.audioCaption ?? message.text;
-      const text = visual.success ? `${content}\n\n${presentationText(visual.data)}` : content;
-      if (markdown) await navigator.clipboard.writeText(text);
-      else
-        await copyContent(
-          text,
-          visual.success
-            ? undefined
-            : articleElement.current?.querySelector<HTMLElement>('.message-text'),
-        );
-      capture('message_action', { action: 'copy', role: message.role, method });
-      setCopied(true);
-      clearTimeout(copyTimeout.current);
-      copyTimeout.current = setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError('The message could not be copied.');
-    }
-  }
-  function reply(method: 'button' | 'context_menu') {
-    captureAnalytics('message_action', { action: 'reply', role: message.role, method });
-    setPanel(null);
-    onReply?.(quote || undefined);
-    setQuote('');
-  }
-  const modelFailure =
-    !run && message.role === 'assistant' && message.streamId?.startsWith('model-failure:')
-      ? describeModelFailure(message.text)
-      : undefined;
-  const unexpectedError =
-    !run &&
-    message.role === 'assistant' &&
-    message.streamId?.startsWith('failure:') &&
-    message.presentation?.type === 'bug-report'
-      ? message.presentation
-      : undefined;
-  return (
-    <article
-      ref={articleElement}
-      className={`message message-${message.role}${grouped ? ' message-grouped' : ''}${arriving ? ' message-arriving' : ''}${panel ? ' message-panel-open' : ''}`}
-      aria-label={
-        streaming ? `${speakerName} is responding` : message.role === 'user' ? 'You' : speakerName
+    async function react(
+      value: string,
+      method: ReactionAnalytics['method'],
+      name = reactionName(value),
+      delay = 0,
+    ) {
+      if (reacting.value || props.message.role !== 'assistant' || streaming.value) return;
+      const capture = analyticsForCurrentSession();
+      const next = nextReaction(activeReaction, value);
+      reacting.value = true;
+      setPanel(null);
+      if (panel.value?.kind === 'reactions')
+        reactionFocus.value?.focus({
+          preventScroll: true,
+        });
+      error.value = '';
+      try {
+        if (delay) await new Promise((done) => setTimeout(done, delay));
+        await post(`/api/messages/${props.message.id}/reaction`, {
+          reaction: next,
+        });
+        reaction.value = next;
+        selectedName.value = next ? name : '';
+        capture('message_reaction_changed', {
+          operation: !next ? 'remove' : activeReaction ? 'change' : 'add',
+          reaction: analyticsReactions[reactionEmoji(next ?? value)] ?? 'other',
+          method,
+          role: props.message.role,
+        });
+      } catch (cause) {
+        error.value = errorMessage(cause);
+      } finally {
+        reacting.value = false;
       }
-      data-message-id={streaming ? undefined : message.id}
-      onMouseUp={selectQuote}
-      onKeyUp={selectQuote}
-      tabIndex={-1}
-    >
-      <div className="message-content">
-        {work && <WorkLabel work={work} />}
-        {run && (
-          <Suspense fallback={null}>
-            <ScheduleRunTrack run={run} />
-          </Suspense>
-        )}
-        {modelFailure && (
-          <ModelFailureCard
-            failure={modelFailure}
-            alternative={
-              modelRecovery?.alternative ? undefined : modelFailureAlternative(message.text)
-            }
-            onRetry={modelRecovery?.tryAgain ?? (onRetry && !streaming ? onRetry : undefined)}
-            useAlternative={modelRecovery?.alternative}
-            retryDisabled={answersDisabled || modelRecovery?.disabled}
-          />
-        )}
-        {unexpectedError && (
-          <Suspense fallback={null}>
-            <BugReportNotice
-              draftId={unexpectedError.draftId}
-              title={unexpectedError.title}
-              summary={unexpectedError.summary}
-              details={message.text}
+    }
+    async function copy(method: 'button' | 'context_menu', markdown = false) {
+      if (!canCopy.value) return;
+      const capture = analyticsForCurrentSession();
+      setPanel(null);
+      try {
+        const visual = presentationSchema.safeParse(props.message.presentation);
+        const content = props.message.audioCaption ?? props.message.text;
+        const text = visual.success ? `${content}\n\n${presentationText(visual.data)}` : content;
+        if (markdown) await navigator.clipboard.writeText(text);
+        else
+          await copyContent(
+            text,
+            visual.success
+              ? undefined
+              : articleElement.value?.querySelector<HTMLElement>('.message-text'),
+          );
+        capture('message_action', {
+          action: 'copy',
+          role: props.message.role,
+          method,
+        });
+        copied.value = true;
+        clearTimeout(copyTimeout.value);
+        copyTimeout.value = setTimeout(() => {
+          copied.value = false;
+        }, 2000);
+      } catch {
+        error.value = chatText.theMessageCouldNotBeCopied;
+      }
+    }
+    function reply(method: 'button' | 'context_menu') {
+      captureAnalytics('message_action', {
+        action: 'reply',
+        role: props.message.role,
+        method,
+      });
+      setPanel(null);
+      props.onReply?.(quote.value || undefined);
+      quote.value = '';
+    }
+    const modelFailure =
+      !run.value &&
+      props.message.role === 'assistant' &&
+      props.message.streamId?.startsWith('model-failure:')
+        ? describeModelFailure(props.message.text)
+        : undefined;
+    const unexpectedError =
+      !run.value &&
+      props.message.role === 'assistant' &&
+      props.message.streamId?.startsWith('failure:') &&
+      props.message.presentation?.type === 'bug-report'
+        ? props.message.presentation
+        : undefined;
+    return (
+      <article
+        ref={articleElement}
+        class={`message message-${props.message.role}${grouped.value ? ' message-grouped' : ''}${arriving.value ? ' message-arriving' : ''}${panel.value ? ' message-panel-open' : ''}`}
+        aria-label={
+          streaming.value
+            ? chatText.speakernameIsResponding(String(speakerName.value))
+            : props.message.role === 'user'
+              ? commonText.you
+              : speakerName.value
+        }
+        data-message-id={streaming.value ? undefined : props.message.id}
+        onMouseup={selectQuote}
+        onKeyup={selectQuote}
+        tabindex={-1}
+      >
+        <div class="message-content">
+          {props.work && <WorkLabel work={props.work} />}
+          {run.value && (
+            <Suspense fallback={null}>
+              <ScheduleRunTrack run={run.value} />
+            </Suspense>
+          )}
+          {modelFailure && (
+            <ModelFailureCard
+              failure={modelFailure}
+              alternative={
+                props.modelRecovery?.alternative
+                  ? undefined
+                  : modelFailureAlternative(props.message.text)
+              }
+              onRetry={
+                props.modelRecovery?.tryAgain ??
+                (props.onRetry && !streaming.value ? props.onRetry : undefined)
+              }
+              useAlternative={props.modelRecovery?.alternative}
+              retryDisabled={props.answersDisabled || props.modelRecovery?.disabled}
             />
-          </Suspense>
-        )}
-        <div
-          className="message-row"
-          hidden={
-            run?.outcome === 'failed' ||
-            (run && message.text === scheduleRunText(run)) ||
-            Boolean(modelFailure) ||
-            Boolean(unexpectedError) ||
-            !hasBubbleContent
-          }
-        >
-          <div className={`message-bubble${!streaming && shownReaction ? ' has-reaction' : ''}`}>
+          )}
+          {unexpectedError && (
+            <Suspense fallback={null}>
+              <BugReportNotice
+                draftId={unexpectedError.draftId}
+                title={unexpectedError.title}
+                summary={unexpectedError.summary}
+                details={props.message.text}
+              />
+            </Suspense>
+          )}
+          <div
+            class="message-row"
+            hidden={
+              run.value?.outcome === 'failed' ||
+              (run.value && props.message.text === scheduleRunText(run.value)) ||
+              Boolean(modelFailure) ||
+              Boolean(unexpectedError) ||
+              !hasBubbleContent.value
+            }
+          >
             <div
-              className="message-body"
-              ref={messageBody}
-              onPointerDown={(event) => {
-                cancelHold();
-                if (
-                  !canOpenMenu ||
-                  panel ||
-                  !event.isPrimary ||
-                  event.button !== 0 ||
-                  !['touch', 'pen'].includes(event.pointerType) ||
-                  selectedText(articleElement.current) ||
-                  (event.target as HTMLElement).closest(
-                    'a,button,audio,video,input,textarea,select,[contenteditable="true"],[role="button"],.message-presentation,.message-attachments',
-                  )
-                )
-                  return;
-                const point = { x: event.clientX, y: event.clientY };
-                attachHoldListeners();
-                hold.current = {
-                  ...point,
-                  pointerId: event.pointerId,
-                  timer: setTimeout(() => {
-                    if (!selectedText(articleElement.current)) openMenu(point);
-                    cancelHold();
-                  }, 450),
-                };
-              }}
-              onPointerMove={(event) => {
-                const current = hold.current;
-                if (
-                  current &&
-                  (current.pointerId !== event.pointerId ||
-                    Math.hypot(event.clientX - current.x, event.clientY - current.y) > 10)
-                )
-                  cancelHold();
-              }}
-              onPointerLeave={cancelHold}
-              onContextMenu={(event) => {
-                if (
-                  !canOpenMenu ||
-                  selectedText(articleElement.current) ||
-                  (event.target as HTMLElement).closest(
-                    'a,button,audio,video,input,textarea,select,[contenteditable="true"],[role="button"],.message-presentation,.message-attachments',
-                  )
-                )
-                  return;
-                event.preventDefault();
-                openMenu(
-                  event.clientX || event.clientY
-                    ? { x: event.clientX, y: event.clientY }
-                    : undefined,
-                );
-              }}
+              class={`message-bubble${!streaming.value && shownReaction.value ? ' has-reaction' : ''}`}
             >
-              {visibleReply && <MessageQuote message={{ ...visibleReply, from: replyFrom }} />}
-              {cardText?.lead && (
-                <MessageText text={cardText.lead} connectedAppIds={connectedAppIds} />
-              )}
-              {pendingAudio && (
-                <div className="message-attachments">
-                  <AudioPlayer item={pendingAudio} />
-                </div>
-              )}
-              {message.role === 'user' && message.attachments.length > 0 && (
-                <MessageAttachments attachments={message.attachments} />
-              )}
-              {card === 'approval' ? (
-                <ApprovalChoiceCard
-                  approval={message.approval!}
-                  disabled={answersDisabled}
-                  onAnswer={onApprove}
-                  onStopTask={onStopTask}
-                  taskStopped={taskStopped}
-                >
-                  {cardTitle}
-                </ApprovalChoiceCard>
-              ) : card === 'choices' ? (
-                <AnswerChoices
-                  key={message.id}
-                  choices={message.answerChoices!}
-                  question={message}
-                  title={cardTitle}
-                  disabled={answersDisabled}
-                  onAnswer={onAnswer!}
-                  onDismiss={onDismiss}
-                />
-              ) : card === 'answered' ? (
-                <ChoiceAnswer
-                  choices={message.answerChoices!}
-                  answer={message.choiceAnswer!}
-                  title={cardTitle}
-                />
-              ) : (
-                shownText && (
-                  <MessageText
-                    text={shownText}
-                    connectedAppIds={connectedAppIds}
-                    handoff={!streaming && handoff}
-                    handoffPaused={handoffPaused}
-                    handoffTurnId={message.turnId ?? undefined}
-                    scheduleId={streaming ? undefined : message.scheduleId}
+              <div
+                class="message-body"
+                ref={messageBody}
+                onPointerdown={(event) => {
+                  cancelHold();
+                  if (
+                    !canOpenMenu.value ||
+                    panel.value ||
+                    !event.isPrimary ||
+                    event.button !== 0 ||
+                    !['touch', 'pen'].includes(event.pointerType) ||
+                    selectedText(articleElement.value) ||
+                    (event.target as HTMLElement).closest(
+                      'a,button,audio,video,input,textarea,select,[contenteditable="true"],[role="button"],.message-presentation,.message-attachments',
+                    )
+                  )
+                    return;
+                  const point = {
+                    x: event.clientX,
+                    y: event.clientY,
+                  };
+                  attachHoldListeners();
+                  hold.value = {
+                    ...point,
+                    pointerId: event.pointerId,
+                    timer: setTimeout(() => {
+                      if (!selectedText(articleElement.value)) openMenu(point);
+                      cancelHold();
+                    }, 450),
+                  };
+                }}
+                onPointermove={(event) => {
+                  const current = hold.value;
+                  if (
+                    current &&
+                    (current.pointerId !== event.pointerId ||
+                      Math.hypot(event.clientX - current.x, event.clientY - current.y) > 10)
+                  )
+                    cancelHold();
+                }}
+                onPointerleave={cancelHold}
+                onContextmenu={(event) => {
+                  if (
+                    !canOpenMenu.value ||
+                    selectedText(articleElement.value) ||
+                    (event.target as HTMLElement).closest(
+                      'a,button,audio,video,input,textarea,select,[contenteditable="true"],[role="button"],.message-presentation,.message-attachments',
+                    )
+                  )
+                    return;
+                  event.preventDefault();
+                  openMenu(
+                    event.clientX || event.clientY
+                      ? {
+                          x: event.clientX,
+                          y: event.clientY,
+                        }
+                      : undefined,
+                  );
+                }}
+              >
+                {visibleReply.value && (
+                  <MessageQuote
+                    message={{
+                      ...visibleReply.value,
+                      from: props.replyFrom,
+                    }}
                   />
-                )
-              )}
-              {message.role === 'assistant' &&
-                !streaming &&
-                message.presentation &&
-                (!outsideCard || cardInRow) &&
-                message.presentation.type !== 'apps' &&
-                message.presentation.type !== 'schedule-run' &&
-                !unexpectedError &&
-                (message.presentation.type === 'bug-report' ? (
-                  <Suspense fallback={null}>
-                    <BugReportCard
-                      key={message.presentation.draftId}
-                      draftId={message.presentation.draftId}
-                      title={message.presentation.title}
-                      summary={message.presentation.summary}
-                    />
-                  </Suspense>
+                )}
+                {cardText.value?.lead && (
+                  <MessageText text={cardText.value.lead} connectedAppIds={props.connectedAppIds} />
+                )}
+                {props.pendingAudio && (
+                  <div class="message-attachments">
+                    <AudioPlayer item={props.pendingAudio} />
+                  </div>
+                )}
+                {props.message.role === 'user' && props.message.attachments.length > 0 && (
+                  <MessageAttachments attachments={props.message.attachments} />
+                )}
+                {card.value === 'approval' ? (
+                  <ApprovalChoiceCard
+                    approval={props.message.approval!}
+                    disabled={props.answersDisabled}
+                    onAnswer={props.onApprove}
+                    onStopTask={props.onStopTask}
+                    taskStopped={props.taskStopped}
+                  >
+                    {cardTitle.value}
+                  </ApprovalChoiceCard>
+                ) : card.value === 'choices' ? (
+                  <AnswerChoices
+                    key={props.message.id}
+                    choices={props.message.answerChoices!}
+                    question={props.message}
+                    title={cardTitle.value}
+                    disabled={props.answersDisabled}
+                    onAnswer={props.onAnswer!}
+                    onDismiss={props.onDismiss}
+                  />
+                ) : card.value === 'answered' ? (
+                  <ChoiceAnswer
+                    choices={props.message.answerChoices!}
+                    answer={props.message.choiceAnswer!}
+                    title={cardTitle.value}
+                  />
                 ) : (
-                  <CardPickContext.Provider value={cardPick}>
-                    <MessagePresentation
-                      value={message.presentation}
-                      messageId={message.id}
-                      preferList={hasCardChoices}
-                      passed={message.passed}
-                      passDisabled={answersDisabled}
-                      onPass={onPass}
+                  shownText.value && (
+                    <MessageText
+                      text={shownText.value}
+                      connectedAppIds={props.connectedAppIds}
+                      handoff={!streaming.value && props.handoff}
+                      handoffPaused={props.handoffPaused}
+                      handoffTurnId={props.message.turnId ?? undefined}
+                      scheduleId={streaming.value ? undefined : props.message.scheduleId}
                     />
-                  </CardPickContext.Provider>
-                ))}
-              {message.role === 'assistant' && message.attachments.length > 0 && (
-                <MessageAttachments
-                  attachments={message.attachments.filter(
-                    (attachment) =>
-                      !message.presentation ||
-                      !presentationImages(message.presentation).some(
-                        (image) => image.artifactId === attachment.id,
-                      ),
+                  )
+                )}
+                {props.message.role === 'assistant' &&
+                  !streaming.value &&
+                  props.message.presentation &&
+                  (!outsideCard.value || cardInRow.value) &&
+                  props.message.presentation.type !== 'apps' &&
+                  props.message.presentation.type !== 'schedule-run' &&
+                  !unexpectedError &&
+                  (props.message.presentation.type === 'bug-report' ? (
+                    <Suspense fallback={null}>
+                      <BugReportCard
+                        key={props.message.presentation.draftId}
+                        draftId={props.message.presentation.draftId}
+                        title={props.message.presentation.title}
+                        summary={props.message.presentation.summary}
+                      />
+                    </Suspense>
+                  ) : (
+                    <CardPickContext.Provider value={cardPick.value}>
+                      <MessagePresentation
+                        value={props.message.presentation}
+                        messageId={props.message.id}
+                        preferList={hasCardChoices.value}
+                        passed={props.message.passed}
+                        passDisabled={props.answersDisabled}
+                        onPass={props.onPass}
+                      />
+                    </CardPickContext.Provider>
+                  ))}
+                {props.message.role === 'assistant' && props.message.attachments.length > 0 && (
+                  <MessageAttachments
+                    attachments={props.message.attachments.filter(
+                      (attachment) =>
+                        !props.message.presentation ||
+                        !presentationImages(props.message.presentation).some(
+                          (image) => image.artifactId === attachment.id,
+                        ),
+                    )}
+                  />
+                )}
+              </div>
+              {!streaming.value && (
+                <>
+                  {canOpenMenu.value && (
+                    <Tooltip content={chatText.moreMessageActions}>
+                      <button
+                        ref={menuTrigger}
+                        type="button"
+                        class="message-trigger message-menu-trigger"
+                        aria-label={chatText.moreMessageActions}
+                        aria-haspopup="menu"
+                        aria-expanded={
+                          panel.value?.kind === 'menu' ||
+                          (panel.value?.kind === 'reactions' && panel.value.fromMenu === true)
+                        }
+                        onClick={() => openMenu()}
+                        onKeydown={(event) => {
+                          if (
+                            event.key === 'ContextMenu' ||
+                            (event.shiftKey && event.key === 'F10')
+                          ) {
+                            event.preventDefault();
+                            openMenu();
+                          }
+                        }}
+                      >
+                        <Ellipsis size={17} aria-hidden="true" />
+                      </button>
+                    </Tooltip>
                   )}
-                />
+                  <Tooltip content={formatFullDateTime(props.message.createdAt, dateFormat.value)}>
+                    <time class="message-time" datetime={props.message.createdAt}>
+                      {formatTime(props.message.createdAt, dateFormat.value)}
+                    </time>
+                  </Tooltip>
+                  <div class="message-actions" role="group" aria-label={chatText.messageActions}>
+                    {props.onReply && (
+                      <Tooltip content={chatText.reply}>
+                        <button
+                          type="button"
+                          class="message-trigger message-reply-trigger"
+                          aria-label={chatText.replyToMessage}
+                          onClick={() => reply('button')}
+                        >
+                          <CornerUpLeft size={17} aria-hidden="true" />
+                        </button>
+                      </Tooltip>
+                    )}
+                    {props.message.role === 'assistant' && (
+                      <PopoverRoot
+                        open={panel.value?.kind === 'reactions'}
+                        onOpenChange={(next, details) => {
+                          if (next)
+                            openReactions(
+                              false,
+                              !(details.event instanceof MouseEvent) || details.event.detail === 0,
+                            );
+                          else {
+                            if (
+                              details.reason === 'outside-press' ||
+                              details.reason === 'focus-out'
+                            )
+                              reactionFocus.value = null;
+                            setPanel(null);
+                          }
+                        }}
+                      >
+                        <Tooltip content={chatText.react}>
+                          <Popover.Trigger
+                            render={
+                              <button
+                                type="button"
+                                class="message-trigger message-react-trigger"
+                                ref={pickerTrigger}
+                                aria-label={chatText.reactToMessage}
+                                disabled={reacting.value}
+                              />
+                            }
+                          >
+                            <SmilePlus size={17} aria-hidden="true" />
+                          </Popover.Trigger>
+                        </Tooltip>
+                        {panel.value?.kind === 'reactions' && (
+                          <Popover.Portal>
+                            <PopoverPositioner
+                              className="chat-emoji-positioner"
+                              anchor={
+                                panel.value?.kind === 'reactions' ? panel.value.anchor : undefined
+                              }
+                              align={
+                                panel.value?.kind === 'reactions' && panel.value.fromMenu
+                                  ? 'start'
+                                  : 'end'
+                              }
+                              sideOffset={4}
+                              collisionPadding={8}
+                            >
+                              <Popover.Popup
+                                class={`chat-emoji-popover${panel.value?.kind === 'reactions' && panel.value.expanded ? '' : ' is-compact'}`}
+                                aria-label={chatText.chooseAReaction}
+                                finalFocus={() => reactionFocus.value ?? false}
+                              >
+                                <ReactionPicker
+                                  expanded={
+                                    panel.value?.kind === 'reactions' && panel.value.expanded
+                                  }
+                                  keyboard={
+                                    panel.value?.kind === 'reactions' && panel.value.keyboard
+                                  }
+                                  selected={activeReaction}
+                                  onExpand={() =>
+                                    setPanel((current) =>
+                                      current?.kind === 'reactions'
+                                        ? {
+                                            ...current,
+                                            expanded: true,
+                                          }
+                                        : current,
+                                    )
+                                  }
+                                  onSelect={(emoji, name) =>
+                                    void react(
+                                      emoji,
+                                      panel.value?.kind === 'reactions' && panel.value.expanded
+                                        ? 'picker'
+                                        : 'quick',
+                                      name,
+                                    )
+                                  }
+                                />
+                              </Popover.Popup>
+                            </PopoverPositioner>
+                          </Popover.Portal>
+                        )}
+                      </PopoverRoot>
+                    )}
+                    {canCopy.value && (
+                      <Tooltip content={copied.value ? commonText.copied : chatText.copyMessage}>
+                        <button
+                          type="button"
+                          class="message-trigger message-copy-trigger"
+                          aria-label={copied.value ? chatText.messageCopied : chatText.copyMessage}
+                          onClick={() => void copy('button')}
+                        >
+                          {copied.value ? (
+                            <Check size={17} aria-hidden="true" />
+                          ) : (
+                            <Copy size={17} aria-hidden="true" />
+                          )}
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
+                  {activeReaction && props.message.role === 'assistant' ? (
+                    <Tooltip
+                      content={chatText.removeReaction(
+                        selectedName.value || reactionName(activeReaction),
+                      )}
+                      key={activeReaction}
+                    >
+                      <button
+                        type="button"
+                        class={reactionClass.value}
+                        disabled={reacting.value}
+                        onClick={() => void leave(activeReaction, 'pin')}
+                        aria-label={chatText.removeYourValueReaction(
+                          String(selectedName.value || reactionName(activeReaction)),
+                        )}
+                      >
+                        <span aria-hidden="true">{reactionEmoji(activeReaction)}</span>
+                      </button>
+                    </Tooltip>
+                  ) : (
+                    agentReaction.value && (
+                      <Tooltip
+                        content={chatText.nodReactedValue(reactionName(agentReaction.value))}
+                        key={agentReaction.value}
+                      >
+                        <span
+                          class={reactionClass.value}
+                          role="img"
+                          aria-label={chatText.nodReactedValue(
+                            String(reactionName(agentReaction.value)),
+                          )}
+                        >
+                          {agentReaction.value}
+                        </span>
+                      </Tooltip>
+                    )
+                  )}
+                </>
               )}
             </div>
-            {!streaming && (
-              <>
-                {canOpenMenu && (
-                  <Tooltip content="More message actions">
-                    <button
-                      ref={menuTrigger}
-                      type="button"
-                      className="message-trigger message-menu-trigger"
-                      aria-label="More message actions"
-                      aria-haspopup="menu"
-                      aria-expanded={
-                        panel?.kind === 'menu' ||
-                        (panel?.kind === 'reactions' && panel.fromMenu === true)
-                      }
-                      onClick={() => openMenu()}
-                      onKeyDown={(event) => {
-                        if (
-                          event.key === 'ContextMenu' ||
-                          (event.shiftKey && event.key === 'F10')
-                        ) {
-                          event.preventDefault();
-                          openMenu();
-                        }
-                      }}
-                    >
-                      <Ellipsis size={17} aria-hidden="true" />
-                    </button>
-                  </Tooltip>
-                )}
-                <Tooltip content={formatFullDateTime(message.createdAt, dateFormat)}>
-                  <time className="message-time" dateTime={message.createdAt}>
-                    {formatTime(message.createdAt, dateFormat)}
-                  </time>
-                </Tooltip>
-                <div className="message-actions" role="group" aria-label="Message actions">
-                  {onReply && (
-                    <Tooltip content="Reply">
-                      <button
-                        type="button"
-                        className="message-trigger message-reply-trigger"
-                        aria-label="Reply to message"
-                        onClick={() => reply('button')}
-                      >
-                        <CornerUpLeft size={17} aria-hidden="true" />
-                      </button>
-                    </Tooltip>
-                  )}
-                  {message.role === 'assistant' && (
-                    <PopoverRoot
-                      open={panel?.kind === 'reactions'}
-                      onOpenChange={(next, details) => {
-                        if (next)
-                          openReactions(
-                            false,
-                            !(details.event instanceof MouseEvent) || details.event.detail === 0,
-                          );
-                        else {
-                          if (details.reason === 'outside-press' || details.reason === 'focus-out')
-                            reactionFocus.current = null;
-                          setPanel(null);
-                        }
-                      }}
-                    >
-                      <Tooltip content="React">
-                        <Popover.Trigger
-                          render={
-                            <button
-                              type="button"
-                              className="message-trigger message-react-trigger"
-                              ref={pickerTrigger}
-                              aria-label="React to message"
-                              disabled={reacting}
-                            />
-                          }
-                        >
-                          <SmilePlus size={17} aria-hidden="true" />
-                        </Popover.Trigger>
-                      </Tooltip>
-                      <Popover.Portal>
-                        <PopoverPositioner
-                          className="chat-emoji-positioner"
-                          anchor={panel?.kind === 'reactions' ? panel.anchor : undefined}
-                          align={panel?.kind === 'reactions' && panel.fromMenu ? 'start' : 'end'}
-                          sideOffset={4}
-                          collisionPadding={8}
-                        >
-                          <Popover.Popup
-                            className={`chat-emoji-popover${panel?.kind === 'reactions' && panel.expanded ? '' : ' is-compact'}`}
-                            aria-label="Choose a reaction"
-                            finalFocus={() => reactionFocus.current ?? false}
-                          >
-                            <Suspense fallback={<Loading label="Loading emoji…" />}>
-                              <ReactionPicker
-                                expanded={panel?.kind === 'reactions' && panel.expanded}
-                                keyboard={panel?.kind === 'reactions' && panel.keyboard}
-                                selected={reaction}
-                                onExpand={() =>
-                                  setPanel((current) =>
-                                    current?.kind === 'reactions'
-                                      ? { ...current, expanded: true }
-                                      : current,
-                                  )
-                                }
-                                onSelect={(emoji, name) =>
-                                  void react(
-                                    emoji,
-                                    panel?.kind === 'reactions' && panel.expanded
-                                      ? 'picker'
-                                      : 'quick',
-                                    name,
-                                  )
-                                }
-                              />
-                            </Suspense>
-                          </Popover.Popup>
-                        </PopoverPositioner>
-                      </Popover.Portal>
-                    </PopoverRoot>
-                  )}
-                  {canCopy && (
-                    <Tooltip content={copied ? 'Copied' : 'Copy message'}>
-                      <button
-                        type="button"
-                        className="message-trigger message-copy-trigger"
-                        aria-label={copied ? 'Message copied' : 'Copy message'}
-                        onClick={() => void copy('button')}
-                      >
-                        {copied ? (
-                          <Check size={17} aria-hidden="true" />
-                        ) : (
-                          <Copy size={17} aria-hidden="true" />
-                        )}
-                      </button>
-                    </Tooltip>
-                  )}
-                </div>
-                {reaction && message.role === 'assistant' ? (
-                  <Tooltip
-                    content={`Your reaction: ${selectedName || reactionName(reaction)}. Click to remove`}
-                    key={reaction}
-                  >
-                    <button
-                      type="button"
-                      className={reactionClass}
-                      disabled={reacting}
-                      onClick={() => void leave(reaction, 'pin')}
-                      aria-label={`Remove your ${selectedName || reactionName(reaction)} reaction`}
-                    >
-                      <span aria-hidden="true">{reactionEmoji(reaction)}</span>
-                    </button>
-                  </Tooltip>
-                ) : (
-                  agentReaction && (
-                    <Tooltip
-                      content={`Nod reacted: ${reactionName(agentReaction)}`}
-                      key={agentReaction}
-                    >
-                      <span
-                        className={reactionClass}
-                        role="img"
-                        aria-label={`Nod reacted: ${reactionName(agentReaction)}`}
-                      >
-                        {agentReaction}
-                      </span>
-                    </Tooltip>
-                  )
-                )}
-              </>
-            )}
           </div>
-        </div>
-        {onRetry && !streaming && !modelFailure && (
-          <div className="message-retry">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={answersDisabled}
-              onClick={onRetry}
-            >
-              Retry
-            </Button>
-          </div>
-        )}
-        {task && <div className="message-task">{task}</div>}
-        {message.role === 'assistant' &&
-          !streaming &&
-          message.presentation &&
-          ((outsideCard && !cardInRow) || message.presentation.type === 'apps') && (
-            <CardPickContext.Provider value={cardPick}>
-              <MessagePresentation
-                value={message.presentation}
-                messageId={message.id}
-                preferList={hasCardChoices}
-                passed={message.passed}
-                passDisabled={answersDisabled}
-                onPass={onPass}
-              />
-            </CardPickContext.Provider>
-          )}
-        {message.role === 'assistant' && !streaming && message.approval?.fields && (
-          <ApprovalCard approval={message.approval} disabled={answersDisabled} onAnswer={onApprove}>
-            <ApprovalFields
-              fields={message.approval.fields}
-              body={message.approval.body}
-              bodyCut={message.approval.bodyCut}
-            />
-          </ApprovalCard>
-        )}
-        {message.role === 'assistant' && !streaming && codeRequest && <CodeRequestCard />}
-        {quote &&
-          onReply &&
-          createPortal(
-            <Button
-              ref={quoteButton}
-              type="button"
-              variant="outline"
-              size="sm"
-              className="selection-reply"
-              style={{ position: 'fixed', ...quotePoint, zIndex: 60 }}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => reply('button')}
-            >
-              <CornerUpLeft size={14} aria-hidden="true" />
-              Reply to selection
-            </Button>,
-            document.body,
-          )}
-        {error && <Notice>{error}</Notice>}
-        {copied && (
-          <span className="sr-only" role="status">
-            Copied
-          </span>
-        )}
-      </div>
-      {canOpenMenu && (
-        <Menu.Root {...menu.root}>
-          <ActionMenuPopup
-            menu={menu}
-            label="Message actions"
-            className="chat-message-menu"
-            anchor={(panel?.kind === 'menu' && panel.anchor) || menuTrigger}
-            align="start"
-            sideOffset={0}
-          >
-            {onReply && (
-              <ActionMenuItem onClick={() => reply('context_menu')}>
-                <CornerUpLeft size={16} aria-hidden="true" />
-                Reply
-              </ActionMenuItem>
-            )}
-            {message.role === 'assistant' && (
-              <ActionMenuItem
-                disabled={reacting}
-                onClick={(event) => openReactions(true, event.detail === 0)}
+          {props.onRetry && !streaming.value && !modelFailure && (
+            <div class="message-retry">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={props.answersDisabled}
+                onClick={props.onRetry}
               >
-                <SmilePlus size={16} aria-hidden="true" />
-                React
-              </ActionMenuItem>
+                {commonText.retry}
+              </Button>
+            </div>
+          )}
+          {props.task && <div class="message-task">{props.task}</div>}
+          {props.message.role === 'assistant' &&
+            !streaming.value &&
+            props.message.presentation &&
+            ((outsideCard.value && !cardInRow.value) ||
+              props.message.presentation.type === 'apps') && (
+              <CardPickContext.Provider value={cardPick.value}>
+                <MessagePresentation
+                  value={props.message.presentation}
+                  messageId={props.message.id}
+                  preferList={hasCardChoices.value}
+                  passed={props.message.passed}
+                  passDisabled={props.answersDisabled}
+                  onPass={props.onPass}
+                />
+              </CardPickContext.Provider>
             )}
-            {canCopy && (
-              <>
-                <ActionMenuItem onClick={() => void copy('context_menu')}>
-                  {copied ? (
-                    <Check size={16} aria-hidden="true" />
-                  ) : (
-                    <Copy size={16} aria-hidden="true" />
-                  )}
-                  Copy
+          {props.message.role === 'assistant' &&
+            !streaming.value &&
+            props.message.approval?.fields && (
+              <ApprovalCard
+                approval={props.message.approval}
+                disabled={props.answersDisabled}
+                onAnswer={props.onApprove}
+              >
+                <ApprovalFields
+                  fields={props.message.approval.fields}
+                  body={props.message.approval.body}
+                  bodyCut={props.message.approval.bodyCut}
+                />
+              </ApprovalCard>
+            )}
+          {props.message.role === 'assistant' && !streaming.value && props.codeRequest && (
+            <CodeRequestCard />
+          )}
+          {quote.value &&
+            props.onReply &&
+            teleport(
+              <Button
+                elementRef={quoteButton}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="selection-reply"
+                style={{
+                  position: 'fixed',
+                  ...quotePoint.value,
+                  zIndex: 60,
+                }}
+                onMousedown={(event) => event.preventDefault()}
+                onClick={() => reply('button')}
+              >
+                <CornerUpLeft size={14} aria-hidden="true" />
+                {chatText.replyToSelection}
+              </Button>,
+              document.body,
+            )}
+          {error.value && <Notice>{error.value}</Notice>}
+          {copied.value && (
+            <span class="sr-only" role="status">
+              {commonText.copied}
+            </span>
+          )}
+        </div>
+        {menuMounted.value && canOpenMenu.value && (
+          <Menu.Root {...menu.value.root}>
+            <ActionMenuPopup
+              menu={menu.value}
+              label={chatText.messageActions}
+              className="chat-message-menu"
+              anchor={(panel.value?.kind === 'menu' && panel.value.anchor) || menuTrigger}
+              align="start"
+              sideOffset={0}
+            >
+              {props.onReply && (
+                <ActionMenuItem onClick={() => reply('context_menu')}>
+                  <CornerUpLeft size={16} aria-hidden="true" />
+                  {chatText.reply}
                 </ActionMenuItem>
-                {!(panel?.kind === 'menu' && panel.compact) && (
-                  <ActionMenuItem onClick={() => void copy('context_menu', true)}>
-                    <Copy size={16} aria-hidden="true" />
-                    Copy Markdown
+              )}
+              {props.message.role === 'assistant' && (
+                <ActionMenuItem
+                  disabled={reacting.value}
+                  onClick={(event) => openReactions(true, event.detail === 0)}
+                >
+                  <SmilePlus size={16} aria-hidden="true" />
+                  {chatText.react}
+                </ActionMenuItem>
+              )}
+              {canCopy.value && (
+                <>
+                  <ActionMenuItem onClick={() => void copy('context_menu')}>
+                    {copied.value ? (
+                      <Check size={16} aria-hidden="true" />
+                    ) : (
+                      <Copy size={16} aria-hidden="true" />
+                    )}
+                    {commonText.copy}
                   </ActionMenuItem>
-                )}
-              </>
-            )}
-          </ActionMenuPopup>
-        </Menu.Root>
-      )}
-    </article>
-  );
+                  {!(panel.value?.kind === 'menu' && panel.value.compact) && (
+                    <ActionMenuItem onClick={() => void copy('context_menu', true)}>
+                      <Copy size={16} aria-hidden="true" />
+                      {chatText.copyMarkdown}
+                    </ActionMenuItem>
+                  )}
+                </>
+              )}
+            </ActionMenuPopup>
+          </Menu.Root>
+        )}
+      </article>
+    );
+  };
 });

@@ -21,6 +21,63 @@ Chat is the main work area. Tasks, schedules, apps, channels and the Vault suppo
 | Show a state with an icon or text, plus its color       | Let color alone carry a state or a safety decision      |
 | Keep statuses, tabs and navigation items clear controls | Style controls as marketing capsules                    |
 
+## Build a view
+
+Use Vue 3 and TypeScript for web and desktop views. First find a view that does the same job. Use its controls and layout. Keep the shared parts in `src/web`.
+
+| For this work                                           | Start here                                                             |
+| ------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Buttons, fields, search, selection, loading and notices | `design/ui.tsx`                                                        |
+| Dialogs, popovers and menus                             | `design/overlays.tsx` and `design/action-menu.tsx`                     |
+| Tabs, tooltips and search with a list of choices        | `design/tabs.tsx`, `design/tooltip.tsx` and `design/search-picker.tsx` |
+| Icons, keyboard controls and short notifications        | `design/icons.tsx` and `design/controls.tsx`                           |
+| Text that appears on the screen or in a screen reader   | `strings/common.ts` and the feature files in `strings/`                |
+| Color, type and spacing                                 | `theme.css` and the shared control styles                              |
+
+Only the design layer imports the n8n design system, Reka UI and Lucide. Nod uses n8n controls where they fit. The shared wrappers keep the size, focus style and theme consistent. If a control needs a new state, add a typed option to the shared control. Keep page data, API calls and feature rules out of this layer.
+
+Use a typed function for a view with no local state. Use `defineView` for a view that needs Vue state, a lifecycle hook or a slot. Read props in the render function or in `computed` so the view uses the latest values. This example goes in `src/web/components`.
+
+```tsx
+import { computed } from 'vue';
+import { Button } from '../design/ui';
+import { defineView } from '../lib/view';
+import { commonText } from '../strings/common';
+
+type SaveProps = {
+  busy: boolean;
+  onSave(): void;
+};
+
+export const SaveAction = defineView(function SaveAction(props: SaveProps) {
+  const label = computed(() => (props.busy ? commonText.saving : commonText.save));
+  return () => (
+    <Button type="button" disabled={props.busy} onClick={props.onSave}>
+      {label.value}
+    </Button>
+  );
+});
+```
+
+- Use a feature string for a specific action or message. Use a common string only when it has the same meaning in each view. Give a message with variables a function with typed parameters. Keep the full sentence together. Keep API values and user content separate from the catalog.
+- Use `Field` to connect the label and hint to a control. Give each icon button an accessible name. Use `onInput` to read text as it changes. Use `onChange` for a file selection.
+- Keep a request in the page or a composable in `hooks/`. Use `usePageData` for page reads. Pass a getter when the path can change. Stop timers, listeners and requests when the view closes. Discard results for a previous owner or record.
+- Check the loading, empty, error and ready states. Keep the service reason in errors and remove secrets. Render untrusted text as a child. Use `SandboxedFrame` for HTML artifacts.
+
+Run `pnpm run check` before you finish. The architecture check reports inline JSX text and labels, direct imports of design libraries outside the design layer, unsafe HTML attributes and literal CSS colors outside the theme. Also review text that comes from functions and data. The check cannot tell which values a person will see.
+
+## Keep startup small
+
+Create the contents of a tooltip or message menu when the person first opens it. Check that the first menu item gets focus and that Escape returns focus to the button.
+
+The Reka UI patch prevents a closed dialog from keeping its elements in memory. When you update Reka UI, test without the patch first. Open and close the feedback dialog many times. Run garbage collection and compare the element and listener counts after each group of checks. Remove the patch if the counts stay stable without it.
+
+Import n8n controls through `src/web/design/n8n.ts`. The web app and desktop launcher build this file first. This keeps unused editors, parsers and menus out of the controls. Nod supplies the icons through `design/icons.tsx`. The package patch keeps only the check, minus and spinner icons inside the n8n controls. Check these icons when you change the package version or add a control.
+
+Load a page and its styles when the page opens. See `pages/settings.ts`. Keep chat imports in `workspace.tsx` so the access, setup and payment screens can open without the editor. Keep the view and icon factories free of side effects. The build can remove calls that create unused controls.
+
+Run `pnpm run build`. The build counts each entry script and its static imports once, before compression. The limit is 625,000 bytes for the web app and 325,000 bytes for the desktop launcher. If a build exceeds a limit, check which imports added code. Also check the scripts that the browser loads when you open chat. A dynamic import can move the cost to that step.
+
 ## Color
 
 The palette lives in [`src/web/theme.css`](https://github.com/n8n-io/nod/blob/main/src/web/theme.css). Page styles use its variables. Don't add page-specific colors.
@@ -88,7 +145,7 @@ Leave 8 px before a file preview that follows reply text or an action card in th
 
 | Item               | Rule                                                                                                                                  |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Icon set           | [n8n icons](https://n8n-icons.vercel.app/) from `src/web/components/icons.tsx`; Lucide only where the set has no icon yet             |
+| Icon set           | [n8n icons](https://n8n-icons.vercel.app/) from `src/web/design/icons.tsx`; Lucide only where the set has no icon yet                 |
 | Icon sizes         | The 12 px drawing at 14 px and below, the 16 px drawing up to 18 px, scaled to 28 px for sidebar navigation; page titles have no icon |
 | Icon style         | Outline by default, Solid for the selected navigation item; neutral color, pink for selected navigation, state colors on status icons |
 | Connected services | Logos keep their official colors                                                                                                      |
@@ -100,6 +157,8 @@ The sidebar is 96 px wide when collapsed and 224 px when expanded. Keep its 44 p
 
 The sidebar toggle sits at the middle of its divider. Its rounded panel outline has a wider sidebar pane when open and a narrow inset when closed. Keep a 44 × 44 px target around the 32 × 32 px circular face. Reveal it near the edge after 120 ms, wait 300 ms before hiding it, and keep it visible through the sidebar transition. Keyboard focus and touch keep it available; reduced motion removes the animation and delays.
 
+In a landscape window up to 760 px wide, keep the navigation buttons in one row. Check that the chat and the message field stay visible at 200% zoom.
+
 ## Tooltips and shortcuts
 
 Use `Button`'s `title` and `shortcut` props for action hints. Wrap other controls in `Tooltip` to share the same surface, spacing, and keyboard hint style.
@@ -110,13 +169,15 @@ Use `isPrimaryModifier` for Command on macOS and Control on Windows and Linux. G
 
 ## Shared tabs and action menus
 
+Include the visible button label in its accessible name. For a menu with search, pass the search field to the `search` prop of `ActionMenuPopup`. This puts the field and the menu in one dialog. Only menu items go in the menu.
+
 Use `Tabs` for switching between related panels. Apps and workbook sheets use pills; Settings and diagnostics use the underline variant. The component owns selection, focus and arrow-key navigation. Pages own the content and can refuse a tab change while an edit needs saving. Keep page-specific tab styles to layout and spacing.
 
 Use `ActionMenu` for a button that opens a list of actions or choices. It shares menu spacing, selection, disabled states, keyboard navigation, dismissal and focus return. Menus that open from somewhere other than one button, such as the message, microphone and voice menus, build on `useActionMenu`, `ActionMenuPopup` and `ActionMenuItem` so they keep the same Tab, Escape and focus-return rules while adding their own context-click, recording, search and permission behavior.
 
-Use `ToggleGroup` and `Toggle` from `ui.tsx` for a row of pressed buttons, such as view switches and filters. Tab lands on the pressed button and the arrow keys move along the row. Use a Base UI `RadioGroup` only when choosing an option doesn't send or move on right away, since its arrow keys pick as they move.
+Use `ToggleGroup` and `Toggle` from `ui.tsx` for a row of pressed buttons, such as view switches and filters. Tab lands on the pressed button and the arrow keys move along the row. Use the shared `RadioGroup` only when selection does not submit the form or go to the next step. The arrow keys change the selection.
 
-Short confirmations that leave on their own, such as a saved schedule or sent feedback, use a Base UI `Toast` manager, so they pause while hovered or focused and F6 reaches them. Notices that stay until the person acts, such as desktop updates, remain status panels.
+Use `notifications` from `design/controls.tsx` for short confirmations, such as a saved schedule or sent feedback. F6 moves focus to the notice. The timer stops while the pointer or focus is on the notice. Use a status panel for a notice that stays until the person acts.
 
 Confirm a delete, disconnect, reset or discard with `AlertDialog` and `DialogContent` from `ui.tsx`. A click outside doesn't dismiss it, so the person answers with a button or Escape.
 

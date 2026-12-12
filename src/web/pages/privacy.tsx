@@ -1,69 +1,78 @@
-import { useEffect, useState } from 'react';
-import Markdown from 'react-markdown';
+import { commonText } from '../strings/common';
+import { settingsText } from '../strings/settings';
+import { setter, onMount, onChanges, defineView } from '../lib/view';
+import { shallowRef } from 'vue';
+import Markdown from '../components/markdown';
 import type { PrivacyNoticeResponse } from '../../shared/privacy';
 import { BrandMark } from '../components/brand';
-import { Button, Loading, Notice } from '../components/ui';
+import { Button, Loading, Notice } from '../design/ui';
+export const Privacy = defineView(function Privacy() {
+  const content = shallowRef<string | null>(null);
 
-export function Privacy() {
-  const [content, setContent] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
+  const loading = shallowRef(true);
+
+  const failed = shallowRef(false);
+
+  const attempt = shallowRef(0);
+  const setAttempt = setter(attempt);
+  onMount(() => {
     const previousTitle = document.title;
-    document.title = 'Privacy · Nod';
+    document.title = settingsText.privacyNod;
     return () => {
       document.title = previousTitle;
     };
-  }, []);
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setFailed(false);
-    void fetch('/api/privacy', {
-      signal: controller.signal,
-      credentials: 'omit',
-      cache: 'no-store',
-    })
-      .then(async (response) => {
-        if (!response.ok) throw new Error();
-        const result = (await response.json()) as PrivacyNoticeResponse;
-        if (!result || (result.content !== null && typeof result.content !== 'string'))
-          throw new Error();
-        if (!controller.signal.aborted) setContent(result.content);
+  });
+  onChanges(
+    () => [attempt.value],
+    () => {
+      const controller = new AbortController();
+      loading.value = true;
+      failed.value = false;
+      void fetch('/api/privacy', {
+        signal: controller.signal,
+        credentials: 'omit',
+        cache: 'no-store',
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false);
-      });
-    return () => controller.abort();
-  }, [attempt]);
-  return (
-    <main className="privacy-page">
-      <header className="privacy-header">
-        <a className="privacy-brand" href="/" aria-label="Nod home">
+        .then(async (response) => {
+          if (!response.ok) throw new Error();
+          const result = (await response.json()) as PrivacyNoticeResponse;
+          if (!result || (result.content !== null && typeof result.content !== 'string'))
+            throw new Error();
+          if (!controller.signal.aborted) content.value = result.content;
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) failed.value = true;
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) loading.value = false;
+        });
+      return () => controller.abort();
+    },
+  );
+  return () => (
+    <main class="privacy-page">
+      <header class="privacy-header">
+        <a class="privacy-brand" href="/" aria-label={commonText.nodHome}>
           <BrandMark />
-          <span>Nod</span>
+          <span>{commonText.nod}</span>
         </a>
-        <a className="privacy-back" href="/">
-          Back to Nod
+        <a class="privacy-back" href="/">
+          {commonText.backToNod}
         </a>
       </header>
-      <article className="privacy-document">
-        <h1>Privacy</h1>
-        {loading ? (
-          <Loading label="Loading privacy notice…" />
-        ) : failed ? (
-          <div className="privacy-unavailable">
-            <Notice>The privacy notice could not be loaded.</Notice>
+      <article class="privacy-document">
+        <h1>{settingsText.privacy}</h1>
+        {loading.value ? (
+          <Loading label={settingsText.loadingPrivacyNotice} />
+        ) : failed.value ? (
+          <div class="privacy-unavailable">
+            <Notice>{settingsText.thePrivacyNoticeCouldNotBeLoaded}</Notice>
             <Button variant="outline" onClick={() => setAttempt((value) => value + 1)}>
-              Try again
+              {commonText.tryAgain}
             </Button>
           </div>
-        ) : content ? (
-          <div className="privacy-content">
+        ) : content.value ? (
+          <div class="privacy-content">
             <Markdown
               skipHtml
               allowedElements={[
@@ -90,13 +99,13 @@ export function Privacy() {
                 ),
               }}
             >
-              {content}
+              {content.value}
             </Markdown>
           </div>
         ) : (
-          <p className="privacy-empty">A privacy notice has not been published here yet.</p>
+          <p class="privacy-empty">{settingsText.aPrivacyNoticeHasNotBeenPublished}</p>
         )}
       </article>
     </main>
   );
-}
+});

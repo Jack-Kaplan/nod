@@ -1,21 +1,34 @@
-import type { ReactNode } from 'react';
-import Markdown from 'react-markdown';
+import { chatText } from '../strings/chat';
+import { commonText } from '../strings/common';
+import { defineView } from '../lib/view';
+import { type VNodeChild } from 'vue';
+import Markdown from './markdown';
 import type { Schedule, Task } from '../../shared/contracts';
 import { taskHeadline, taskLabels } from '../../shared/task-status';
 import { usePageData } from '../hooks/use-page-data';
 import { useDateFormat } from '../lib/date-format';
 import { scheduleDate, scheduleLabel } from '../lib/schedules';
 import { schedulesPath } from '../lib/schedule-reconciliation';
-import { CalendarClock, Check, ChevronRight, ListChecks } from './icons';
+import { CalendarClock, Check, ChevronRight, ListChecks } from '../design/icons';
 import { newPlanPrompt } from './plan-controls';
-import { Loading, Notice } from './ui';
-
+import { Loading, Notice } from '../design/ui';
 export type WorkView =
-  | { kind: 'tasks' }
-  | { kind: 'task'; id: string; back?: WorkView }
-  | { kind: 'schedules' }
-  | { kind: 'schedule'; id: string; back?: WorkView };
-
+  | {
+      kind: 'tasks';
+    }
+  | {
+      kind: 'task';
+      id: string;
+      back?: WorkView;
+    }
+  | {
+      kind: 'schedules';
+    }
+  | {
+      kind: 'schedule';
+      id: string;
+      back?: WorkView;
+    };
 const closed = (task: Task) => task.status === 'done' || task.status === 'cancelled';
 const rank = (task: Task) =>
   task.status === 'needs_you'
@@ -26,14 +39,12 @@ const rank = (task: Task) =>
         ? 2
         : 3;
 const shown = 3;
-
 function today(value: string | null) {
   if (!value) return false;
   const day = new Date(value);
   const now = new Date();
   return day.toDateString() === now.toDateString();
 }
-
 export function sortWork(tasks: Task[], botId?: string) {
   const own = tasks.filter((task) => (botId ? task.botId === botId : !task.botId));
   const open = own
@@ -42,25 +53,29 @@ export function sortWork(tasks: Task[], botId?: string) {
   const done = own
     .filter(closed)
     .sort((a, b) => (b.closedAt ?? '').localeCompare(a.closedAt ?? ''));
-  return { open, done, doneToday: done.filter((task) => today(task.closedAt)) };
+  return {
+    open,
+    done,
+    doneToday: done.filter((task) => today(task.closedAt)),
+  };
 }
-
 export function sortSchedules(schedules: Schedule[], botId?: string) {
   const own = schedules.filter((item) => (botId ? item.botId === botId : !item.botId));
   const upcoming = own
     .filter((item) => item.enabled && item.nextRun)
     .sort((a, b) => a.nextRun!.localeCompare(b.nextRun!) || a.id.localeCompare(b.id));
-  return { upcoming, inactive: own.filter((item) => !upcoming.includes(item)) };
+  return {
+    upcoming,
+    inactive: own.filter((item) => !upcoming.includes(item)),
+  };
 }
-
 export function StatusPill({ task }: { task: Task }) {
   return (
-    <span className="work-pill" data-status={task.status}>
+    <span class="work-pill" data-status={task.status}>
       {taskLabels[task.status]}
     </span>
   );
 }
-
 export function WorkRow({
   title,
   line,
@@ -69,15 +84,15 @@ export function WorkRow({
 }: {
   title: string;
   line: string;
-  end?: ReactNode;
+  end?: VNodeChild;
   onOpen(): void;
 }) {
   return (
-    <button type="button" className="work-row" onClick={onOpen}>
-      <span className="work-row-text">
-        <span className="work-row-title">{title}</span>
+    <button type="button" class="work-row" onClick={onOpen}>
+      <span class="work-row-text">
+        <span class="work-row-title">{title}</span>
         {line && (
-          <span className="work-row-line">
+          <span class="work-row-line">
             <Markdown allowedElements={[]} unwrapDisallowed>
               {line}
             </Markdown>
@@ -89,62 +104,55 @@ export function WorkRow({
     </button>
   );
 }
-
-export function scheduleWhen(schedule: Schedule, dateFormat: ReturnType<typeof useDateFormat>) {
+export function scheduleWhen(
+  schedule: Schedule,
+  dateFormat: ReturnType<typeof useDateFormat>['value'],
+) {
   const timing = scheduleTiming(schedule, dateFormat);
   return schedule.enabled && schedule.nextRun
     ? `${timing} · next ${scheduleDate(schedule.nextRun, schedule.timeZone, dateFormat)}`
     : timing;
 }
-
-function scheduleTiming(schedule: Schedule, dateFormat: ReturnType<typeof useDateFormat>) {
+function scheduleTiming(schedule: Schedule, dateFormat: ReturnType<typeof useDateFormat>['value']) {
   const timing =
     schedule.kind === 'once'
       ? schedule.runAt
         ? scheduleDate(schedule.runAt, schedule.timeZone, dateFormat)
-        : 'One time'
+        : chatText.oneTime
       : scheduleLabel(schedule.cron ?? '', dateFormat);
   return schedule.enabled ? timing : `Paused · ${timing}`;
 }
-
 function EmptyCard({
   icon,
   title,
   text,
   onClick,
 }: {
-  icon: ReactNode;
+  icon: VNodeChild;
   title: string;
   text: string;
   onClick?(): void;
 }) {
   const body = (
     <>
-      <span className="work-empty-icon" aria-hidden="true">
+      <span class="work-empty-icon" aria-hidden="true">
         {icon}
       </span>
-      <span className="work-row-text">
-        <span className="work-row-title">{title}</span>
-        <span className="work-empty-text">{text}</span>
+      <span class="work-row-text">
+        <span class="work-row-title">{title}</span>
+        <span class="work-empty-text">{text}</span>
       </span>
     </>
   );
   return onClick ? (
-    <button type="button" className="work-empty" onClick={onClick}>
+    <button type="button" class="work-empty" onClick={onClick}>
       {body}
     </button>
   ) : (
-    <div className="work-empty">{body}</div>
+    <div class="work-empty">{body}</div>
   );
 }
-
-export function PanelWork({
-  botId,
-  name,
-  tasks,
-  onOpen,
-  onAsk,
-}: {
+export const PanelWork = defineView(function PanelWork(props: {
   botId?: string;
   name: string;
   tasks: Task[];
@@ -153,102 +161,145 @@ export function PanelWork({
 }) {
   const dateFormat = useDateFormat();
   const schedules = usePageData<Schedule[]>(schedulesPath);
-  const work = sortWork(tasks, botId);
-  const plans = sortSchedules(schedules.data ?? [], botId);
-  const allPlans = [...plans.upcoming, ...plans.inactive];
-  const more = work.open.length - shown;
-  return (
-    <>
-      <section className="work-section" aria-label="Tasks">
-        <div className="work-section-head">
-          <h3>Tasks</h3>
-          {(work.open.length > 0 || work.done.length > 0) && (
-            <button
-              type="button"
-              className="work-section-link"
-              onClick={() => onOpen({ kind: 'tasks' })}
-            >
-              See all
-            </button>
-          )}
-        </div>
-        {work.open.length > 0 ? (
-          <div className="work-card">
-            {work.open.slice(0, shown).map((task) => (
-              <WorkRow
-                key={task.id}
-                title={task.title}
-                line={taskHeadline(task)}
-                end={<StatusPill task={task} />}
-                onOpen={() => onOpen({ kind: 'task', id: task.id })}
-              />
-            ))}
-            {more > 0 && (
-              <button type="button" className="work-more" onClick={() => onOpen({ kind: 'tasks' })}>
-                {more} more open
-                <ChevronRight size={14} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        ) : (
-          <EmptyCard
-            icon={<ListChecks size={16} />}
-            title={work.done.length ? 'Nothing running' : 'No tasks yet'}
-            text={`Bigger jobs like research or a booking run here while you chat. ${name} asks when it needs you.`}
-          />
-        )}
-        {work.doneToday.length > 0 && (
-          <button type="button" className="work-done" onClick={() => onOpen({ kind: 'tasks' })}>
-            <Check size={14} aria-hidden="true" />
-            {work.doneToday.length} done today
-          </button>
-        )}
-      </section>
-      <section className="work-section" aria-label="Scheduled">
-        <div className="work-section-head">
-          <h3>Scheduled</h3>
-          <button
-            type="button"
-            className="work-section-link"
-            onClick={() => onOpen({ kind: 'schedules' })}
-          >
-            Manage
-          </button>
-        </div>
-        {schedules.error && !schedules.data ? (
-          <Notice kind="error">{schedules.error}</Notice>
-        ) : schedules.loading && !schedules.data ? (
-          <Loading label="Loading scheduled tasks…" />
-        ) : allPlans.length > 0 ? (
-          <div className="work-card">
-            {allPlans.slice(0, shown).map((item) => (
-              <WorkRow
-                key={item.id}
-                title={item.title}
-                line={scheduleTiming(item, dateFormat)}
-                onOpen={() => onOpen({ kind: 'schedule', id: item.id })}
-              />
-            ))}
-            {allPlans.length > shown && (
+  return () => {
+    const work = sortWork(props.tasks, props.botId);
+    const plans = sortSchedules(schedules.value.data ?? [], props.botId);
+    const allPlans = [...plans.upcoming, ...plans.inactive];
+    const more = work.open.length - shown;
+    return (
+      <>
+        <section class="work-section" aria-label={chatText.tasks}>
+          <div class="work-section-head">
+            <h3>{chatText.tasks}</h3>
+            {(work.open.length > 0 || work.done.length > 0) && (
               <button
                 type="button"
-                className="work-more"
-                onClick={() => onOpen({ kind: 'schedules' })}
+                class="work-section-link"
+                onClick={() =>
+                  props.onOpen({
+                    kind: 'tasks',
+                  })
+                }
               >
-                Show all {allPlans.length}
-                <ChevronRight size={14} aria-hidden="true" />
+                {chatText.seeAll}
               </button>
             )}
           </div>
-        ) : (
-          <EmptyCard
-            icon={<CalendarClock size={16} />}
-            title="Create your first schedule"
-            text={`${name} can do something for you every day or week.`}
-            onClick={() => onAsk(newPlanPrompt)}
-          />
-        )}
-      </section>
-    </>
-  );
-}
+          {work.open.length > 0 ? (
+            <div class="work-card">
+              {work.open.slice(0, shown).map((task) => (
+                <WorkRow
+                  key={task.id}
+                  title={task.title}
+                  line={taskHeadline(task)}
+                  end={<StatusPill task={task} />}
+                  onOpen={() =>
+                    props.onOpen({
+                      kind: 'task',
+                      id: task.id,
+                    })
+                  }
+                />
+              ))}
+              {more > 0 && (
+                <button
+                  type="button"
+                  class="work-more"
+                  onClick={() =>
+                    props.onOpen({
+                      kind: 'tasks',
+                    })
+                  }
+                >
+                  {more}
+                  {chatText.moreOpen}
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <EmptyCard
+              icon={<ListChecks size={16} />}
+              title={work.done.length ? chatText.nothingRunning : chatText.noTasksYet}
+              text={`Bigger jobs like research or a booking run here while you chat. ${props.name} asks when it needs you.`}
+            />
+          )}
+          {work.doneToday.length > 0 && (
+            <button
+              type="button"
+              class="work-done"
+              onClick={() =>
+                props.onOpen({
+                  kind: 'tasks',
+                })
+              }
+            >
+              <Check size={14} aria-hidden="true" />
+              {work.doneToday.length}
+              {chatText.doneToday}
+            </button>
+          )}
+        </section>
+        <section class="work-section" aria-label={commonText.scheduled}>
+          <div class="work-section-head">
+            <h3>{commonText.scheduled}</h3>
+            <button
+              type="button"
+              class="work-section-link"
+              onClick={() =>
+                props.onOpen({
+                  kind: 'schedules',
+                })
+              }
+            >
+              {commonText.manage}
+            </button>
+          </div>
+          {schedules.value.error && !schedules.value.data ? (
+            <Notice kind="error">{schedules.value.error}</Notice>
+          ) : schedules.value.loading && !schedules.value.data ? (
+            <Loading label={chatText.loadingScheduledTasks} />
+          ) : allPlans.length > 0 ? (
+            <div class="work-card">
+              {allPlans.slice(0, shown).map((item) => (
+                <WorkRow
+                  key={item.id}
+                  title={item.title}
+                  line={scheduleTiming(item, dateFormat.value)}
+                  onOpen={() =>
+                    props.onOpen({
+                      kind: 'schedule',
+                      id: item.id,
+                    })
+                  }
+                />
+              ))}
+              {allPlans.length > shown && (
+                <button
+                  type="button"
+                  class="work-more"
+                  onClick={() =>
+                    props.onOpen({
+                      kind: 'schedules',
+                    })
+                  }
+                >
+                  {chatText.showAll}
+                  {allPlans.length}
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <EmptyCard
+              icon={<CalendarClock size={16} />}
+              title={commonText.createYourFirstSchedule}
+              text={`${props.name} can do something for you every day or week.`}
+              onClick={() => props.onAsk(newPlanPrompt)}
+            />
+          )}
+        </section>
+      </>
+    );
+  };
+});

@@ -1,36 +1,41 @@
-import { useState } from 'react';
+import { commonText } from '../strings/common';
+import { workspaceText } from '../strings/workspace';
+import { defineView } from '../lib/view';
+import { shallowRef } from 'vue';
 import {
   changedLines,
   skillDescriptionChars,
   skillTitle,
   type AddedSkillPreview,
 } from '../../shared/memory';
-import { cn } from '../lib/utils';
-import { ChevronDown, FileCode } from './icons';
-import { Notice } from './ui';
-
+import { clsx as cn } from 'clsx';
+import { ChevronDown, FileCode } from '../design/icons';
+import { Notice } from '../design/ui';
 const skillSource = (source: string) => (/^(~\/|https?:)/.test(source) ? `From ${source}` : source);
+const SkillDescription = defineView(function SkillDescription(props: { text: string }) {
+  const open = shallowRef(false);
 
-function SkillDescription({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  const long = text.length > skillDescriptionChars;
-  return (
-    <div className="memory-skill-quote">
-      <p className={cn(long && !open && 'memory-skill-description')}>{text}</p>
-      {long && (
-        <button
-          type="button"
-          className="memory-skill-more"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          {open ? 'Show less' : 'Show more'}
-        </button>
-      )}
-    </div>
-  );
-}
-
+  return () => {
+    const long = props.text.length > skillDescriptionChars;
+    return (
+      <div class="memory-skill-quote">
+        <p class={cn(long && !open.value && 'memory-skill-description')}>{props.text}</p>
+        {long && (
+          <button
+            type="button"
+            class="memory-skill-more"
+            aria-expanded={open.value}
+            onClick={() => {
+              open.value = !open.value;
+            }}
+          >
+            {open.value ? commonText.showLess : commonText.showMore}
+          </button>
+        )}
+      </div>
+    );
+  };
+});
 export function SkillHeader({
   name,
   description,
@@ -48,15 +53,14 @@ export function SkillHeader({
   ];
   return (
     <>
-      <div className="memory-skill-head">
-        <h4 className="memory-text">{skillTitle(name)}</h4>
-        {meta.length > 0 && <p className="memory-skill-meta">{meta.join(' · ')}</p>}
+      <div class="memory-skill-head">
+        <h4 class="memory-text">{skillTitle(name)}</h4>
+        {meta.length > 0 && <p class="memory-skill-meta">{meta.join(' · ')}</p>}
       </div>
       <SkillDescription text={description} />
     </>
   );
 }
-
 export function SkillBody({
   text,
   label = 'SKILL.md',
@@ -67,26 +71,26 @@ export function SkillBody({
   open?: boolean;
 }) {
   return (
-    <details className="memory-skill-file" open={open}>
+    <details class="memory-skill-file" open={open}>
       <summary>
-        <span className="memory-skill-file-name">
+        <span class="memory-skill-file-name">
           <FileCode size={14} aria-hidden="true" />
           <span translate="no">{label}</span> · {text.length.toLocaleString()}
-          {'\u00a0'}characters
+          {'\u00a0'}
+          {workspaceText.characters}
         </span>
-        <span className="memory-skill-file-toggle">
-          <span className="memory-skill-file-view">View</span>
-          <span className="memory-skill-file-hide">Hide</span>
+        <span class="memory-skill-file-toggle">
+          <span class="memory-skill-file-view">{commonText.view}</span>
+          <span class="memory-skill-file-hide">{commonText.hide}</span>
           <ChevronDown size={14} aria-hidden="true" />
         </span>
       </summary>
-      <pre className="memory-skill-code" translate="no">
+      <pre class="memory-skill-code" translate="no">
         {text}
       </pre>
     </details>
   );
 }
-
 export function AddedSkillReview({
   preview,
   source = true,
@@ -105,25 +109,26 @@ export function AddedSkillReview({
         leftOut={preview.leftOut}
       />
       {replaces && (
-        <div className="memory-skill-changes">
-          <p className="memory-meta">
+        <div class="memory-skill-changes">
+          <p class="memory-meta">
             {replaces.source === preview.source
-              ? 'This replaces the skill you added. What changed:'
-              : `This replaces the skill you added from ${replaces.source}. What changed:`}
+              ? workspaceText.thisReplacesTheSkillYouAddedWhat
+              : workspaceText.thisReplacesTheSkillYouAddedFrom(String(replaces.source))}
           </p>
           {replaces.description !== preview.description && (
-            <p className="memory-meta">When to use it was: {replaces.description}</p>
+            <p class="memory-meta">
+              {workspaceText.whenToUseItWas}
+              {replaces.description}
+            </p>
           )}
           {replaces.body !== preview.body &&
             (diff === null ? (
-              <p className="memory-meta">
-                This skill is too long to list changed lines. Check the new version below.
-              </p>
+              <p class="memory-meta">{workspaceText.thisSkillIsTooLongToList}</p>
             ) : (
               diff.length > 0 && (
-                <pre className="memory-skill-body">
+                <pre class="memory-skill-body">
                   {diff.map((line, index) => (
-                    <span key={index} className={`memory-skill-${line.kind}`}>
+                    <span key={index} class={`memory-skill-${line.kind}`}>
                       {line.kind === 'added' ? '+ ' : '− '}
                       {line.text}
                       {'\n'}
@@ -138,18 +143,16 @@ export function AddedSkillReview({
         <Notice key={warning}>{warning}</Notice>
       ))}
       {preview.notes.map((note) => (
-        <p key={note} className="memory-skill-meta">
+        <p key={note} class="memory-skill-meta">
           {note}
         </p>
       ))}
       <SkillBody
         text={preview.body}
-        label={replaces ? 'New SKILL.md' : 'SKILL.md'}
+        label={replaces ? workspaceText.newSkillMd : workspaceText.skillMd}
         open={preview.warnings.length > 0}
       />
-      <p className="memory-skill-meta">
-        Nod reads it before a matching task and can’t act on it without your OK.
-      </p>
+      <p class="memory-skill-meta">{workspaceText.nodReadsItBeforeAMatchingTask}</p>
     </>
   );
 }

@@ -6007,11 +6007,11 @@ test('runtime fingerprints cover the locked packages and every source the images
     ['agent-browser', true],
     ['@esbuild/linux-arm64', true],
     ['posthog-node', false],
-    ['react', false],
+    ['vue', false],
   ]) {
     const entry = new RegExp(
       `^( {2}'?${name.replaceAll('/', '\\/')}@[^:\\s]+'?:\\n {4}resolution: \\{integrity: )\\S+\\}`,
-      'm',
+      'gm',
     );
     assert.match(lockSource, entry, name);
     await writeFile(lockPath, lockSource.replace(entry, '$1sha512-synthetic}'));

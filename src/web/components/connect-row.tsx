@@ -1,67 +1,76 @@
-import type { HTMLAttributes, ReactNode } from 'react';
+import { appsText } from '../strings/apps';
+import { commonText } from '../strings/common';
+import { defineView } from '../lib/view';
+import { computed, type VNodeChild, type HTMLAttributes } from 'vue';
 import type { useAppSignIn } from '../hooks/use-app-sign-in';
 import { desktopLinksAvailable } from '../lib/desktop';
-import { cn } from '../lib/utils';
-import { Button } from './ui';
-
-type SignIn = ReturnType<typeof useAppSignIn>;
-
-export function ConnectRow({
-  logo,
-  name,
-  details,
-  error,
-  actions,
-  className,
-  children,
-  ...props
-}: Omit<HTMLAttributes<HTMLDivElement>, 'children'> & {
-  logo: ReactNode;
-  name: ReactNode;
-  details?: ReactNode[];
-  error?: string;
-  actions: ReactNode;
-  children?: ReactNode;
-}) {
-  return (
-    <div className={cn('connect-row', className)} {...props}>
-      {logo}
-      <div className="connect-row-identity">
-        <span className="connect-row-name">{name}</span>
-        {details?.map((detail, index) => (
-          <span key={index} className="connect-row-detail">
-            {detail}
-          </span>
-        ))}
-        {error && (
-          <p role="alert" className="connect-row-error" data-analytics-private>
-            {error}
-          </p>
-        )}
+import { clsx as cn } from 'clsx';
+import { Button } from '../design/ui';
+type SignIn = ReturnType<typeof useAppSignIn>['value'];
+export const ConnectRow = defineView(function ConnectRow(
+  inputProps: Omit<HTMLAttributes, 'children'> & {
+    className?: string;
+    logo: VNodeChild;
+    name: VNodeChild;
+    details?: VNodeChild[];
+    error?: string;
+    actions: VNodeChild;
+    children?: VNodeChild;
+  },
+  renderSlotContent,
+) {
+  const props = computed(() => {
+    const {
+      logo: _logo,
+      name: _name,
+      details: _details,
+      error: _error,
+      actions: _actions,
+      className: _className,
+      children: _children,
+      ...props
+    } = inputProps;
+    return props;
+  });
+  return () => {
+    return (
+      <div class={cn('connect-row', inputProps.className)} {...props.value}>
+        {inputProps.logo}
+        <div class="connect-row-identity">
+          <span class="connect-row-name">{inputProps.name}</span>
+          {inputProps.details?.map((detail, index) => (
+            <span key={index} class="connect-row-detail">
+              {detail}
+            </span>
+          ))}
+          {inputProps.error && (
+            <p role="alert" class="connect-row-error" data-analytics-private>
+              {inputProps.error}
+            </p>
+          )}
+        </div>
+        {inputProps.actions}
+        {renderSlotContent()}
       </div>
-      {actions}
-      {children}
-    </div>
-  );
-}
-
+    );
+  };
+});
 export function signInIssue(signIn: SignIn) {
-  return signIn.pending && signIn.pollFailing ? 'Can’t check sign-in right now.' : '';
+  return signIn.pending && signIn.pollFailing ? appsText.cantCheckSignInRightNow : '';
 }
-
 export function SignInActions({ signIn, onRestart }: { signIn: SignIn; onRestart(): void }) {
   const recovery = signIn.stale || signIn.pollFailing;
   return (
-    <div className="connect-row-actions" data-recovery={recovery ? true : undefined}>
-      <span className="sr-only" role="status">
-        {signIn.pending === 'opening' ? 'Opening sign-in…' : 'Waiting for sign-in…'}
+    <div class="connect-row-actions" data-recovery={recovery ? true : undefined}>
+      <span class="sr-only" role="status">
+        {signIn.pending === 'opening' ? appsText.openingSignIn : appsText.waitingForSignIn2}
       </span>
       <Button variant="ghost" size="sm" onClick={signIn.cancel}>
-        Cancel
+        {commonText.cancel}
       </Button>
       {recovery ? (
         <Button variant="secondary" size="sm" onClick={onRestart}>
-          Start again
+          {commonText.startAgain}
         </Button>
       ) : signIn.pending === 'waiting' &&
         signIn.signInUrl &&
@@ -95,11 +104,11 @@ export function SignInActions({ signIn, onRestart }: { signIn: SignIn; onRestart
             />
           }
         >
-          Open sign-in
+          {commonText.openSignIn}
         </Button>
       ) : (
         <Button variant="secondary" size="sm" disabled>
-          Connecting…
+          {commonText.connecting}
         </Button>
       )}
     </div>
