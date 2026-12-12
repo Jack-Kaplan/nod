@@ -119,6 +119,38 @@ test(
         if (!controller.signal.aborted) throw error;
       });
       await waitFor(() => wire.some((event) => event.type === 'refresh'));
+      const signIn = await app.inject({
+        method: 'POST',
+        url: '/api/access',
+        headers: { host: headers.host, 'content-type': 'application/json' },
+        payload: JSON.stringify({ key: await accessKey(dataRoot) }),
+      });
+      const deviceHeaders = {
+        host: headers.host,
+        cookie: String(signIn.headers['set-cookie']).split(';')[0],
+      };
+      const { currentDeviceId } = (
+        await app.inject({ url: '/api/devices', headers: deviceHeaders })
+      ).json() as { currentDeviceId: string };
+      const deviceStream = await new Promise<IncomingMessage>((resolve, reject) => {
+        get(`${origin}/api/events`, { headers: deviceHeaders }, resolve).on('error', reject);
+      });
+      t.after(() => deviceStream.destroy());
+      let deviceStreamClosed = false;
+      deviceStream
+        .once('close', () => {
+          deviceStreamClosed = true;
+        })
+        .on('error', () => {})
+        .resume();
+      const revoked = await app.inject({
+        method: 'DELETE',
+        url: `/api/devices/${currentDeviceId}`,
+        headers,
+      });
+      assert.equal(revoked.statusCode, 204);
+      await waitFor(() => deviceStreamClosed);
+      assert.equal(response.destroyed, false);
       const modes = [
         { channel: 'telegram:account_one:sender_one', source: 'user', marker: 'telegram-one' },
         { channel: 'telegram:account_two:sender_two', source: 'user', marker: 'telegram-two' },

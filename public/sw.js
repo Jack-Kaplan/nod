@@ -118,23 +118,6 @@
             else if ('clearAppBadge' in self.navigator) await self.navigator.clearAppBadge();
           } catch {}
         }
-        if (tag !== 'nod-test') {
-          const clients = await self.clients.matchAll({
-            type: 'window',
-            includeUncontrolled: true,
-          });
-          const targetPath = new URL(route, self.location.origin).pathname;
-          const focusedOnTarget = clients.some((client) => {
-            if (!client.focused) return false;
-            try {
-              const clientUrl = new URL(client.url);
-              return clientUrl.origin === self.location.origin && clientUrl.pathname === targetPath;
-            } catch {
-              return false;
-            }
-          });
-          if (focusedOnTarget) return;
-        }
         await self.registration.showNotification(title, {
           body,
           icon: '/icons/icon-192.png',

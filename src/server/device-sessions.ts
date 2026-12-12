@@ -195,8 +195,9 @@ export function createDeviceSessions(options: {
 
     async redeemPairing(input) {
       const qrToken = typeof input.qrToken === 'string' ? input.qrToken.trim() : '';
-      const hasShortCode = typeof input.shortCode === 'string';
-      if (!qrToken && !hasShortCode) return null;
+      const shortCode =
+        typeof input.shortCode === 'string' ? normalizeShortCode(input.shortCode) : '';
+      if (!qrToken && shortCode.length !== 8) return null;
       return transaction(async (client) => {
         const now = currentTime();
         let matched = false;
@@ -208,36 +209,31 @@ export function createDeviceSessions(options: {
                AND qr_token_hash = $2
                AND consumed_at IS NULL
                AND expires_at > $3
-               AND failed_attempts < $4
              RETURNING id`,
-            [options.ownerId, hashToken(qrToken), now, maxPairingAttempts],
+            [options.ownerId, hashToken(qrToken), now],
           );
           matched = (consumed.rowCount ?? 0) > 0;
-        } else if (hasShortCode) {
-          const normalized = normalizeShortCode(input.shortCode!);
-          if (normalized.length === 8) {
-            const consumed = await client.query<{ id: string }>(
-              `UPDATE pairing_codes
-               SET consumed_at = $3
-               WHERE owner_id = $1
-                 AND short_code_hash = $2
-                 AND consumed_at IS NULL
-                 AND expires_at > $3
-                 AND failed_attempts < $4
-               RETURNING id`,
-              [options.ownerId, hashToken(normalized), now, maxPairingAttempts],
-            );
-            matched = (consumed.rowCount ?? 0) > 0;
-          }
+        } else {
+          const consumed = await client.query<{ id: string }>(
+            `UPDATE pairing_codes
+             SET consumed_at = $3
+             WHERE owner_id = $1
+               AND short_code_hash = $2
+               AND consumed_at IS NULL
+               AND expires_at > $3
+               AND failed_attempts < $4
+             RETURNING id`,
+            [options.ownerId, hashToken(shortCode), now, maxPairingAttempts],
+          );
+          matched = (consumed.rowCount ?? 0) > 0;
           if (!matched) {
             await client.query(
               `UPDATE pairing_codes
-               SET failed_attempts = failed_attempts + 1,
-                   consumed_at = CASE WHEN failed_attempts + 1 >= $3 THEN $2 ELSE consumed_at END
+               SET failed_attempts = failed_attempts + 1
                WHERE owner_id = $1
                  AND consumed_at IS NULL
                  AND expires_at > $2`,
-              [options.ownerId, now, maxPairingAttempts],
+              [options.ownerId, now],
             );
             return null;
           }

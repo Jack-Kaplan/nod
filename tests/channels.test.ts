@@ -6452,7 +6452,7 @@ test(
       'SELECT last_error FROM push_subscriptions WHERE device_session_id = $1',
       [device.id],
     );
-    assert.equal(afterError.rows[0]?.last_error, 'HTTP 503');
+    assert.equal(afterError.rows[0]?.last_error, 'HTTP 503: Temporary outage');
 
     nextResult = { ok: false, status: 410, gone: true, reason: 'Unregistered' };
     await webPush.notifyAssistantMessage({

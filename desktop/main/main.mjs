@@ -48,10 +48,8 @@ import {
 } from './settings.mjs';
 import { createDesktopAnalytics } from './analytics.mjs';
 import {
-  assistantNotificationPreview,
   createReadinessNotice,
   createUnreadBadge,
-  isQuietTime,
   watchAssistantMessages,
 } from './notifications.mjs';
 import { createAppPreferencesStore } from './app-preferences.mjs';
@@ -332,6 +330,9 @@ let status = {
     needsRuntimeArchive: false,
   },
 };
+const { assistantNotificationPreview, isQuietTime } = await import(
+  pathToFileURL(join(engineRoot, 'src/shared/notification-preview.mjs')).href
+);
 const { environmentSecrets } = await import(
   pathToFileURL(join(engineRoot, 'src/shared/environment-secrets.mjs')).href
 );

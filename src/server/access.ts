@@ -180,12 +180,14 @@ export function registerLocalAccess(
       !desktop &&
       ['GET', 'POST'].includes(request.method) &&
       /^\/api\/apps\/connect\/[A-Za-z0-9_-]{43}$/.test(request.url);
+    const signIn =
+      !desktop && request.method === 'POST' && ['/api/access', '/api/access/pair'].includes(path);
+    if (signIn) await authenticate(request);
     const open =
       appCallback ||
       connectionBridge ||
-      (!desktop &&
-        ((request.method === 'POST' && (path === '/api/access' || path === '/api/access/pair')) ||
-          (request.method === 'GET' && path === '/api/privacy')));
+      signIn ||
+      (!desktop && request.method === 'GET' && path === '/api/privacy');
     if (
       !open &&
       (path === '/api' ||
@@ -233,6 +235,7 @@ export function registerLocalAccess(
       const body = request.body as { key?: unknown; standalone?: unknown } | undefined;
       if (!matches(body?.key))
         return reply.code(401).send({ error: 'This link is no longer valid.' });
+      if (request.deviceSessionId) return reply.code(204).send();
       const value = access.deviceSessions
         ? (
             await access.deviceSessions.issue({

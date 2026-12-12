@@ -45,7 +45,8 @@ import { createDesktopAnalytics } from '../main/analytics.mjs';
 import { createAppPreferencesStore } from '../main/app-preferences.mjs';
 import { createChatReadCursorStore } from '../main/chat-read-cursors.mjs';
 import { createComputerHelper } from '../main/computer-helper.mjs';
-import { createReadinessNotice, createUnreadBadge, isQuietTime } from '../main/notifications.mjs';
+import { createReadinessNotice, createUnreadBadge } from '../main/notifications.mjs';
+import { isQuietTime } from '../../src/shared/notification-preview.mjs';
 import { saveArtifactDownload } from '../main/downloads.mjs';
 import { createArtifactFiles } from '../main/artifact-files.mjs';
 import {
@@ -1133,6 +1134,10 @@ async function runningDesktop(
   const source = (await readFile(new URL('../main/main.mjs', import.meta.url), 'utf8'))
     .replaceAll('\r\n', '\n')
     .replace(/^import[\s\S]*?;\n/gm, '')
+    .replace(
+      /^const \{ assistantNotificationPreview, isQuietTime \} = await import\([\s\S]*?\);\n/m,
+      '',
+    )
     .replace(/^const \{ environmentSecrets \} = await import\([\s\S]*?\);\n/m, '')
     .replace(/^const \{ createLiteralMasker \} = await import\([\s\S]*?\);\n/m, '')
     .replace(

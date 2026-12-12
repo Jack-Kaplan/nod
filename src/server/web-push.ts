@@ -200,7 +200,7 @@ export function createWebPushService(options: {
       );
       return;
     }
-    const statusLabel = `HTTP ${result.status}`;
+    const statusLabel = `HTTP ${result.status}${result.reason ? `: ${result.reason}` : ''}`;
     await options.pool.query(
       `UPDATE push_subscriptions
        SET last_error = $3
@@ -209,7 +209,7 @@ export function createWebPushService(options: {
     );
     logFailure(
       'web_push_delivery_failed',
-      Object.assign(new Error(`Web Push delivery failed with HTTP ${result.status}`), {
+      Object.assign(new Error(`Web Push delivery failed with ${statusLabel}`), {
         status: result.status,
       }),
     );

@@ -311,12 +311,13 @@ export function useAppSignIn({
 
   function openSignIn() {
     if (!signInUrl || !service) return;
-    const popup = isStandaloneDisplay()
+    const standalone = isStandaloneDisplay();
+    const popup = standalone
       ? window.open(signInUrl, '_blank', 'noopener')
       : window.open(signInUrl, `nod-connect-${service}`, 'popup,width=520,height=720');
     if (popup) popup.opener = null;
     signInWindow.current = popup;
-    setSignInOpened(Boolean(popup && !popup.closed));
+    setSignInOpened(standalone || Boolean(popup && !popup.closed));
   }
 
   return {

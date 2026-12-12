@@ -6447,6 +6447,16 @@ test(
     assert.equal(who.statusCode, 200);
     assert.ok(who.json().deviceId);
 
+    const signInAgain = await app.inject({
+      method: 'POST',
+      url: '/api/access',
+      headers: { ...desktopHeaders, 'content-type': 'application/json' },
+      payload: JSON.stringify({ key: masterKey }),
+    });
+    assert.equal(signInAgain.statusCode, 204);
+    assert.equal(signInAgain.headers['set-cookie'], undefined);
+    assert.equal((await sessions.list()).devices.length, 1);
+
     const qrPairing = await app.inject({
       method: 'POST',
       url: '/api/devices/pairing',
@@ -6542,6 +6552,13 @@ test(
       payload: JSON.stringify({ shortCode: lockoutCode }),
     });
     assert.equal(lockedOut.statusCode, 401);
+    const qrAfterLockout = await app.inject({
+      method: 'POST',
+      url: '/api/access/pair',
+      headers: { ...baseHeaders, 'content-type': 'application/json' },
+      payload: JSON.stringify({ qrToken: new URL(lockoutPairing.json().url).hash.slice(1) }),
+    });
+    assert.equal(qrAfterLockout.statusCode, 200);
 
     const revoke = await app.inject({
       method: 'DELETE',

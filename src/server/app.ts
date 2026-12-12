@@ -7,7 +7,7 @@ import {
   type AnswerChoice,
 } from '../shared/answer-choices.ts';
 import { approvalContent, approvalTitle } from './action-presentation.ts';
-import Fastify, { type FastifyReply } from 'fastify';
+import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { randomUUID } from 'node:crypto';
@@ -372,6 +372,14 @@ export async function createApp(dependencies: AppDependencies = {}) {
     forceCloseConnections: true,
   });
   const streams = new Set<ServerResponse>();
+  const streamDevices = new WeakMap<ServerResponse, string>();
+  const trackStream = (request: FastifyRequest, stream: ServerResponse) => {
+    streams.add(stream);
+    if (request.deviceSessionId) streamDevices.set(stream, request.deviceSessionId);
+  };
+  const closeDeviceStreams = (deviceId: string) => {
+    for (const stream of streams) if (streamDevices.get(stream) === deviceId) stream.destroy();
+  };
   const compressGzip = promisify(gzip);
   const compressBrotli = promisify(brotliCompress);
   const compressibleType =
@@ -1284,7 +1292,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
     eventStreams.clear();
   };
   const refreshFrame = 'data: {"type":"refresh"}\n\n';
-  app.get('/api/events', async (_request, reply) => {
+  app.get('/api/events', async (request, reply) => {
     reply.hijack();
     if (!writable(reply.raw)) return;
     const cleanup = () => {
@@ -1302,7 +1310,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       }, 15000);
       keepalive.unref();
     }
-    streams.add(reply.raw);
+    trackStream(request, reply.raw);
     eventStreams.add(reply.raw);
     try {
       reply.raw.writeHead(200, {
@@ -1557,7 +1565,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
         return reply.code(423).send({ error: handoffClosed });
       if (controller.signal.aborted) return;
       reply.hijack();
-      streams.add(reply.raw);
+      trackStream(request, reply.raw);
       reply.raw.on('close', () => streams.delete(reply.raw));
       reply.raw.writeHead(200, {
         'Content-Type': 'application/octet-stream',
@@ -1746,9 +1754,19 @@ export async function createApp(dependencies: AppDependencies = {}) {
       });
     app.post(
       '/api/access/pair',
-      { bodyLimit: 4096, config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+      {
+        bodyLimit: 4096,
+        config: {
+          rateLimit: {
+            max: 10,
+            timeWindow: '1 minute',
+            keyGenerator: (request: FastifyRequest) => request.ip,
+          },
+        },
+      },
       async (request, reply) => {
         const body = pairingRedeemSchema.parse(request.body);
+        if (request.deviceSessionId) return { deviceId: request.deviceSessionId };
         const redeemed = await deviceSessions.redeemPairing({
           ...body,
           userAgent: request.headers['user-agent'],
@@ -1771,12 +1789,16 @@ export async function createApp(dependencies: AppDependencies = {}) {
       const { id } = z.object({ id: z.uuid() }).strict().parse(request.params);
       const revoked = await deviceSessions.revoke(id);
       if (!revoked) return reply.code(404).send({ error: 'Device not found.' });
+      closeDeviceStreams(id);
       if (request.deviceSessionId === id)
         reply.header('Set-Cookie', clearAccessCookie(port, secureCookie));
       return reply.code(204).send();
     });
     app.post('/api/devices/sign-out', async (request, reply) => {
-      if (request.deviceSessionId) await deviceSessions.revoke(request.deviceSessionId);
+      if (request.deviceSessionId) {
+        await deviceSessions.revoke(request.deviceSessionId);
+        closeDeviceStreams(request.deviceSessionId);
+      }
       return reply.header('Set-Cookie', clearAccessCookie(port, secureCookie)).code(204).send();
     });
   }

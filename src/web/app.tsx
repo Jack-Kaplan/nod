@@ -50,6 +50,7 @@ import { createFeedbackCapture } from './lib/feedback-capture';
 import {
   chatListOpen,
   closeChatList,
+  drawerQuery,
   navigate,
   openChatList,
   replaceNavigation,
@@ -370,18 +371,25 @@ function Workspace({
     writeUiPreference('nod.side-panel', panelHidden ? 'hidden' : 'shown');
   }, [panelHidden]);
   const shell = useRef<HTMLDivElement>(null);
-  const [drawer, setDrawer] = useState(chatListOpen);
+  const [drawer, setDrawer] = useState(
+    () => chatListOpen() && window.matchMedia(drawerQuery).matches,
+  );
   useEffect(() => {
-    const sync = (event: PopStateEvent & { hasUAVisualTransition?: boolean }) => {
+    const narrow = window.matchMedia(drawerQuery);
+    const sync = (event: Event & { hasUAVisualTransition?: boolean }) => {
       if (event.hasUAVisualTransition) {
         const root = document.documentElement;
         root.dataset.instantDrawer = 'true';
         requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.instantDrawer));
       }
-      setDrawer(chatListOpen());
+      setDrawer(chatListOpen() && narrow.matches);
     };
     window.addEventListener('popstate', sync);
-    return () => window.removeEventListener('popstate', sync);
+    narrow.addEventListener('change', sync);
+    return () => {
+      window.removeEventListener('popstate', sync);
+      narrow.removeEventListener('change', sync);
+    };
   }, []);
   const attention =
     (path !== '/' && (unread.count > 0 || unread.pending)) ||

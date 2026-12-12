@@ -6,12 +6,14 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import test from 'node:test';
 import { createChatReadCursorStore } from '../main/chat-read-cursors.mjs';
 import {
-  assistantNotificationPreview,
   createReadinessNotice,
   createUnreadBadge,
-  isQuietTime,
   watchAssistantMessages,
 } from '../main/notifications.mjs';
+import {
+  assistantNotificationPreview,
+  isQuietTime,
+} from '../../src/shared/notification-preview.mjs';
 
 test('readiness notices require an observed preparation and durable opt-in, then send once', async () => {
   let notices = 0;
