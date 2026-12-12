@@ -283,6 +283,14 @@
   .chat-page .conversation-scroll > .conversation-column {
     overflow-x: clip;
   }
+  .chat-page .message-body {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  .chat-page .message-body :is(.message-presentation, .message-attachments) {
+    -webkit-user-select: text;
+    user-select: text;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

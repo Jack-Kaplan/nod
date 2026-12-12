@@ -87,7 +87,7 @@ export function BotChat({
       if (event.key !== 'Escape') return;
       const busy = [
         ...document.querySelectorAll(
-          '[role="dialog"],[role="menu"],.artifact-drawer,.bot-chat-route :is(.composer-reply,.composer.has-recording),#bot-panel:not(.bot-panel-closing)',
+          '[role="dialog"],[role="menu"],.artifact-drawer,.sidebar-open,.bot-chat-route :is(.composer-reply,.composer.has-recording),#bot-panel:not(.bot-panel-closing)',
         ),
       ].some((element) => element.getClientRects().length);
       if (busy) return;

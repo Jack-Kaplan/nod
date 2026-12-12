@@ -36,6 +36,55 @@ function navigationIndex() {
     : 0;
 }
 
+export const drawerQuery = '(max-width: 760px)';
+
+function entry(): { nodChatList?: boolean; nodListBehind?: boolean } {
+  return window.history.state ?? {};
+}
+
+function here() {
+  return window.location.pathname + window.location.search + window.location.hash;
+}
+
+function commit() {
+  committedNavigation = true;
+  window.dispatchEvent(new PopStateEvent('popstate'));
+  committedNavigation = false;
+}
+
+export function chatListOpen() {
+  return entry().nodChatList === true;
+}
+
+export function primeChatList() {
+  const { nodChatList, nodListBehind } = entry();
+  if (nodChatList || nodListBehind || !window.matchMedia?.(drawerQuery).matches) return;
+  window.history.replaceState({ ...window.history.state, nodChatList: true }, '', here());
+  window.history.pushState(
+    { nodListBehind: true, nodNavigationIndex: navigationIndex() + 1 },
+    '',
+    here(),
+  );
+}
+
+export function openChatList() {
+  const { nodChatList, nodListBehind } = entry();
+  if (nodChatList) return;
+  if (nodListBehind) return window.history.back();
+  window.history.replaceState({ ...window.history.state, nodChatList: true }, '', here());
+  commit();
+}
+
+export function closeChatList() {
+  if (!chatListOpen()) return;
+  window.history.pushState(
+    { nodListBehind: true, nodNavigationIndex: navigationIndex() + 1 },
+    '',
+    here(),
+  );
+  commit();
+}
+
 function observeHistory(listener: () => void) {
   const history = window.history;
   let observers = historyObservers.get(history);
@@ -44,13 +93,27 @@ function observeHistory(listener: () => void) {
     const pushState = history.pushState;
     const replaceState = history.replaceState;
     const push: History['pushState'] = (state, unused, url) => {
-      pushState.call(history, { ...state, nodNavigationIndex: navigationIndex() + 1 }, unused, url);
+      const { nodChatList, nodListBehind } = entry();
+      const stacked = nodListBehind && !nodChatList && window.matchMedia?.(drawerQuery).matches;
+      (stacked ? replaceState : pushState).call(
+        history,
+        {
+          ...state,
+          nodNavigationIndex: navigationIndex() + (stacked ? 0 : 1),
+          ...((stacked || nodChatList) && { nodListBehind: true }),
+        },
+        unused,
+        url,
+      );
       for (const observer of listeners) observer();
     };
     const replace: History['replaceState'] = (state, unused, url) => {
+      const { nodChatList, nodListBehind } = entry();
       replaceState.call(
         history,
         {
+          nodChatList,
+          nodListBehind,
           ...state,
           nodNavigationIndex:
             typeof state?.nodNavigationIndex === 'number'
@@ -87,9 +150,7 @@ export function replaceNavigation(path: string) {
     '',
     path,
   );
-  committedNavigation = true;
-  window.dispatchEvent(new PopStateEvent('popstate'));
-  committedNavigation = false;
+  commit();
 }
 
 export function subscribeNavigation(listener: () => void) {
@@ -107,6 +168,11 @@ export function subscribeNavigation(listener: () => void) {
     const nextIndex = navigationIndex();
     if (restoring) {
       restoring = false;
+      return;
+    }
+    if (chatListOpen() && next !== current) {
+      window.history.replaceState(window.history.state, '', current);
+      index = nextIndex;
       return;
     }
     if (!accepted && !committedNavigation && next !== current && navigationGuard) {
@@ -146,9 +212,7 @@ export function navigate(path: string) {
   if (window.location.pathname + window.location.search + window.location.hash === path) return;
   const proceed = () => {
     window.history.pushState({ nodNavigationIndex: navigationIndex() + 1 }, '', path);
-    committedNavigation = true;
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    committedNavigation = false;
+    commit();
   };
   if (!navigationGuard || navigationGuard(path, proceed)) proceed();
 }

@@ -97,7 +97,7 @@ if (!desktopMode && process.env.NODE_ENV !== 'production') {
     cacheControl: false,
   });
   app.setNotFoundHandler((request, reply) =>
-    request.url.startsWith('/api/')
+    /^\/(api|assets|fonts|icons|logos)\//.test(request.url)
       ? reply.code(404).send({ error: 'Route not found.' })
       : reply.sendFile('index.html'),
   );

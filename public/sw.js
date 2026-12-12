@@ -1,5 +1,5 @@
 (() => {
-  const CACHE_NAME = 'nod-static-v1';
+  const CACHE_NAME = 'nod-static-v2';
   const PRECACHE_URLS = [
     '/offline.html',
     '/manifest.webmanifest',
@@ -19,7 +19,12 @@
   }
 
   function isCacheable(response) {
-    return response.ok && response.type === 'basic' && !response.headers.has('set-cookie');
+    return (
+      response.ok &&
+      response.type === 'basic' &&
+      !response.headers.has('set-cookie') &&
+      !(response.headers.get('content-type') || '').startsWith('text/html')
+    );
   }
 
   async function fetchAndCache(cache, request) {

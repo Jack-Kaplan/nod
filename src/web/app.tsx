@@ -47,7 +47,15 @@ import { DesktopUpdateToast } from './components/desktop-update-toast';
 import { SleepNotice, useSleepNotice } from './components/sleep-notice';
 import { FeedbackDialog } from './components/feedback';
 import { createFeedbackCapture } from './lib/feedback-capture';
-import { navigate, replaceNavigation, sidebarItems, subscribeNavigation } from './lib/navigation';
+import {
+  chatListOpen,
+  closeChatList,
+  navigate,
+  openChatList,
+  replaceNavigation,
+  sidebarItems,
+  subscribeNavigation,
+} from './lib/navigation';
 import { appPagePath, preparedWorkId } from '../shared/app-links';
 import { parseClayAvatar } from '../shared/clay-avatar';
 import { readUiPreference, writeUiPreference } from './lib/ui-preferences';
@@ -362,8 +370,19 @@ function Workspace({
     writeUiPreference('nod.side-panel', panelHidden ? 'hidden' : 'shown');
   }, [panelHidden]);
   const shell = useRef<HTMLDivElement>(null);
-  const [drawer, setDrawer] = useState(false);
-  useEffect(() => setDrawer(false), [path]);
+  const [drawer, setDrawer] = useState(chatListOpen);
+  useEffect(() => {
+    const sync = (event: PopStateEvent & { hasUAVisualTransition?: boolean }) => {
+      if (event.hasUAVisualTransition) {
+        const root = document.documentElement;
+        root.dataset.instantDrawer = 'true';
+        requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.instantDrawer));
+      }
+      setDrawer(chatListOpen());
+    };
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, []);
   const attention =
     (path !== '/' && (unread.count > 0 || unread.pending)) ||
     bots.some(
@@ -412,7 +431,7 @@ function Workspace({
           panelHidden={panelHidden}
           drawer={drawer}
           attention={attention}
-          onDrawer={setDrawer}
+          onDrawer={(open) => (open ? openChatList() : closeChatList())}
           onToggle={toggleSidebar}
           onNavigate={navigate}
         />

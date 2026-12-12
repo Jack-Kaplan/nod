@@ -5,7 +5,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { isEditingTarget, navigationShortcut } from '../lib/navigation';
+import { drawerQuery, isEditingTarget, navigationShortcut, primeChatList } from '../lib/navigation';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 import { useSwipe } from '../hooks/use-swipe';
 import { PanelLeftOpen } from './icons';
@@ -58,11 +58,17 @@ export function Sidebar({
     panel: aside,
     scrim,
     side: 'left',
-    overlay: '(max-width: 760px)',
+    overlay: drawerQuery,
     open: drawer,
-    onOpen: () => onDrawer(true),
     onClose: closeDrawer,
   });
+  useEffect(() => {
+    const narrow = window.matchMedia(drawerQuery);
+    const change = () => (narrow.matches ? primeChatList() : close());
+    primeChatList();
+    narrow.addEventListener('change', change);
+    return () => narrow.removeEventListener('change', change);
+  }, []);
   const [width, setWidth] = useState(savedWidth);
   const [preview, setPreview] = useState<boolean>();
   const rail = preview ?? panelHidden;
@@ -152,17 +158,11 @@ export function Sidebar({
   useEffect(() => {
     if (!drawer) return;
     aside.current?.querySelector<HTMLElement>('[aria-current="page"], a')?.focus();
-    const wide = window.matchMedia('(min-width: 761px)');
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) close();
     };
-    const resize = () => close();
     window.addEventListener('keydown', key);
-    wide.addEventListener('change', resize);
-    return () => {
-      window.removeEventListener('keydown', key);
-      wide.removeEventListener('change', resize);
-    };
+    return () => window.removeEventListener('keydown', key);
   }, [drawer]);
   return (
     <>

@@ -12,6 +12,7 @@ import { VaultCardPayments } from '../components/vault-card';
 import { VaultImportDialog } from '../components/vault-import-dialog';
 import { originLabel } from '../lib/vault-name';
 import { cn } from '../lib/utils';
+import { navigate } from '../lib/navigation';
 import { Loading, Notice, SearchField } from '../components/ui';
 
 function subtitle(item: VaultListEntry) {
@@ -136,7 +137,7 @@ export function Vault({ hidden = false }: { hidden?: boolean }) {
       setChosen(false);
       setSelectedId(null);
       setFromUsage(undefined);
-      window.history.back();
+      navigate('/usage');
       return;
     }
     returnTo.current = selectedId ?? null;

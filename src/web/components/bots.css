@@ -1118,6 +1118,9 @@ button.panel-row-head {
     opacity: 1;
     pointer-events: auto;
   }
+  :root[data-instant-drawer] :is(.sidebar, .sidebar-scrim) {
+    transition: none;
+  }
   .drawer-toggle {
     position: fixed;
     top: calc(12px + env(safe-area-inset-top, 0px));
