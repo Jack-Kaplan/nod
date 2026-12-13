@@ -117,6 +117,8 @@ Native charts use the [brand's pink and neutral palette](https://guidelines.n8n.
 
 The interface uses Geist, and code uses Geist Mono, the same fonts as the n8n editor. Both use the SIL Open Font License and are served locally from `public/fonts`. Use regular weight for body text and medium for headings.
 
+Let the operating system control font smoothing in the desktop app and its launcher. Check text at the display's native resolution and at the user's zoom level. On small screens, let the welcome page and its footer scroll together so all actions stay in reach.
+
 | Use                         | Size                   | Line height            |
 | --------------------------- | ---------------------- | ---------------------- |
 | Page title                  | 32 px; 28 px on phones | 36 px; 32 px on phones |
