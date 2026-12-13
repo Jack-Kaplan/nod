@@ -221,7 +221,6 @@ const PdfPreview = defineView(function PdfPreview(props: {
     width: 720,
     height: 600,
   });
-  const setSize = setter(size);
   const fit = shallowRef<'page' | 'width'>('width');
 
   const zoom = shallowRef(1);
@@ -269,24 +268,24 @@ const PdfPreview = defineView(function PdfPreview(props: {
     () => {
       const element = scroll.value;
       if (!element) return;
+      let frame = 0;
       const resize = () => {
-        if (element.clientWidth && element.clientHeight)
-          setSize((current) =>
-            current.width === element.clientWidth && current.height === element.clientHeight
-              ? current
-              : {
-                  width: element.clientWidth,
-                  height: element.clientHeight,
-                },
-          );
+        const { clientWidth: width, clientHeight: height } = element;
+        if (width && height && (size.value.width !== width || size.value.height !== height))
+          size.value = { width, height };
+      };
+      const schedule = () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(resize);
       };
       resize();
-      const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize);
+      const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
       observer?.observe(element);
-      window.addEventListener('resize', resize);
+      if (!observer) window.addEventListener('resize', schedule);
       return () => {
         observer?.disconnect();
-        window.removeEventListener('resize', resize);
+        window.removeEventListener('resize', schedule);
+        cancelAnimationFrame(frame);
       };
     },
   );
