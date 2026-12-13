@@ -8,20 +8,22 @@ const timeZoneLabels = {
   list: workspaceText.timeZones,
   empty: workspaceText.noTimeZonesFound,
 };
+const zones = Intl.supportedValuesOf?.('timeZone') ?? [];
 export function TimeZonePicker({
-  zones,
+  savedZone,
   ...props
 }: {
   value: string;
-  zones: string[];
+  savedZone?: string;
   disabled?: boolean;
   labelledBy: string;
   onChange(value: string): void;
 }) {
+  const choices = [...new Set([savedZone ?? props.value, props.value, 'UTC', ...zones])].sort();
   return (
     <SearchPicker
       {...props}
-      options={zones.map((zone) => ({
+      options={choices.map((zone) => ({
         value: zone,
         label: zone.replaceAll('_', ' '),
       }))}

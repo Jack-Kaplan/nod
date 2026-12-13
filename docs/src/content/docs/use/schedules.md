@@ -26,7 +26,7 @@ When you save a new schedule and haven't connected Telegram or WhatsApp yet, Nod
 
 Select **Not now** to stop the question for good. Nod also stops asking once a channel is connected, and removes a question it already showed. It doesn't ask when Nod finds you already have the same schedule, when you change a schedule, or for schedules saved by scheduled runs or background work. If you don't answer, the chat card stays under Nod's answer until you answer it or save another new schedule in chat, which moves it under the newer answer. After the **Tasks** form, the question stays until you answer it, leave **Tasks** or Nod shows another notice there.
 
-Nod uses your time zone, saved from your browser the first time you use Nod. Change it in **Settings → General**. If Nod doesn't know your time zone, it asks.
+Nod uses your time zone, saved from your browser the first time you use Nod. Change it in **Settings → General**. You can always select UTC in Settings or when you edit a schedule. If Nod doesn't know your time zone, it asks.
 
 ## Your first morning brief
 

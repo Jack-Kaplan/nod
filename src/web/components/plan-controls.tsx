@@ -523,9 +523,6 @@ const ScheduleEditorForm = defineView(function ScheduleEditorForm(props: {
     },
   );
   return () => {
-    const zones = [
-      ...new Set([props.schedule.timeZone, 'UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])]),
-    ].sort();
     const update = (value: Partial<typeof draft.value>) => {
       setDraft((previous) => ({
         ...previous,
@@ -717,7 +714,7 @@ const ScheduleEditorForm = defineView(function ScheduleEditorForm(props: {
                 </span>
                 <TimeZonePicker
                   value={draft.value.timeZone}
-                  zones={zones}
+                  savedZone={props.schedule.timeZone}
                   disabled={locked.value}
                   labelledBy={timeZoneLabel}
                   onChange={(timeZone) =>
@@ -1042,13 +1039,7 @@ const TaskScheduleForm = defineView(function TaskScheduleForm(props: {
                 </span>
                 <TimeZonePicker
                   value={timeZone.value}
-                  zones={[
-                    ...new Set([
-                      format.value.timeZone,
-                      'UTC',
-                      ...(Intl.supportedValuesOf?.('timeZone') ?? []),
-                    ]),
-                  ].sort()}
+                  savedZone={format.value.timeZone}
                   disabled={busy.value}
                   labelledBy={zoneLabel}
                   onChange={setTimeZone}

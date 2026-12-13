@@ -281,9 +281,6 @@ export const GeneralPreferences = defineView(function GeneralPreferences(props: 
         .sort((a, b) => a.label.localeCompare(b.label, 'en')),
     ];
     const format = activePageData.data ? dateFormatFrom(activePageData.data) : null;
-    const zones = format
-      ? [...new Set([format.timeZone, ...(Intl.supportedValuesOf?.('timeZone') ?? [])])].sort()
-      : [];
     return (
       <>
         <section class="account-region" aria-labelledby={`${id}-appearance`}>
@@ -392,7 +389,6 @@ export const GeneralPreferences = defineView(function GeneralPreferences(props: 
                 <span id={`${id}-zone`}>{commonText.timeZone}</span>
                 <TimeZonePicker
                   value={format.timeZone}
-                  zones={zones}
                   labelledBy={`${id}-zone`}
                   disabled={busy.value}
                   onChange={(timeZone) => {
