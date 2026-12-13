@@ -133,7 +133,7 @@ export const ClayAvatar = defineView(function ClayAvatar(props: {
         style={{
           width: lengthStyle(size.value * bleed.value),
           height: lengthStyle(size.value * bleed.value),
-          margin: bleed.value === 1 ? undefined : (size.value * (1 - bleed.value)) / 2,
+          margin: bleed.value === 1 ? undefined : lengthStyle((size.value * (1 - bleed.value)) / 2),
         }}
         title={props.title}
         onPointerdown={pokeable.value ? poke : undefined}

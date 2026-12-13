@@ -1,6 +1,6 @@
 import { chatText } from '../strings/chat';
 import { commonText } from '../strings/common';
-import { setter, defineView, onChanges, onMount, Suspense } from '../lib/view';
+import { lengthStyle, setter, defineView, onChanges, onMount, Suspense } from '../lib/view';
 import { shallowRef, computed, defineAsyncComponent, type VNodeChild } from 'vue';
 import {
   Check,
@@ -539,7 +539,7 @@ const ArtifactDrawer = defineView(function ArtifactDrawer(props: {
           overlay.value
             ? undefined
             : {
-                width: activeDocked,
+                width: lengthStyle(activeDocked),
                 ['--artifact-width' as string]: `${activeDocked}px`,
               }
         }

@@ -175,11 +175,21 @@ function useCompact() {
     () => [panel.value],
     () => {
       if (!panel.value || typeof ResizeObserver === 'undefined') return;
+      let frame = 0;
       const observer = new ResizeObserver(([entry]) => {
-        compact.value = entry.contentRect.width <= 640;
+        const next = entry.contentRect.width <= 640;
+        cancelAnimationFrame(frame);
+        if (next !== compact.value) {
+          frame = requestAnimationFrame(() => {
+            compact.value = next;
+          });
+        }
       });
       observer.observe(panel.value);
-      return () => observer.disconnect();
+      return () => {
+        observer.disconnect();
+        cancelAnimationFrame(frame);
+      };
     },
   );
   return { compact, panel };
@@ -2078,21 +2088,18 @@ export const Memory = defineView(function Memory(props: {
       });
     });
   }
-  const counts = computed(
-    () =>
-      ({
-        tentative: 0,
-        observed: 0,
-        stated: 0,
-        archive:
-          (skillsSection.value
-            ? pageData.value.data?.skillArchive.length
-            : pageData.value.data?.archive.length) ?? 0,
-        skills:
-          (pageData.value.data?.skills.length ?? 0) +
-          (pageData.value.data?.addedSkills.length ?? 0),
-      }) satisfies Record<Stage, number>,
-  );
+  const counts = computed(() => {
+    const data = pageData.value.data;
+    const totals: Record<Stage, number> = {
+      tentative: 0,
+      observed: 0,
+      stated: 0,
+      archive: (skillsSection.value ? data?.skillArchive.length : data?.archive.length) ?? 0,
+      skills: (data?.skills.length ?? 0) + (data?.addedSkills.length ?? 0),
+    };
+    for (const note of data?.notes ?? []) totals[note.status]++;
+    return totals;
+  });
   const search = computed(() => query.value.trim().toLocaleLowerCase());
   const matches = (text: string) =>
     !search.value || text.toLocaleLowerCase().includes(search.value);
@@ -2233,7 +2240,6 @@ export const Memory = defineView(function Memory(props: {
     const activeSkill = skill.value;
     const activeArchived = archived.value;
     const activeNote = note.value;
-    for (const note of pageData.value.data?.notes ?? []) counts.value[note.status]++;
     selectionRef.value = selection.value;
     const row = (item: MemoryNote) => (
       <button

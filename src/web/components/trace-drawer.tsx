@@ -1,6 +1,6 @@
 import { activityText } from '../strings/activity';
 import { commonText } from '../strings/common';
-import { setter, onChanges, defineView, onMount } from '../lib/view';
+import { lengthStyle, setter, onChanges, defineView, onMount } from '../lib/view';
 import { shallowRef, useId, computed, type VNodeChild } from 'vue';
 import { api, errorMessage } from '../lib/api';
 import { trackResize } from '../lib/track-resize';
@@ -713,7 +713,7 @@ export const TraceDrawer = defineView(function TraceDrawer(props: {
           expanded.value
             ? undefined
             : {
-                width: width.value,
+                width: lengthStyle(width.value),
                 ['--artifact-width' as string]: `${width.value}px`,
               }
         }

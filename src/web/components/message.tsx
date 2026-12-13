@@ -2,6 +2,7 @@ import ReactionPicker from './emoji-picker';
 import { chatText } from '../strings/chat';
 import { commonText } from '../strings/common';
 import {
+  lengthStyle,
   setter,
   onChanges,
   defineView,
@@ -1585,7 +1586,8 @@ export const MessageBubble = defineView(function MessageBubble(props: {
                 className="selection-reply"
                 style={{
                   position: 'fixed',
-                  ...quotePoint.value,
+                  left: lengthStyle(quotePoint.value.left),
+                  top: lengthStyle(quotePoint.value.top),
                   zIndex: 60,
                 }}
                 onMousedown={(event) => event.preventDefault()}

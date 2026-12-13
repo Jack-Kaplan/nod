@@ -1,6 +1,22 @@
 import type { VNodeChild } from 'vue';
 
 declare module 'vue' {
+  interface CSSProperties {
+    width?: string | 0;
+    height?: string | 0;
+    minWidth?: string | 0;
+    minHeight?: string | 0;
+    maxWidth?: string | 0;
+    maxHeight?: string | 0;
+    left?: string | 0;
+    right?: string | 0;
+    top?: string | 0;
+    bottom?: string | 0;
+    margin?: string | 0;
+    padding?: string | 0;
+    gap?: string | 0;
+  }
+
   interface HTMLAttributes {
     onKeydownCapture?: (event: KeyboardEvent) => void;
     onInputCapture?: (event: Event) => void;

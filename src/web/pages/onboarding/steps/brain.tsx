@@ -1,7 +1,7 @@
 import { settingsText } from '../../../strings/settings';
 import { commonText } from '../../../strings/common';
 import { onboardingText } from '../../../strings/onboarding';
-import { setter, onChanges, defineView, onMount } from '../../../lib/view';
+import { lengthStyle, setter, onChanges, defineView, onMount } from '../../../lib/view';
 import { shallowRef, computed, type VNodeChild } from 'vue';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, LoaderCircle } from '../../../design/icons';
 import type { ModelConnection, ModelProvider, ModelsResponse } from '../../../../shared/models';
@@ -782,7 +782,7 @@ const Card = defineView(function Card(
       style={
         height.value
           ? {
-              height: height.value,
+              height: lengthStyle(height.value),
             }
           : undefined
       }

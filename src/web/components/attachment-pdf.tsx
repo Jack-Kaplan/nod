@@ -181,8 +181,8 @@ export const PdfPage = defineView(function PdfPage(props: {
       style={
         props.scrollRoot
           ? {
-              width: displayWidth.value,
-              height: displayHeight.value,
+              width: lengthStyle(displayWidth.value),
+              height: lengthStyle(displayHeight.value),
             }
           : undefined
       }

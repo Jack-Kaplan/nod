@@ -1439,8 +1439,8 @@ const AttachmentEditor = defineView(function AttachmentEditor(props: {
                   class="feedback-image-content"
                   style={
                     activeFitted && {
-                      width: activeFitted.areaWidth,
-                      height: activeFitted.areaHeight,
+                      width: lengthStyle(activeFitted.areaWidth),
+                      height: lengthStyle(activeFitted.areaHeight),
                     }
                   }
                 >
@@ -1465,10 +1465,10 @@ const AttachmentEditor = defineView(function AttachmentEditor(props: {
                     data-resizing={movePreview.value?.corner}
                     style={
                       activeFitted && {
-                        width: activeFitted.width,
-                        height: activeFitted.height,
-                        left: (activeFitted.areaWidth - activeFitted.width) / 2,
-                        top: (activeFitted.areaHeight - activeFitted.height) / 2,
+                        width: lengthStyle(activeFitted.width),
+                        height: lengthStyle(activeFitted.height),
+                        left: lengthStyle((activeFitted.areaWidth - activeFitted.width) / 2),
+                        top: lengthStyle((activeFitted.areaHeight - activeFitted.height) / 2),
                       }
                     }
                     onKeydown={(event) => {

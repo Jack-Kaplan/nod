@@ -63,6 +63,9 @@ export const SaveAction = defineView(function SaveAction(props: SaveProps) {
 
 - Use a feature string for a specific action or message. Use a common string only when it has the same meaning in each view. Give a message with variables a function with typed parameters. Keep the full sentence together. Keep API values and user content separate from the catalog.
 - Use `Field` to connect the label and hint to a control. Give each icon button an accessible name. Use `onInput` to read text as it changes. Use `onChange` for a file selection.
+- Calculate totals inside `computed`. Keep the render function free of changes to those totals. Switch filters twice and check that the same records give the same counts.
+- Use `lengthStyle` from `src/web/lib/view.ts` for a measured CSS length, such as `width: lengthStyle(width.value)`. Vue does not add units to a number. The type check rejects numbers other than zero for common CSS lengths.
+- Use `trackResize` from `src/web/lib/track-resize.ts` for a panel resize handle. Check the arrow keys and drag the handle. If the pointer loses capture, the view must save the width only once.
 - Keep a request in the page or a composable in `hooks/`. Use `usePageData` for page reads. Pass a getter when the path can change. Stop timers, listeners and requests when the view closes. Discard results for a previous owner or record.
 - Check the loading, empty, error and ready states. Keep the service reason in errors and remove secrets. Render untrusted text as a child. Use `SandboxedFrame` for HTML artifacts.
 
