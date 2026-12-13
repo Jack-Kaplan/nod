@@ -153,14 +153,14 @@ function Other({
   open,
   value,
   onOpen,
-  onChange,
+  onValueChange,
   onEnter,
   onAction,
 }: {
   open: boolean;
   value: string;
   onOpen(): void;
-  onChange(value: string): void;
+  onValueChange(value: string): void;
   onEnter(): void;
   onAction(): void;
 }) {
@@ -182,7 +182,7 @@ function Other({
         maxlength={profileTextChars}
         autofocus
         data-analytics-private
-        onInput={(event) => onChange((event.currentTarget as HTMLInputElement).value)}
+        onInput={(event) => onValueChange((event.currentTarget as HTMLInputElement).value)}
         onKeydown={(event: KeyboardEvent) => {
           if (event.key === 'Enter') {
             if (event.isComposing || event.keyCode === 229) return;
@@ -491,7 +491,7 @@ export const About = defineView(function About(props: StepProps) {
                 editing: 'roles',
               }))
             }
-            onChange={(roleText) =>
+            onValueChange={(roleText) =>
               setState((value) => ({
                 ...value,
                 profile: {
@@ -529,7 +529,7 @@ export const About = defineView(function About(props: StepProps) {
               editing: 'jobs',
             }))
           }
-          onChange={(jobsText) =>
+          onValueChange={(jobsText) =>
             setState((value) => ({
               ...value,
               profile: {

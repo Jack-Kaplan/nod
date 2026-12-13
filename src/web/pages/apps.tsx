@@ -406,6 +406,7 @@ export const Apps = defineView(function Apps(props: {
   );
   return () => {
     const activeSelectedCategories = selectedCategories.value;
+    const activeSignIn = signIn.value;
     async function connect(
       connection: Connection,
       entry: 'apps' | 'manage',
@@ -1034,24 +1035,19 @@ export const Apps = defineView(function Apps(props: {
           </DialogContent>
         </Dialog>
         <AppConnectionDialog
-          signIn={signIn.value}
+          signIn={activeSignIn}
           opening={Boolean(busy.value)}
-          error={signIn.value?.error}
+          error={activeSignIn?.error}
           onClose={closeSignIn}
           onRetry={() => {
-            if (!signIn.value) return;
-            const { connection, entry, addAccount } = signIn.value;
+            if (!activeSignIn || activeSignIn !== signIn.value) return;
+            const { connection, entry, addAccount, outcome } = activeSignIn;
             closeSignIn();
-            void connect(
-              connection,
-              entry,
-              addAccount,
-              signIn.value.outcome ? undefined : signIn.value,
-            );
+            void connect(connection, entry, addAccount, outcome ? undefined : activeSignIn);
           }}
           onOpened={() =>
             setSignIn((current) =>
-              current && current === signIn.value
+              current && current === activeSignIn
                 ? {
                     ...current,
                     opened: true,

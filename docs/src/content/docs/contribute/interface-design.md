@@ -36,7 +36,9 @@ Use Vue 3 and TypeScript for web and desktop views. First find a view that does 
 
 Only the design layer imports the n8n design system, Reka UI and Lucide. Nod uses n8n controls where they fit. The shared wrappers keep the size, focus style and theme consistent. If a control needs a new state, add a typed option to the shared control. Keep page data, API calls and feature rules out of this layer.
 
-Use a typed function for a view with no local state. Use `defineView` for a view that needs Vue state, a lifecycle hook or a slot. Read props in the render function or in `computed` so the view uses the latest values. This example goes in `src/web/components`.
+Use a typed function for a view with no local state. In these functions, Vue can pass listeners to the root element. Use `onValueChange` for a callback that takes a value. A browser `change` event can call `onChange` with an event object when an input loses focus. Check text entry with Tab and Enter.
+
+Use `defineView` for a view that needs Vue state, a lifecycle hook or a slot. Read props in the render function or in `computed` so the view uses the latest values. If an action needs the current selection after it closes a panel, read the selection before you close the panel. This example goes in `src/web/components`.
 
 ```tsx
 import { computed } from 'vue';
