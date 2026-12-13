@@ -15,6 +15,7 @@ import {
 } from '../design/icons';
 import { attachmentKind, fileSize, fileType, vectorImage } from '../lib/attachment-kind';
 import { localPreviewUrl, ownedArtifactUrl } from '../lib/attachment-url';
+import { trackResize } from '../lib/track-resize';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 import { ArtifactDrawerContext } from './artifact-context';
 import { FileGlyph } from './attachment-glyph';
@@ -482,8 +483,6 @@ const ArtifactDrawer = defineView(function ArtifactDrawer(props: {
       const page = root.value?.parentElement;
       if (!page || event.button !== 0) return;
       event.preventDefault();
-      const handle = event.currentTarget as HTMLDivElement;
-      handle.setPointerCapture(event.pointerId);
       const right = page.getBoundingClientRect().right;
       let latest = activeDocked;
       page.classList.add('is-resizing-artifact');
@@ -495,16 +494,9 @@ const ArtifactDrawer = defineView(function ArtifactDrawer(props: {
       };
       const stop = () => {
         page.classList.remove('is-resizing-artifact');
-        handle.removeEventListener('pointermove', follow);
         writeUiPreference('nod.artifact-width', String(latest));
       };
-      handle.addEventListener('pointermove', follow);
-      handle.addEventListener('pointerup', stop, {
-        once: true,
-      });
-      handle.addEventListener('pointercancel', stop, {
-        once: true,
-      });
+      trackResize(event, follow, stop);
     }
     async function copy() {
       const capture = analyticsForCurrentSession();

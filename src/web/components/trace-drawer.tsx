@@ -3,6 +3,7 @@ import { commonText } from '../strings/common';
 import { setter, onChanges, defineView, onMount } from '../lib/view';
 import { shallowRef, useId, computed, type VNodeChild } from 'vue';
 import { api, errorMessage } from '../lib/api';
+import { trackResize } from '../lib/track-resize';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 import { Tabs } from '../design/tabs';
 import { Button, Loading, SearchField, Select } from '../design/ui';
@@ -743,8 +744,6 @@ export const TraceDrawer = defineView(function TraceDrawer(props: {
             const page = root.value?.parentElement;
             if (!page || event.button !== 0) return;
             event.preventDefault();
-            const handle = event.currentTarget as HTMLDivElement;
-            handle.setPointerCapture(event.pointerId);
             const right = page.getBoundingClientRect().right;
             let latest = width.value;
             page.classList.add('is-resizing-artifact');
@@ -756,14 +755,9 @@ export const TraceDrawer = defineView(function TraceDrawer(props: {
             };
             const stop = () => {
               page.classList.remove('is-resizing-artifact');
-              handle.removeEventListener('pointermove', follow);
-              handle.removeEventListener('pointerup', stop);
-              handle.removeEventListener('pointercancel', stop);
               writeUiPreference('nod.trace-width', String(latest));
             };
-            handle.addEventListener('pointermove', follow);
-            handle.addEventListener('pointerup', stop);
-            handle.addEventListener('pointercancel', stop);
+            trackResize(event, follow, stop);
           }}
         />
         <div class="artifact-drawer-panel">

@@ -2,6 +2,7 @@ import { workspaceText } from '../strings/workspace';
 import { onChanges, defineView } from '../lib/view';
 import { computed, shallowRef, type VNodeChild } from 'vue';
 import { isEditingTarget, navigationShortcut } from '../lib/navigation';
+import { trackResize } from '../lib/track-resize';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 const defaultWidth = 260;
 const minimumWidth = 240;
@@ -38,8 +39,6 @@ export const Sidebar = defineView(function Sidebar(props: {
     const left = aside.value?.getBoundingClientRect().left;
     if (left === undefined || event.button !== 0) return;
     event.preventDefault();
-    const handle = event.currentTarget as HTMLDivElement;
-    handle.setPointerCapture(event.pointerId);
     const start = width.value;
     let latest = width.value;
     let collapse = panelHidden.value;
@@ -55,19 +54,12 @@ export const Sidebar = defineView(function Sidebar(props: {
     };
     const stop = () => {
       document.documentElement.classList.remove('is-resizing-sidebar');
-      handle.removeEventListener('pointermove', follow);
       preview.value = undefined;
       if (collapse) width.value = start;
       else saveWidth(latest);
       if (collapse !== panelHidden.value) toggle.value();
     };
-    handle.addEventListener('pointermove', follow);
-    handle.addEventListener('pointerup', stop, {
-      once: true,
-    });
-    handle.addEventListener('pointercancel', stop, {
-      once: true,
-    });
+    trackResize(event, follow, stop);
   }
   onChanges(
     () => [mac.value],
