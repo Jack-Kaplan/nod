@@ -124,7 +124,11 @@ export const MicrophonePicker = defineView(function MicrophonePicker(
     currentlyDisabled.value = props.disabled;
     return (
       <>
-        <Tooltip content={props.hint} shortcut={props.shortcut}>
+        <Tooltip
+          content={props.hint}
+          shortcut={props.shortcut}
+          disabled={open.value || setupOpen.value}
+        >
           <span
             ref={anchor}
             class="composer-microphone tooltip-disabled-trigger"

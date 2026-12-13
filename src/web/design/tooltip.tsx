@@ -15,7 +15,7 @@ export interface TooltipProps {
   shortcut?: string;
   side?: 'top' | 'right' | 'bottom' | 'left';
   delay?: number;
-  forceOpen?: boolean;
+  disabled?: boolean;
   children?: VNodeChild;
 }
 export const Tooltip = defineView(function Tooltip(props: TooltipProps, content) {
@@ -51,18 +51,14 @@ export const Tooltip = defineView(function Tooltip(props: TooltipProps, content)
     );
     return (
       <TooltipProvider ignoreNonKeyboardFocus delayDuration={props.delay ?? 100}>
-        {createVNode(
-          TooltipRoot,
-          { open: props.forceOpen || undefined } satisfies TooltipRootProps,
-          {
-            default: ({ open }: { open: boolean }) => (
-              <>
-                <TooltipTrigger asChild>{children}</TooltipTrigger>
-                {open && popup()}
-              </>
-            ),
-          },
-        )}
+        {createVNode(TooltipRoot, { disabled: props.disabled } satisfies TooltipRootProps, {
+          default: ({ open }: { open: boolean }) => (
+            <>
+              <TooltipTrigger asChild>{children}</TooltipTrigger>
+              {open && !props.disabled && popup()}
+            </>
+          ),
+        })}
       </TooltipProvider>
     );
   };

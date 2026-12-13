@@ -165,6 +165,8 @@ In a landscape window up to 760 px wide, keep the navigation buttons in one row.
 
 Use `Button`'s `title` and `shortcut` props for action hints. Wrap other controls in `Tooltip` to share the same surface, spacing, and keyboard hint style.
 
+If a control opens a menu or a popover, set the `disabled` prop on its `Tooltip` while the panel is open. Check that the hint does not cover an action at narrow widths.
+
 Show hints after 100 ms of pointer hover or immediately on keyboard focus. Only show shortcuts that work on the current platform. Keep essential instructions visible without hovering.
 
 Use `isPrimaryModifier` for Command on macOS and Control on Windows and Linux. Generate hints with `shortcutLabel` and accept only the modifiers the action supports.
