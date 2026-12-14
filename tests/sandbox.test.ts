@@ -765,6 +765,37 @@ test('an uncertain command is stopped once and the workspace keeps working', asy
   }
 });
 
+test('a failed exec start keeps other workspace chats available', async () => {
+  const reason = 'unable to setup user: cannot setuid to unmapped uid 100000 in user namespace';
+  const docker = fakeDocker(async () => ({ code: 1, stderr: reason }));
+  const other = docker.workspace.open({
+    threadId: 'other',
+    workspacePath: '/synthetic/other',
+    signal: new AbortController().signal,
+  });
+  try {
+    const first = docker.session.exec('first');
+    await docker.launches[0]!.request;
+    docker.launches[0]!.child.stdout.emit('data', `OCI runtime exec failed: ${reason}\n`);
+    docker.launches[0]!.child.emit('close', 126);
+    const failure = await first.then(
+      () => assert.fail('The exec should fail before the command starts.'),
+      (error: unknown) => error,
+    );
+    const subsequent = await other.exec('ok').catch((error: Error) => ({
+      exitCode: undefined,
+      error: error.message,
+    }));
+    assert.equal(subsequent.exitCode, 0, JSON.stringify(subsequent));
+    assert.equal(docker.workspace.available?.(), true);
+    assert.ok(failure instanceof WorkspaceCommandError);
+    assert.equal(failure.uncertain, false);
+    assert.match(failure.message, /cannot setuid to unmapped uid 100000/);
+  } finally {
+    await docker.workspace.dispose();
+  }
+});
+
 test('a command Nod stops at its output limit names the limit, and a Stop stays cancelled', async () => {
   const docker = fakeDocker(async () => ({ code: 0 }));
   try {
