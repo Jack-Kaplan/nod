@@ -238,25 +238,35 @@ export function createCommandWorkspace(options: {
   let lifecycle = new AbortController();
   const shutdown = new AbortController();
   let recovery: Promise<string | undefined> | undefined;
+  let recheck: ReturnType<typeof setTimeout> | undefined;
+  const uncertain = new Set<WorkspaceCommandError>();
   const pending = new Set<Promise<unknown>>();
-  function recover(error: WorkspaceCommandError) {
-    if (unavailable) return Promise.resolve(unavailable);
-    const current = (async (previous) => {
+  function recover(error?: WorkspaceCommandError) {
+    if (error) uncertain.add(error);
+    if (recovery) return recovery;
+    const current = (async () => {
       lifecycle.abort();
-      await Promise.allSettled([previous, ...pending]);
-      if (unavailable) return unavailable;
-      try {
-        if (!error.stop) throw new Error('Its processes cannot be checked.');
-        await error.stop(shutdown.signal);
-        lifecycle = new AbortController();
-      } catch (cause) {
-        unavailable ??= `${error.message} Nod could not confirm that its processes stopped: ${cause instanceof Error ? cause.message : String(cause)} Restart Nod before continuing.`;
-        return unavailable;
+      await Promise.allSettled([...pending]);
+      for (const failure of uncertain) {
+        try {
+          if (!failure.stop) throw new Error('Its processes cannot be checked.');
+          await failure.stop(shutdown.signal);
+          uncertain.delete(failure);
+        } catch (cause) {
+          unavailable = `${failure.message} Nod could not confirm that its processes stopped: ${cause instanceof Error ? cause.message : String(cause)} The workspace stays fenced until its processes are confirmed stopped.`;
+          return unavailable;
+        }
       }
-    })(recovery);
+      unavailable = undefined;
+      lifecycle = new AbortController();
+    })();
     recovery = current;
     void current.finally(() => {
-      if (recovery === current) recovery = undefined;
+      recovery = undefined;
+      if (unavailable && !disposed) {
+        recheck = setTimeout(() => void recover(), 1000);
+        recheck.unref();
+      }
     });
     return current;
   }
@@ -317,9 +327,10 @@ export function createCommandWorkspace(options: {
     available,
     dispose: async () => {
       disposed = true;
+      clearTimeout(recheck);
       shutdown.abort();
       lifecycle.abort();
-      await Promise.allSettled([...pending]);
+      await Promise.allSettled([recovery, ...pending]);
     },
     async writeArtifact(id, path, bytes, signal) {
       threadIdentity(id);
