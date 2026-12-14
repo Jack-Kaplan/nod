@@ -364,22 +364,30 @@ test('mail checks retain the native curator HTTP status without provider content
   ]);
 });
 
-test('mail checks surface the model and sanitized HTTP 400 reason while redacting echoed email content and secrets', async () => {
+test('mail checks surface the model and known HTTP 400 reason without forwarding raw provider text', async () => {
   const apiKey = 'sk-proj-synthetic-secret-key-1234567890';
-  const otp = '482913';
+  const shortCode = 'X7K2P';
+  const plainWord = 'sunshine';
   const magicUrl = 'https://login.example.test/magic?token=supersecret';
-  const echoedPhrase = 'quarterly board agenda confidential';
+  const responses = [
+    new Response(
+      JSON.stringify({
+        error: {
+          message: `Invalid parameter for typesafe/jev-1.13: echoed ${shortCode} and ${plainWord} at ${magicUrl} with ${apiKey}`,
+        },
+      }),
+      { status: 400, headers: { 'content-type': 'application/json' } },
+    ),
+    new Response(
+      JSON.stringify({
+        raw: `unrecognized error echoing ${shortCode} and ${plainWord}`,
+      }),
+      { status: 400, headers: { 'content-type': 'application/json' } },
+    ),
+  ];
   const decisions = createDecisionModel({
     resolve: async () => ({ provider: 'openrouter', key: apiKey }),
-    fetch: async () =>
-      new Response(
-        JSON.stringify({
-          error: {
-            message: `Invalid parameter for typesafe/jev-1.13: rejected ${otp} at ${magicUrl} (${echoedPhrase}) with ${apiKey}`,
-          },
-        }),
-        { status: 400, headers: { 'content-type': 'application/json' } },
-      ),
+    fetch: async () => responses.shift() ?? assert.fail('Unexpected extra decision request.'),
   });
   const check = createMailCheck({
     curator: {
@@ -390,7 +398,7 @@ test('mail checks surface the model and sanitized HTTP 400 reason while redactin
     decisions,
   });
   const failures: unknown[] = [];
-  const result = await withFailureLog(
+  const knownResult = (await withFailureLog(
     (event, error) => failures.push({ event, ...Object(error) }),
     () =>
       privateEmailResult(
@@ -400,21 +408,40 @@ test('mail checks surface the model and sanitized HTTP 400 reason while redactin
               id: 'mail-1',
               from: 'sender@example.test',
               subject: 'Sign in link',
-              body: `Use ${otp} or open ${magicUrl} for the ${echoedPhrase}.`,
+              body: `Code ${shortCode}, password ${plainWord}, link ${magicUrl}.`,
             },
           ],
         },
         check,
       ),
-  );
-  const encoded = JSON.stringify(result);
-  assert.ok(encoded.includes('openrouter/typesafe/jev-1.13'));
-  assert.ok(encoded.includes('HTTP 400'));
-  assert.ok(encoded.includes('Invalid parameter for typesafe/jev-1.13'));
-  assert.ok(!encoded.includes(apiKey));
-  assert.ok(!encoded.includes(otp));
-  assert.ok(!encoded.includes('login.example.test'));
-  assert.ok(!encoded.includes(echoedPhrase));
+  )) as { contentWithheld?: { message: string } };
+  const knownEncoded = JSON.stringify(knownResult);
+  assert.ok(knownEncoded.includes('openrouter/typesafe/jev-1.13'));
+  assert.ok(knownEncoded.includes('HTTP 400'));
+  assert.ok(knownEncoded.includes('the provider rejected the request parameters'));
+  assert.ok(!knownEncoded.includes(apiKey));
+  assert.ok(!knownEncoded.includes(shortCode));
+  assert.ok(!knownEncoded.includes(plainWord));
+  assert.ok(!knownEncoded.includes('login.example.test'));
+
+  const unknownResult = (await privateEmailResult(
+    {
+      messages: [
+        {
+          id: 'mail-2',
+          from: 'sender@example.test',
+          subject: 'Sign in link',
+          body: `Code ${shortCode}, password ${plainWord}.`,
+        },
+      ],
+    },
+    check,
+  )) as { contentWithheld?: { message: string } };
+  const unknownEncoded = JSON.stringify(unknownResult);
+  assert.ok(unknownEncoded.includes('openrouter/typesafe/jev-1.13 (HTTP 400)'));
+  assert.ok(!unknownEncoded.includes('unrecognized error'));
+  assert.ok(!unknownEncoded.includes(shortCode));
+  assert.ok(!unknownEncoded.includes(plainWord));
   assert.deepEqual(failures, [{ event: 'mail_check_failed', code: 'decision_http', status: 400 }]);
 });
 
@@ -526,12 +553,26 @@ test('native curator HTTP 400 surfaces model and reason per email without hiding
   assert.equal(result.contentWithheld?.emails, 1);
   assert.ok((result.contentWithheld?.message ?? '').includes('compatible/fixture-mail-check'));
   assert.match(result.contentWithheld?.message ?? '', /HTTP 400/);
-  assert.match(
-    result.contentWithheld?.message ?? '',
-    /clear_thinking_20251015.*requires.*thinking/,
+  assert.ok(
+    (result.contentWithheld?.message ?? '').includes(
+      'the provider rejected a thinking configuration option',
+    ),
   );
   assert.ok(!(result.contentWithheld?.message ?? '').includes('request_id'));
   assert.ok(!(result.contentWithheld?.message ?? '').includes('{'));
+  await assert.rejects(
+    () =>
+      curator.curate({
+        task: 'check',
+        instructions: 'Return JSON.',
+        input: { subject: 'First subject' },
+      }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.ok(!Object.keys(error).includes('providerReason'));
+      return true;
+    },
+  );
 });
 
 test('invalid decision settings fail before reserving a budget or sending a request', async () => {
