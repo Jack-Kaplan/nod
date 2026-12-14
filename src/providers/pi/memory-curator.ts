@@ -385,9 +385,19 @@ export function createPiMemoryCurator(options: {
               ? `${retryNote} The reply stopped at the token limit.`
               : retryNote;
         const status = [...(reply.errorMessage ?? '').matchAll(/\(HTTP (\d{3})\)/g)].at(-1)?.[1];
+        const providerReason =
+          reply.stopReason === 'error' && reply.errorMessage
+            ? reply.errorMessage.trim().slice(0, 2000)
+            : reply.stopReason === 'length'
+              ? 'The reply stopped at the token limit.'
+              : undefined;
         throw Object.assign(
           new Error(`${label} Task: ${task}. Model: ${model.provider}/${model.id}.${detail}`),
-          { movesOn: failedBeforeAnswer(reply, requestFacts?.(reply)?.requestPhase) },
+          {
+            movesOn: failedBeforeAnswer(reply, requestFacts?.(reply)?.requestPhase),
+            model: `${model.provider}/${model.id}`,
+            ...(providerReason ? { providerReason } : {}),
+          },
           status
             ? {
                 providerStatus: Number(status),

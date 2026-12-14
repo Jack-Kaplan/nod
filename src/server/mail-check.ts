@@ -3,6 +3,7 @@ import type { MemoryCurator } from '../ports/memory-curator.ts';
 import type { MailCheck } from './integration-result.ts';
 import { spendingLimitReached } from './ledger.ts';
 import { logFailure } from './failure-log.ts';
+import { redactSecretText } from './redaction.ts';
 
 const decisionFailures: Record<string, string> = {
   decision_http: 'the check model request failed',
@@ -11,6 +12,107 @@ const decisionFailures: Record<string, string> = {
   decision_json: 'the check model returned invalid JSON',
   decision_validation: 'the check model returned an invalid response',
 };
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractProviderReason(error: unknown): string | undefined {
+  const candidate =
+    (error as { reason?: unknown })?.reason ??
+    (error as { providerReason?: unknown })?.providerReason;
+  if (typeof candidate !== 'string') return undefined;
+  let text = candidate
+    .trim()
+    .replace(/(?:\s*\[request phase: [^\]]+\])+\s*$/i, '')
+    .replace(/\s*\(HTTP \d{3}\)\s*$/i, '')
+    .trim();
+  if (!text) return undefined;
+  const jsonStart = text.indexOf('{');
+  if (jsonStart >= 0 && (jsonStart === 0 || /^\d{3}:?\s+$/.test(text.slice(0, jsonStart)))) {
+    try {
+      const parsed = JSON.parse(text.slice(jsonStart)) as {
+        error?: { message?: unknown; detail?: unknown } | string;
+        message?: unknown;
+        detail?: unknown;
+      };
+      const nested = parsed?.error;
+      const extracted =
+        typeof nested === 'string'
+          ? nested
+          : typeof nested?.message === 'string'
+            ? nested.message
+            : typeof nested?.detail === 'string'
+              ? nested.detail
+              : typeof parsed?.message === 'string'
+                ? parsed.message
+                : typeof parsed?.detail === 'string'
+                  ? parsed.detail
+                  : undefined;
+      if (extracted) text = extracted;
+    } catch {}
+  }
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  return normalized || undefined;
+}
+
+function emailLeakFragments(email: { from: string; subject: string; text: string }) {
+  const fragments = new Set<string>();
+  const add = (value: string, minLength = 4) => {
+    const trimmed = value.trim();
+    if (trimmed.length >= minLength) fragments.add(trimmed);
+  };
+  add(email.from);
+  add(email.subject);
+  const combined = `${email.subject} ${email.text}`;
+  for (const match of combined.matchAll(/\b\d{4,}\b/g)) add(match[0]);
+  for (const raw of combined.split(/\s+/)) {
+    const token = raw.replace(/^[(\[{"'`]+|[)\]}"'`.,;:!?]+$/g, '');
+    if (
+      token.length >= 6 &&
+      (/[0-9_/@-]/.test(token) || (/[a-z]/.test(token) && /[A-Z]/.test(token)))
+    )
+      fragments.add(token);
+  }
+  const words = combined.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  for (let index = 0; index + 2 < words.length; index++) {
+    const phrase = `${words[index]} ${words[index + 1]} ${words[index + 2]}`;
+    if (phrase.length >= 12) fragments.add(phrase);
+  }
+  return [...fragments].sort((left, right) => right.length - left.length);
+}
+
+function sanitizeMailCheckReason(
+  raw: string,
+  email: { from: string; subject: string; text: string },
+): string | undefined {
+  let cleaned = redactSecretText(raw)
+    .replace(/\bhttps?:\/\/\S+/gi, '[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return undefined;
+  const emailBody = `${email.from} ${email.subject} ${email.text}`
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+  if (cleaned.length >= 6 && emailBody.includes(cleaned.toLowerCase())) return undefined;
+  let cleanedLower = cleaned.toLowerCase();
+  for (const fragment of emailLeakFragments(email)) {
+    if (!cleanedLower.includes(fragment.toLowerCase())) continue;
+    cleaned = cleaned.replace(new RegExp(escapeRegExp(fragment), 'gi'), '[redacted]');
+    cleanedLower = cleaned.toLowerCase();
+  }
+  cleaned = cleaned
+    .replace(/(?:\[redacted\]\s*)+/g, '[redacted] ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const remaining = cleaned.replace(/\[redacted\]/g, '').replace(/[^a-z0-9]/gi, '');
+  return remaining.length >= 3 ? cleaned : undefined;
+}
+
+function formatCheckModel(error: unknown): string | undefined {
+  const model = (error as { model?: unknown })?.model;
+  return typeof model === 'string' && /^[a-z0-9._:/-]{1,120}$/i.test(model) ? model : undefined;
+}
 
 export function createMailCheck({
   curator,
@@ -155,7 +257,15 @@ export function createMailCheck({
               ...(httpStatus === undefined ? {} : { status: httpStatus }),
             }),
           );
-          return `${decisionFailures[code] ?? 'the check model request failed'}${httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`}`;
+          const model = formatCheckModel(error);
+          const prefix = `${decisionFailures[code] ?? 'the check model request failed'}${model ? ` for ${model}` : ''}${httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`}`;
+          const rawReason = extractProviderReason(error);
+          const reason = rawReason ? sanitizeMailCheckReason(rawReason, email) : undefined;
+          const budget = 300 - prefix.length - 2;
+          if (!reason || budget < 12) return prefix;
+          const clipped =
+            reason.length > budget ? `${reason.slice(0, budget - 1).trimEnd()}…` : reason;
+          return `${prefix}: ${clipped}`;
         }
       }),
     );

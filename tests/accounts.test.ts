@@ -364,6 +364,176 @@ test('mail checks retain the native curator HTTP status without provider content
   ]);
 });
 
+test('mail checks surface the model and sanitized HTTP 400 reason while redacting echoed email content and secrets', async () => {
+  const apiKey = 'sk-proj-synthetic-secret-key-1234567890';
+  const otp = '482913';
+  const magicUrl = 'https://login.example.test/magic?token=supersecret';
+  const echoedPhrase = 'quarterly board agenda confidential';
+  const decisions = createDecisionModel({
+    resolve: async () => ({ provider: 'openrouter', key: apiKey }),
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          error: {
+            message: `Invalid parameter for typesafe/jev-1.13: rejected ${otp} at ${magicUrl} (${echoedPhrase}) with ${apiKey}`,
+          },
+        }),
+        { status: 400, headers: { 'content-type': 'application/json' } },
+      ),
+  });
+  const check = createMailCheck({
+    curator: {
+      id: 'fixture',
+      configured: false,
+      curate: async () => assert.fail('Must not fall back to curator.'),
+    },
+    decisions,
+  });
+  const failures: unknown[] = [];
+  const result = await withFailureLog(
+    (event, error) => failures.push({ event, ...Object(error) }),
+    () =>
+      privateEmailResult(
+        {
+          messages: [
+            {
+              id: 'mail-1',
+              from: 'sender@example.test',
+              subject: 'Sign in link',
+              body: `Use ${otp} or open ${magicUrl} for the ${echoedPhrase}.`,
+            },
+          ],
+        },
+        check,
+      ),
+  );
+  const encoded = JSON.stringify(result);
+  assert.ok(encoded.includes('openrouter/typesafe/jev-1.13'));
+  assert.ok(encoded.includes('HTTP 400'));
+  assert.ok(encoded.includes('Invalid parameter for typesafe/jev-1.13'));
+  assert.ok(!encoded.includes(apiKey));
+  assert.ok(!encoded.includes(otp));
+  assert.ok(!encoded.includes('login.example.test'));
+  assert.ok(!encoded.includes(echoedPhrase));
+  assert.deepEqual(failures, [{ event: 'mail_check_failed', code: 'decision_http', status: 400 }]);
+});
+
+test('native curator HTTP 400 surfaces model and reason per email without hiding unaffected emails', async (t) => {
+  const { createServer } = await import('node:http');
+  const { createPiMemoryCurator } = await import('../src/providers/pi/memory-curator.ts');
+  let calls = 0;
+  const server = createServer(async (request, response) => {
+    let text = '';
+    for await (const chunk of request) text += chunk;
+    calls++;
+    if (text.includes('First subject')) {
+      response.writeHead(400, { 'content-type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          type: 'error',
+          request_id: 'req_synthetic_0123456789abcdef',
+          details: 'x'.repeat(320),
+          error: {
+            type: 'invalid_request_error',
+            message:
+              '`clear_thinking_20251015` strategy requires `thinking` to be enabled or adaptive',
+          },
+        }),
+      );
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-fixture',
+        object: 'chat.completion.chunk',
+        created: 1700000000,
+        model: 'fixture-mail-check',
+        choices: [
+          {
+            index: 0,
+            delta: { role: 'assistant', content: '{"access":false}' },
+            finish_reason: null,
+          },
+        ],
+      })}\n\ndata: ${JSON.stringify({
+        id: 'chatcmpl-fixture',
+        object: 'chat.completion.chunk',
+        created: 1700000000,
+        model: 'fixture-mail-check',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      })}\n\ndata: [DONE]\n\n`,
+    );
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const curator = createPiMemoryCurator({
+    provider: 'compatible',
+    configured: () => true,
+    retry: false,
+    resolve: async () => ({
+      provider: 'compatible',
+      method: 'api_key',
+      effort: 'off',
+      definition: {
+        choice: {
+          id: 'fixture-mail-check',
+          name: 'Synthetic mail',
+          images: false,
+          efforts: ['off'],
+          contextWindow: 128000,
+        },
+        spec: {
+          id: 'fixture-mail-check',
+          name: 'Synthetic mail',
+          provider: 'compatible',
+          api: 'openai-completions',
+          baseUrl,
+          reasoning: false,
+          input: ['text'],
+          contextWindow: 128000,
+          maxTokens: 8192,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+      },
+      read: async () => ({ type: 'endpoint', url: baseUrl, key: 'fixture-native-mail-key' }),
+    }),
+  });
+  const result = (await privateEmailResult(
+    {
+      messages: [
+        { id: 'failed-mail', from: 'a@example.test', subject: 'First subject', body: 'First body' },
+        { id: 'ok-mail', from: 'b@example.test', subject: 'Second subject', body: 'Second body' },
+      ],
+    },
+    createMailCheck({ curator }),
+  )) as {
+    messages: Array<{ id: string; subject?: string; body?: string; message?: string }>;
+    contentWithheld?: { emails: number; message: string };
+  };
+  assert.equal(calls, 2);
+  assert.equal(result.messages[0].subject, undefined);
+  assert.equal(result.messages[0].body, undefined);
+  assert.equal(result.messages[1].subject, 'Second subject');
+  assert.equal(result.messages[1].body, 'Second body');
+  assert.equal(result.contentWithheld?.emails, 1);
+  assert.ok((result.contentWithheld?.message ?? '').includes('compatible/fixture-mail-check'));
+  assert.match(result.contentWithheld?.message ?? '', /HTTP 400/);
+  assert.match(
+    result.contentWithheld?.message ?? '',
+    /clear_thinking_20251015.*requires.*thinking/,
+  );
+  assert.ok(!(result.contentWithheld?.message ?? '').includes('request_id'));
+  assert.ok(!(result.contentWithheld?.message ?? '').includes('{'));
+});
+
 test('invalid decision settings fail before reserving a budget or sending a request', async () => {
   let reservations = 0;
   let requests = 0;
