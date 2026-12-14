@@ -174,6 +174,21 @@ test(
         prompt: 'Read fixture Gmail.',
         error: /trust check couldn't decide/i,
       },
+      {
+        name: 'disconnected app fails with connect reason',
+        service: 'outlook',
+        connections: 0,
+        prompt: 'Read fixture Outlook.',
+        error: /Connect Outlook in Apps first/i,
+      },
+      {
+        name: 'empty app tool search with no fallback records failed status',
+        service: 'outlook',
+        connections: 0,
+        prompt: 'Search fixture Outlook.',
+        appFailures: 0,
+        error: /No tool named OUTLOOK_LIST_MESSAGES|No app tools were available/i,
+      },
     ];
     for (const scenario of cases) {
       await t.test(scenario.name, async (sub) => {
@@ -217,7 +232,7 @@ test(
           [run!.turnId],
         );
         assert.deepEqual(execution, {
-          app_failures: 1,
+          app_failures: scenario.appFailures ?? 1,
           app_actions: 0,
           approvals: 0,
         });

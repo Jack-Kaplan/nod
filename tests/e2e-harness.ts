@@ -282,10 +282,16 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
   const appRead =
     background &&
     pending.findLast(
-      ({ text }) => text.includes('Read fixture Gmail.') || text.includes('Read fixture Calendar.'),
+      ({ text }) =>
+        text.includes('Read fixture Gmail.') ||
+        text.includes('Read fixture Calendar.') ||
+        text.includes('Read fixture Outlook.') ||
+        text.includes('Search fixture Outlook.'),
     );
   if (appRead) {
     const calendar = appRead.text.includes('Read fixture Calendar.');
+    const outlook = appRead.text.includes('Read fixture Outlook.');
+    const outlookSearch = appRead.text.includes('Search fixture Outlook.');
     const requestCalls = current
       .filter((entry) => entry.role === 'assistant')
       .flatMap((entry) => (Array.isArray(entry.content) ? entry.content : []));
@@ -293,14 +299,21 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
       return {
         call: {
           name: 'apps',
-          arguments: {
-            action: calendar ? 'GOOGLECALENDAR_EVENTS_LIST' : 'GMAIL_FETCH_EMAILS',
-            args: {},
-          },
+          arguments: outlookSearch
+            ? { action: 'SEARCH_TOOLS', args: { query: 'OUTLOOK_LIST_MESSAGES' } }
+            : {
+                action: calendar
+                  ? 'GOOGLECALENDAR_EVENTS_LIST'
+                  : outlook
+                    ? 'OUTLOOK_LIST_MESSAGES'
+                    : 'GMAIL_FETCH_EMAILS',
+                args: {},
+              },
         },
       };
     if (!requestCalls.some((part) => part.name === 'send_message')) {
-      const readSucceeded = current.some((entry) => entry.role === 'toolResult' && !entry.isError);
+      const readSucceeded =
+        !outlookSearch && current.some((entry) => entry.role === 'toolResult' && !entry.isError);
       return {
         call: {
           name: 'send_message',
@@ -309,7 +322,9 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
               ? 'Read fixture app data.'
               : calendar
                 ? "Couldn't read your calendars."
-                : "Couldn't read your Gmail inbox.",
+                : outlook || outlookSearch
+                  ? "Couldn't read your Outlook inbox."
+                  : "Couldn't read your Gmail inbox.",
             intent: 'final',
           },
         },
@@ -490,9 +505,11 @@ async function serve() {
       if (input.purpose === 'confirmation')
         return { text: 'Confirm this action?', action: 'Confirm', decline: 'Cancel' };
       if (!input.action) return undefined;
-      const appReadAction = ['GMAIL_FETCH_EMAILS', 'GOOGLECALENDAR_EVENTS_LIST'].includes(
-        input.action.name ?? '',
-      );
+      const appReadAction = [
+        'GMAIL_FETCH_EMAILS',
+        'GOOGLECALENDAR_EVENTS_LIST',
+        'OUTLOOK_LIST_MESSAGES',
+      ].includes(input.action.name ?? '');
       if (request.instructions?.includes('"readOnly"')) return { readOnly: appReadAction };
       if (appReadAction) {
         if (outage === 'trust-error')

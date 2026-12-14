@@ -62,6 +62,7 @@ import { localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
 import type { ObservationProvider, ObservationSource } from '../ports/proactivity.ts';
 import {
   ScheduledAppReadError,
+  scheduledAppSearchEmpty,
   awaitScheduledReadRetry,
   randomScheduledReadRetryDelayMs,
   connectionCode,
@@ -877,11 +878,12 @@ function appReadRefusal(error: unknown): { coded: boolean } | undefined {
     .object({
       upstreamStatus: z.number().optional(),
       status: z.number().optional(),
+      statusCode: z.number().optional(),
       code: z.string().optional(),
     })
     .safeParse(error);
   if (!refusal.success) return undefined;
-  const status = refusal.data.upstreamStatus ?? refusal.data.status;
+  const status = refusal.data.upstreamStatus ?? refusal.data.status ?? refusal.data.statusCode;
   if (status !== 429 && status !== 503) return undefined;
   return { coded: connectionCode(refusal.data.code) !== undefined };
 }
@@ -3067,6 +3069,13 @@ async function initializeApplication(
         const origin = await turnOrigin(turn.turnId);
         const readWork = origin?.source === 'user' ? 'read' : 'background';
         const scheduled = origin?.source === 'schedule';
+        const scheduledAppError = (error: unknown) =>
+          !scheduled || options.signal.aborted || error instanceof ScheduledAppReadError
+            ? error
+            : new ScheduledAppReadError(
+                safeIntegrationFailure(error),
+                appReadRefusal(error) ? 'connection_service' : 'unknown',
+              );
         const confirmScheduledReadRetryIsReadOnly = async (
           input: Record<string, unknown>,
           signal: AbortSignal,
@@ -3095,20 +3104,19 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
+            if (options.signal.aborted) throw error;
             const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
-            if (!refusal) throw error;
-            const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
             if (
-              !refusal.coded ||
+              !refusal?.coded ||
               (await turnStartedSideEffect(turn.turnId)) ||
               !(await confirmScheduledReadRetryIsReadOnly(input, options.signal))
             )
-              throw unresolved;
+              throw scheduledAppError(error);
             await awaitScheduledReadRetry(
               adapters.scheduledReadRetryDelayMs?.() ?? randomScheduledReadRetryDelayMs(),
               options.signal,
             );
-            if (await turnStartedSideEffect(turn.turnId)) throw unresolved;
+            if (await turnStartedSideEffect(turn.turnId)) throw scheduledAppError(error);
             try {
               return await integrations.execute(
                 ownerId,
@@ -3120,20 +3128,61 @@ async function initializeApplication(
                 'read',
               );
             } catch (retried) {
-              throw appReadRefusal(retried)
-                ? new ScheduledAppReadError(safeIntegrationFailure(retried))
-                : retried;
+              throw scheduledAppError(retried);
             }
           }
         };
         if (action === 'SEARCH_TOOLS') {
           await options.admit?.(false, true);
-          return executeApp(args, undefined, readWork);
+          const result = await executeApp(args, undefined, readWork);
+          if (scheduled && result && typeof result === 'object') {
+            const record = result as {
+              status?: unknown;
+              message?: unknown;
+              tools?: Record<string, unknown>;
+              incomplete?: unknown;
+              schemaError?: unknown;
+            };
+            const toolCount =
+              record.tools && typeof record.tools === 'object'
+                ? Object.keys(record.tools).length
+                : 0;
+            const incomplete =
+              typeof record.incomplete === 'string' && record.incomplete.trim()
+                ? record.incomplete.trim()
+                : undefined;
+            const schemaError =
+              typeof record.schemaError === 'string' && record.schemaError.trim()
+                ? record.schemaError.trim()
+                : undefined;
+            if (toolCount === 0 || incomplete || schemaError) {
+              const query = typeof args.query === 'string' ? args.query.trim() : '';
+              const rawReason =
+                incomplete ??
+                schemaError ??
+                (record.status === 'rejected' &&
+                typeof record.message === 'string' &&
+                record.message.trim()
+                  ? record.message.trim()
+                  : query
+                    ? `No app tools were available for "${query.slice(0, 120)}".`
+                    : 'No app tools were available for this scheduled run.');
+              const reason = publicText(redactIntegrationFailure(rawReason)).slice(0, 600);
+              return Object.assign({}, record, { [scheduledAppSearchEmpty]: reason });
+            }
+          }
+          return result;
         }
         if (isLocalFilesAction(action) && localFiles.available && !(await localFiles.enabled())) {
-          await localFiles.assertStartedByOwner(turn);
           const input = { localFilesEnabled: true };
-          const verdict = await trust.check(turn, 'NOD_notification_preferences_update', input);
+          const verdict = await (async () => {
+            try {
+              await localFiles.assertStartedByOwner(turn);
+              return await trust.check(turn, 'NOD_notification_preferences_update', input);
+            } catch (error) {
+              throw scheduledAppError(error);
+            }
+          })();
           return approvals.request(turn, 'NOD_notification_preferences_update', input, {
             allowed: !verdict.confirm,
             ...(verdict.confirm ? {} : { basis: verdict.basis }),
@@ -3146,55 +3195,62 @@ async function initializeApplication(
             },
           });
         }
-        await integrations.assertOffered(ownerId, action, options.signal);
-        const prepare = async () => {
-          if (hasWorkspaceFiles(args)) {
-            const ref = options.signal
-              ? { turnId: turn.turnId, signal: options.signal }
-              : turn.turnId;
-            await withTurnLock(ref, async () => {});
-            const result = await integrations.prepare(
-              ownerId,
-              action,
-              args,
-              turn,
-              options.signal,
-              true,
-            );
-            await withTurnLock(ref, async () => {});
-            return result;
+        const { connectedDetails, verdict, prepared } = await (async () => {
+          try {
+            await integrations.assertOffered(ownerId, action, options.signal);
+            const prepare = async () => {
+              if (hasWorkspaceFiles(args)) {
+                const ref = options.signal
+                  ? { turnId: turn.turnId, signal: options.signal }
+                  : turn.turnId;
+                await withTurnLock(ref, async () => {});
+                const result = await integrations.prepare(
+                  ownerId,
+                  action,
+                  args,
+                  turn,
+                  options.signal,
+                  true,
+                );
+                await withTurnLock(ref, async () => {});
+                return result;
+              }
+              return isLocalFilesAction(action)
+                ? integrations.prepare(ownerId, action, args, turn, options.signal)
+                : integrations.prepare(ownerId, action, args);
+            };
+            const resolved =
+              isLocalFilesAction(action) ||
+              action === 'CONNECTED_HTTP' ||
+              action === 'CONNECTED_MCP_CALL'
+                ? await prepare()
+                : undefined;
+            const connectedDetails =
+              action === 'CONNECTED_HTTP' || action === 'CONNECTED_MCP_CALL'
+                ? await discovered.approvalDetails(action, resolved!, options.signal)
+                : undefined;
+            const rawTrustArgs = resolved ?? args;
+            const {
+              account: _account,
+              request: _request,
+              mcpTool: _mcpTool,
+              ...cleanTrustArgs
+            } = rawTrustArgs;
+            const trustArgs = connectedDetails
+              ? {
+                  ...cleanTrustArgs,
+                  account: connectedDetails.account,
+                  ...('request' in connectedDetails ? { request: connectedDetails.request } : {}),
+                  ...('tool' in connectedDetails ? { mcpTool: connectedDetails.tool } : {}),
+                }
+              : rawTrustArgs;
+            const verdict = await trust.check(turn, action, trustArgs, options.signal);
+            const prepared = resolved ?? (await prepare());
+            return { connectedDetails, verdict, prepared };
+          } catch (error) {
+            throw scheduledAppError(error);
           }
-          return isLocalFilesAction(action)
-            ? integrations.prepare(ownerId, action, args, turn, options.signal)
-            : integrations.prepare(ownerId, action, args);
-        };
-        const resolved =
-          isLocalFilesAction(action) ||
-          action === 'CONNECTED_HTTP' ||
-          action === 'CONNECTED_MCP_CALL'
-            ? await prepare()
-            : undefined;
-        const connectedDetails =
-          action === 'CONNECTED_HTTP' || action === 'CONNECTED_MCP_CALL'
-            ? await discovered.approvalDetails(action, resolved!, options.signal)
-            : undefined;
-        const rawTrustArgs = resolved ?? args;
-        const {
-          account: _account,
-          request: _request,
-          mcpTool: _mcpTool,
-          ...cleanTrustArgs
-        } = rawTrustArgs;
-        const trustArgs = connectedDetails
-          ? {
-              ...cleanTrustArgs,
-              account: connectedDetails.account,
-              ...('request' in connectedDetails ? { request: connectedDetails.request } : {}),
-              ...('tool' in connectedDetails ? { mcpTool: connectedDetails.tool } : {}),
-            }
-          : rawTrustArgs;
-        const verdict = await trust.check(turn, action, trustArgs, options.signal);
-        const prepared = resolved ?? (await prepare());
+        })();
         const confirmationSession = approvalTargets.createConfirmationSession({
           turn,
           action,
