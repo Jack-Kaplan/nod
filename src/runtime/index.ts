@@ -38,7 +38,7 @@ import {
 } from '../ports/agent.ts';
 import type { Computer, Workspace, WorkspaceSession } from '../ports/computer.ts';
 import { BrowserActionError } from '../ports/computer.ts';
-import { ScheduledAppReadError } from '../ports/integrations.ts';
+import { ScheduledAppReadError, type ScheduledRunFailure } from '../ports/integrations.ts';
 import { threadIdentity } from '../ports/thread-identity.ts';
 import {
   compactHistory,
@@ -388,9 +388,10 @@ export function createAgentRuntime(dependencies: {
     let contextExhausted = false;
     let modelFailure: ModelFailure | undefined;
     let modelIncomplete: 'output' | 'context' | undefined;
-    let scheduledReadFailure: string | undefined;
+    let scheduledFailure: { error: string; failure: ScheduledRunFailure } | undefined;
     let fallbackSucceeded = false;
     let scheduleCompleted = false;
+    let blockedApp: string | undefined;
     const progress = toolProgress();
     let completed = false;
     let lastReply = '';
@@ -669,6 +670,12 @@ export function createAgentRuntime(dependencies: {
         apps.find((app) => action.startsWith(`${app.slug.toUpperCase()}_`))
       )?.name;
     };
+    const blockedReason = (slug: string) => {
+      const app = context.connectedApps?.find((entry) => entry.slug === slug);
+      return context.connectedApps && !app
+        ? `${slug} had no active connected account when this scheduled run started, so Nod couldn't do the scheduled work. Check it in ${appPages['/apps']}.`
+        : `Nod didn't reach ${app?.name ?? slug}, which this scheduled run needed, so the scheduled work wasn't done.`;
+    };
     const guard = (
       name: string,
       params: unknown,
@@ -818,22 +825,41 @@ export function createAgentRuntime(dependencies: {
           assertActive();
           const reply =
             name === 'send_message'
-              ? (params as { intent?: unknown; scheduleCompleted?: unknown } | null)
+              ? (params as {
+                  intent?: unknown;
+                  scheduleCompleted?: unknown;
+                  scheduleBlocked?: unknown;
+                } | null)
               : null;
           if (
-            reply?.scheduleCompleted &&
-            (!scheduledReadFailure || !fallbackSucceeded || reply.intent !== 'final')
+            reply?.scheduleBlocked &&
+            (reply.intent !== 'final' ||
+              reply.scheduleCompleted ||
+              !context.background ||
+              !context.scheduledRun)
           )
             throw new Error(
-              'scheduleCompleted is only for a final result after another tool in this run fulfilled the schedule despite a connection service refusal.',
+              'scheduleBlocked is only for the final result of a scheduled run, without scheduleCompleted.',
             );
-          if (scheduledReadFailure && reply?.intent === 'final' && !reply.scheduleCompleted)
+          if (
+            reply?.scheduleCompleted &&
+            (!scheduledFailure || !fallbackSucceeded || reply.intent !== 'final')
+          )
             throw new Error(
-              'A connection service refusal blocked this scheduled run. Send a final result only with scheduleCompleted true after another tool fulfilled the schedule. Otherwise end without a final reply: Nod reports the failure to the owner.',
+              'scheduleCompleted is only for a final result after another tool in this run fulfilled the schedule despite a failed app read.',
+            );
+          if (
+            scheduledFailure &&
+            reply?.intent === 'final' &&
+            !reply.scheduleCompleted &&
+            !reply.scheduleBlocked
+          )
+            throw new Error(
+              'An app read failed in this scheduled run. Send a final result only with scheduleCompleted true after another tool fulfilled the schedule. Otherwise end without a final reply: Nod reports the failure to the owner.',
             );
           const output = await untilAborted(nestedCalls.run(nested, execute), signal);
           signal.throwIfAborted();
-          if (scheduledReadFailure && name !== 'send_message') fallbackSucceeded = true;
+          if (scheduledFailure && name !== 'send_message') fallbackSucceeded = true;
           if (name === 'computer') learnComputerApps(params, output);
           if (
             reply?.intent === 'final' &&
@@ -842,6 +868,7 @@ export function createAgentRuntime(dependencies: {
           ) {
             finalDelivered = true;
             scheduleCompleted = reply.scheduleCompleted === true;
+            if (typeof reply.scheduleBlocked === 'string') blockedApp = reply.scheduleBlocked;
           }
           if (
             name === 'share_file' ||
@@ -961,9 +988,9 @@ export function createAgentRuntime(dependencies: {
               : {}),
           });
           if (!signal.aborted && error instanceof ScheduledAppReadError) {
-            scheduledReadFailure ??= failure;
+            scheduledFailure ??= { error: failure, failure: error.failure };
             throw new Error(
-              `${failure}\nContinue with any available fallback. If you fulfill the schedule another way, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this refusal still prevents completion, end without a final reply: Nod marks the run failed, tells the owner why, and does not retry it.`,
+              `${failure}\nContinue with any available fallback. If you fulfill the schedule another way, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this failure still prevents completion, end without a final reply: Nod marks the run failed, tells the owner why, and does not retry it.`,
             );
           }
           if (
@@ -1134,8 +1161,11 @@ export function createAgentRuntime(dependencies: {
                     },
                     { additionalProperties: false },
                   )
-                : name === 'send_message' && !context.background
-                  ? Type.Omit(tool.parameters, ['scheduleCompleted'])
+                : name === 'send_message'
+                  ? Type.Omit(tool.parameters, [
+                      ...(context.background ? [] : ['scheduleCompleted']),
+                      ...(context.background && context.scheduledRun ? [] : ['scheduleBlocked']),
+                    ])
                   : tool.parameters;
             const deferredByRole = coordinator && (name === 'computer' || name === 'files');
             const eager = Boolean(tool.eager && !deferredByRole);
@@ -1983,8 +2013,10 @@ export function createAgentRuntime(dependencies: {
           : '';
       waitingForUser = status !== 'succeeded';
       completed = true;
-      if (status === 'succeeded' && scheduledReadFailure && !scheduleCompleted)
-        return { status: 'failed', error: scheduledReadFailure };
+      if (status === 'succeeded' && ((scheduledFailure && !scheduleCompleted) || blockedApp))
+        return scheduledFailure
+          ? { status: 'failed', ...scheduledFailure }
+          : { status: 'failed', error: blockedReason(blockedApp!), failure: 'app_unavailable' };
       if (!compactedDuringTurn) preparedMemory?.commit();
       return {
         status,

@@ -314,6 +314,7 @@ export const analyticsEvent = z.discriminatedUnion('event', [
               'model',
               'offline',
               'connection_service',
+              'app_unavailable',
               'unknown',
             ])
             .optional(),

@@ -576,7 +576,14 @@ export const toolDefinitions = {
       scheduleCompleted: Type.Optional(
         Type.Literal(true, {
           description:
-            'Use with final when a fallback fulfills a schedule after a connection refusal.',
+            'Use with final when a fallback fulfills a schedule after a failed app read.',
+        }),
+      ),
+      scheduleBlocked: Type.Optional(
+        Type.String({
+          pattern: '^[a-z0-9][a-z0-9_-]{0,63}$',
+          description:
+            'Use with final instead of a reply when this schedule needs an app you could not use: its slug, such as gmail. Nod marks the run failed and tells the owner; text is not sent.',
         }),
       ),
     }),
@@ -1613,6 +1620,12 @@ export function nodTools(
           : [],
     },
     bind(toolDefinitions.send_message, async (p) => {
+      if (p.scheduleBlocked)
+        return {
+          delivered: true,
+          presentation: 'none',
+          message: 'Recorded that the scheduled work could not be done. Nod tells the owner.',
+        };
       if (p.scheduleCompleted && !p.text.trim() && p.presentation === undefined)
         return {
           delivered: true,

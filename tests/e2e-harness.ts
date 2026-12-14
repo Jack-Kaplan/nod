@@ -202,6 +202,19 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
     const requestCalls = current
       .filter((entry) => entry.role === 'assistant')
       .flatMap((entry) => (Array.isArray(entry.content) ? entry.content : []));
+    if (gmailCheck.text.includes('Skip the app search.'))
+      return requestCalls.some((part) => part.name === 'send_message')
+        ? { text: '' }
+        : {
+            call: {
+              name: 'send_message',
+              arguments: {
+                text: 'I could not check Gmail.',
+                intent: 'final',
+                scheduleBlocked: 'gmail',
+              },
+            },
+          };
     if (!requestCalls.some((part) => part.name === 'apps'))
       return {
         call: {
@@ -355,17 +368,19 @@ async function serve() {
     integration.provider.createSession = async () => {
       throw new IntegrationConnectionError('unavailable', 'session', 503, 'service_unavailable');
     };
-  if (outage === 'search') {
+  if (outage === 'search' || outage === 'search-failure') {
     const createSession = integration.provider.createSession.bind(integration.provider);
     integration.provider.createSession = async (...args) => ({
       ...(await createSession(...args)),
       search: async () => {
-        throw new IntegrationConnectionError(
-          'unavailable',
-          'session',
-          503,
-          'security_service_unavailable',
-        );
+        throw outage === 'search'
+          ? new IntegrationConnectionError(
+              'unavailable',
+              'session',
+              503,
+              'security_service_unavailable',
+            )
+          : Object.assign(new Error('Synthetic tool search failure.'), { status: 500 });
       },
     });
   }
@@ -474,7 +489,7 @@ export async function startNod(
   options: {
     checker?: boolean;
     nodeEnv?: string;
-    appOutage?: 'session' | 'search';
+    appOutage?: 'session' | 'search' | 'search-failure';
   } = {},
 ) {
   const base = new URL(process.env.TEST_DATABASE_URL!);

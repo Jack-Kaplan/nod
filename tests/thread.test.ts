@@ -3578,6 +3578,26 @@ test(
               background: true,
             });
             await completed(quiet, 'background', false, 'no_reply');
+            for (const failure of ['connection_service', 'app_unavailable'] as const) {
+              inspectObserver = async () => ({
+                status: 'failed',
+                error: 'Synthetic scheduled app failure.',
+                failure,
+              });
+              const failedRun = await thread.enqueueTurn(`Synthetic ${failure} schedule`, {
+                source: 'schedule',
+              });
+              await completed(failedRun, 'scheduled', false, 'failed', 'failed');
+              assert.equal(
+                analyticsEvents.find(
+                  (event) =>
+                    event.event === 'turn_completed' &&
+                    event.properties.run_id === analyticsRuns.get(failedRun),
+                )!.properties.failure_reason,
+                failure,
+              );
+            }
+            inspectObserver = inspect;
             for (const kind of ['file', 'audio']) {
               const delivered = await thread.submitUserMessage(`Synthetic analytics ${kind} reply`);
               await completed(delivered.turnId, 'immediate', true, 'reply');

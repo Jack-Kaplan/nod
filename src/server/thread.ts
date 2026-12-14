@@ -55,6 +55,7 @@ import {
 } from './artifacts.ts';
 import { SpeechLanguageError, type SpeechService } from './speech.ts';
 import type { GeneratedAudio } from '../ports/speech.ts';
+import type { ScheduledRunFailure } from '../ports/integrations.ts';
 import type { PreviewImage } from '../ports/link-preview.ts';
 import type { Artifact, MessageReaction, SpeechReplyMode } from '../shared/contracts.ts';
 import type { BrowserStep, RuntimeContext, RuntimeResult } from '../ports/agent.ts';
@@ -1860,7 +1861,7 @@ async function failTurn(
     type,
   }: {
     next?: string;
-    failure?: 'model' | 'offline' | 'connection_service' | 'preparation_limit' | 'unknown';
+    failure?: 'model' | 'offline' | ScheduledRunFailure | 'preparation_limit' | 'unknown';
     contextExhausted?: boolean;
     cause?: Pick<ScheduleRunPresentation, 'reason' | 'code' | 'link'>;
     onlyExpired?: boolean;
@@ -2496,7 +2497,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     'failed';
   let waitingReason: 'question' | 'approval' | 'credentials' | undefined;
   let limited = false;
-  let failure: 'model' | 'offline' | 'connection_service' | 'preparation_limit' | 'unknown' =
+  let failure: 'model' | 'offline' | ScheduledRunFailure | 'preparation_limit' | 'unknown' =
     'unknown';
   let modelFailure: { kind: Exclude<ModelFailure['kind'], 'preparation_limit'>; status?: number } =
     {
@@ -3593,22 +3594,13 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     settledTurn = true;
     if (result.status === 'failed' && !signal.aborted) {
       outcome = 'failed';
-      failure = 'connection_service';
-      await failTurn(
-        turnId,
-        dependencies.present,
-        result.error ?? 'The connection service refused a scheduled app read.',
-        {
-          expected: true,
-          failure,
-          cause: {
-            reason: (result.error ?? 'The connection service refused a scheduled app read.').slice(
-              0,
-              2_000,
-            ),
-          },
-        },
-      );
+      failure = result.failure ?? 'app_unavailable';
+      const reason = result.error ?? 'A scheduled app read failed.';
+      await failTurn(turnId, dependencies.present, reason, {
+        expected: true,
+        failure,
+        cause: { reason: reason.slice(0, 2_000) },
+      });
       return;
     }
     outcome = signal.aborted ? 'cancelled' : result.status;

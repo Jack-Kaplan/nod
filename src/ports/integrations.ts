@@ -263,7 +263,14 @@ export interface IntegrationBackoff {
   status: number;
   code?: IntegrationConnectionError['code'];
 }
-export class ScheduledAppReadError extends Error {}
+export type ScheduledRunFailure = 'connection_service' | 'app_unavailable';
+export class ScheduledAppReadError extends Error {
+  failure: ScheduledRunFailure;
+  constructor(message: string, failure: ScheduledRunFailure) {
+    super(message);
+    this.failure = failure;
+  }
+}
 export const scheduledReadRetryDelayMinMs = 15_000;
 export const scheduledReadRetryDelayMaxMs = 45_000;
 export function randomScheduledReadRetryDelayMs(random: () => number = Math.random): number {

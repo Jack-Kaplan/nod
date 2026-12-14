@@ -3066,6 +3066,11 @@ async function initializeApplication(
             return false;
           }
         };
+        const scheduledAppFailure = (error: unknown) =>
+          new ScheduledAppReadError(
+            safeIntegrationFailure(error),
+            appReadRefusal(error) ? 'connection_service' : 'app_unavailable',
+          );
         const executeApp = async (
           input: Record<string, unknown>,
           binding: string | undefined,
@@ -3082,11 +3087,11 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
-            const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
-            if (!refusal) throw error;
-            const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
+            if (!scheduled || work !== 'background' || options.signal?.aborted) throw error;
+            const refusal = appReadRefusal(error);
+            const unresolved = scheduledAppFailure(error);
             if (
-              !refusal.coded ||
+              !refusal?.coded ||
               (await turnStartedSideEffect(turn.turnId)) ||
               !(await confirmScheduledReadRetryIsReadOnly(input, options.signal))
             )
@@ -3107,9 +3112,8 @@ async function initializeApplication(
                 'read',
               );
             } catch (retried) {
-              throw appReadRefusal(retried)
-                ? new ScheduledAppReadError(safeIntegrationFailure(retried))
-                : retried;
+              if (options.signal?.aborted) throw retried;
+              throw scheduledAppFailure(retried);
             }
           }
         };
