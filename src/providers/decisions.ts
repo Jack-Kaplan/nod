@@ -279,11 +279,12 @@ export function createDecisionModel(options: {
         httpStatus = response.status;
         if (!response.ok) {
           failure = 'decision_http';
-          throw Object.assign(
-            await modelServiceError(response, `${connection.provider}/${model} request`, [
-              connection.key,
-            ]),
-            { model: `${connection.provider}/${model}` },
+          throw await modelServiceError(
+            response,
+            `${connection.provider}/${model} request`,
+            [connection.key],
+            undefined,
+            `${connection.provider}/${model}`,
           );
         }
         failure = 'decision_response';

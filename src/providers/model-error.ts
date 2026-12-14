@@ -27,9 +27,11 @@ export async function modelServiceError(
   service: string,
   secrets: string[] = [],
   detailFields = ['message', 'type', 'code', 'status', 'param'],
+  model?: string,
 ) {
   let reason = response.statusText;
   let serviceReason: string | undefined;
+  let request: ModelServiceError['request'];
   const reader = response.body?.getReader();
   try {
     if (
@@ -51,6 +53,13 @@ export async function modelServiceError(
       const error = body.error ?? body;
       if (typeof error === 'string') reason = serviceReason = error;
       else if (error && typeof error === 'object') {
+        request = Object.fromEntries(
+          ['type', 'code', 'param'].flatMap((name) =>
+            typeof error[name] === 'string'
+              ? [[name, modelErrorText(error[name], secrets).slice(0, 100)]]
+              : [],
+          ),
+        );
         const message = typeof error.message === 'string' ? error.message : error.detail;
         if (typeof message === 'string') serviceReason = message;
         else if (detailFields.includes('description') && typeof error.description === 'string')
@@ -77,5 +86,7 @@ export async function modelServiceError(
       ? response.status
       : undefined,
     details,
+    model ? modelErrorText(model, secrets) : undefined,
+    request,
   );
 }

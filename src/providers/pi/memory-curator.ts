@@ -378,9 +378,10 @@ export function createPiMemoryCurator(options: {
         const retryNote = retriedAfterLength
           ? ' Retried at lightest reasoning effort after stopping at the token limit.'
           : '';
+        const providerDetail = reply.errorMessage?.trim().slice(0, 300);
         const detail =
-          reply.stopReason === 'error' && reply.errorMessage
-            ? `${retryNote} The provider said: ${reply.errorMessage.trim().slice(0, 300)}`
+          reply.stopReason === 'error' && providerDetail
+            ? `${retryNote} The provider said: ${providerDetail}`
             : reply.stopReason === 'length'
               ? `${retryNote} The reply stopped at the token limit.`
               : retryNote;
@@ -392,11 +393,11 @@ export function createPiMemoryCurator(options: {
                 message,
                 undefined,
                 Number(status),
-                reply.errorMessage?.trim().slice(0, 300),
+                providerDetail,
+                `${model.provider}/${model.id}`,
               )
             : new Error(message),
           {
-            model: `${model.provider}/${model.id}`,
             movesOn: failedBeforeAnswer(reply, requestFacts?.(reply)?.requestPhase),
           },
           status

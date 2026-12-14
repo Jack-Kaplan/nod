@@ -43,13 +43,13 @@ export class ModelAuthError extends Error {
 }
 
 export class ModelServiceError extends Error {
-  model?: string;
-
   constructor(
     message: string,
     readonly reason?: string,
     readonly status?: number,
     readonly details?: string,
+    readonly model?: string,
+    readonly request?: { type?: string; code?: string; param?: string },
   ) {
     super(message);
   }

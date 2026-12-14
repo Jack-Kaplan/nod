@@ -186,7 +186,7 @@ export async function privateEmailResult(
           .filter((entry) => emailMetadataHeaders.has(entry.name.toLowerCase()))
           .map(({ name, value }) => ({ name, value }));
         if (checks[index] !== true) {
-          const reason = String(checks[index] ?? 'the check gave no answer').slice(0, 2000);
+          const reason = String(checks[index] ?? 'the check gave no answer').slice(0, 300);
           withheld.set(reason, (withheld.get(reason) ?? 0) + 1);
         }
         return {
@@ -213,7 +213,11 @@ export async function privateEmailResult(
       ...withheld,
     ]
       .map(([reason, emails]) => `${reason} (${emails})`)
-      .join('; ')}. Their content is unknown, not empty. Tell the owner what was withheld and why.`,
+      .join('; ')
+      .slice(
+        0,
+        300,
+      )}. Their content is unknown, not empty. Tell the owner what was withheld and why.`,
   };
   return result && typeof result === 'object' && !Array.isArray(result)
     ? Object.assign({ contentWithheld }, result, { contentWithheld })

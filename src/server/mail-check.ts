@@ -4,7 +4,7 @@ import { ModelServiceError } from '../ports/models.ts';
 import type { MailCheck } from './integration-result.ts';
 import { spendingLimitReached } from './ledger.ts';
 import { logFailure } from './failure-log.ts';
-import { createRedactor, createTextRedactor } from './redaction.ts';
+import { createTextRedactor } from './redaction.ts';
 
 const decisionFailures: Record<string, string> = {
   decision_http: 'the check model request failed',
@@ -13,6 +13,38 @@ const decisionFailures: Record<string, string> = {
   decision_json: 'the check model returned invalid JSON',
   decision_validation: 'the check model returned an invalid response',
 };
+const providerReasons: Record<string, string> = {
+  unsupported_model: 'The requested model does not support decisions.',
+  model_not_found: 'The requested model is unavailable to this connection.',
+  unsupported_parameter: 'The provider does not support a request parameter.',
+  invalid_parameter: 'The provider rejected a request parameter.',
+  context_length_exceeded: 'The request exceeds the model context limit.',
+  invalid_api_key: 'The provider rejected the model credential.',
+  insufficient_quota: 'The provider quota is exhausted.',
+  rate_limit_exceeded: 'The provider rate limit was exceeded.',
+};
+const providerTypes = new Set([
+  'invalid_request_error',
+  'authentication_error',
+  'permission_error',
+  'rate_limit_error',
+  'overloaded_error',
+  'api_error',
+  'not_found_error',
+]);
+const providerParams = new Set([
+  'model',
+  'input',
+  'state',
+  'questions',
+  'provider',
+  'temperature',
+  'response_format',
+  'reasoning',
+  'thinking',
+  'max_tokens',
+  'context_management',
+]);
 
 export function createMailCheck({
   curator,
@@ -161,23 +193,26 @@ export function createMailCheck({
           );
           const failure = `${decisionFailures[code] ?? 'the check model request failed'}${httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`}`;
           if (error instanceof ModelServiceError) {
-            const redactMail = createRedactor(
-              Object.values(email).flatMap((value) =>
-                [
-                  value,
-                  ...value.split(/\s+/).filter((part) => part.length >= 4),
-                  ...(value.match(/[\p{L}\p{N}_-]{4,}/gu) ?? []),
-                  ...(value.match(/\p{N}+/gu) ?? []),
-                ].flatMap((part) => [part, JSON.stringify(part).slice(1, -1)]),
-              ),
-              { minimumSecretLength: 1 },
+            const { type, code, param } = error.request ?? {};
+            const reason =
+              code && Object.hasOwn(providerReasons, code)
+                ? providerReasons[code]
+                : Object.values(providerReasons).find((reason) => error.reason?.startsWith(reason));
+            const detail = [
+              reason,
+              type && providerTypes.has(type) ? `type: ${type}` : undefined,
+              code && Object.hasOwn(providerReasons, code) ? `code: ${code}` : undefined,
+              param && providerParams.has(param) ? `param: ${param}` : undefined,
+            ]
+              .filter(Boolean)
+              .join('; ');
+            const model = error.model
+              ? redactError(error.model).replace(/\s+/g, ' ').slice(0, 80)
+              : undefined;
+            return `${failure}${model ? ` Model: ${model}` : ''}${detail ? `: ${detail}` : ''}`.slice(
+              0,
+              300,
             );
-            const safe = redactMail(redactError(error.details ?? ''));
-            const detail = (typeof safe === 'string' ? safe : JSON.stringify(safe))
-              .replace(/\s+/g, ' ')
-              .trim()
-              .slice(0, 2000);
-            return `${failure}${error.model ? ` Model: ${redactError(error.model)}` : ''}${detail ? `: ${detail}` : ''}`;
           }
           return failure;
         }
