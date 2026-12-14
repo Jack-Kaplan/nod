@@ -186,7 +186,7 @@ export async function privateEmailResult(
           .filter((entry) => emailMetadataHeaders.has(entry.name.toLowerCase()))
           .map(({ name, value }) => ({ name, value }));
         if (checks[index] !== true) {
-          const reason = String(checks[index] ?? 'the check gave no answer').slice(0, 300);
+          const reason = String(checks[index] ?? 'the check gave no answer').slice(0, 2000);
           withheld.set(reason, (withheld.get(reason) ?? 0) + 1);
         }
         return {

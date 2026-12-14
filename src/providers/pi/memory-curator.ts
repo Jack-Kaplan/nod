@@ -12,7 +12,7 @@ import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { retryAssistantCall } from '@earendil-works/pi-ai/utils/retry';
 import { createPiModelRuntime } from './models.ts';
 import { failedBeforeAnswer } from './fallback.ts';
-import type { ModelAccess } from '../../ports/models.ts';
+import { ModelServiceError, type ModelAccess } from '../../ports/models.ts';
 import {
   lighterEffort,
   lightestEffort,
@@ -385,9 +385,20 @@ export function createPiMemoryCurator(options: {
               ? `${retryNote} The reply stopped at the token limit.`
               : retryNote;
         const status = [...(reply.errorMessage ?? '').matchAll(/\(HTTP (\d{3})\)/g)].at(-1)?.[1];
+        const message = `${label} Task: ${task}. Model: ${model.provider}/${model.id}.${detail}`;
         throw Object.assign(
-          new Error(`${label} Task: ${task}. Model: ${model.provider}/${model.id}.${detail}`),
-          { movesOn: failedBeforeAnswer(reply, requestFacts?.(reply)?.requestPhase) },
+          status && Number(status) >= 400 && Number(status) <= 599
+            ? new ModelServiceError(
+                message,
+                undefined,
+                Number(status),
+                reply.errorMessage?.trim().slice(0, 300),
+              )
+            : new Error(message),
+          {
+            model: `${model.provider}/${model.id}`,
+            movesOn: failedBeforeAnswer(reply, requestFacts?.(reply)?.requestPhase),
+          },
           status
             ? {
                 providerStatus: Number(status),

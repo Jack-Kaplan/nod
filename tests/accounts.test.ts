@@ -292,10 +292,11 @@ test('mail withholding and failure logs expose only known phases and valid HTTP 
   assert.ok(failures.every((failure) => failure.event === 'mail_check_failed'));
 });
 
-test('mail checks retain the native curator HTTP status without provider content', async (t) => {
+test('mail checks retain the native provider reason and model without echoed content or credentials', async (t) => {
   const { createServer } = await import('node:http');
   const { createPiMemoryCurator } = await import('../src/providers/pi/memory-curator.ts');
   const canary = 'synthetic-private-provider-body';
+  const reason = 'Synthetic request option is not supported.';
   let calls = 0;
   const server = createServer(async (request, response) => {
     let text = '';
@@ -306,7 +307,11 @@ test('mail checks retain the native curator HTTP status without provider content
     assert.equal(body.response_format, undefined);
     calls++;
     response.writeHead(403, { 'content-type': 'application/json' });
-    response.end(JSON.stringify({ error: { message: canary } }));
+    response.end(
+      JSON.stringify({
+        error: { message: `${reason} Echo: ${canary}. Key: fixture-native-mail-key` },
+      }),
+    );
   });
   t.after(async () => {
     server.closeAllConnections();
@@ -358,7 +363,10 @@ test('mail checks retain the native curator HTTP status without provider content
   );
   assert.equal(calls, 1);
   assert.match(JSON.stringify(result), /HTTP 403/);
+  assert.ok(JSON.stringify(result).includes(reason));
+  assert.ok(JSON.stringify(result).includes('compatible/fixture-mail-check'));
   assert.ok(!JSON.stringify(result).includes(canary));
+  assert.ok(!JSON.stringify(result).includes('fixture-native-mail-key'));
   assert.deepEqual(failures, [
     { event: 'mail_check_failed', code: 'mail_check_request', status: 403 },
   ]);
@@ -371,6 +379,7 @@ test('mail check HTTP 400 keeps failed content private and surfaces the redacted
       const privateValue = 'synthetic-private-mail-400';
       const model = 'fixture-decision-model';
       const reason = 'The requested model does not support decisions.';
+      const failures: unknown[] = [];
       let requests = 0;
       const decisions = createDecisionModel({
         resolve: async () => ({ provider, key, model }),
@@ -387,7 +396,13 @@ test('mail check HTTP 400 keeps failed content private and surfaces the redacted
               usage: { input_tokens: 1 },
             });
           return Response.json(
-            { error: { type: 'invalid_request_error', message: `${reason} Key: ${key}` } },
+            {
+              error: {
+                type: 'invalid_request_error',
+                message: `${reason} Key: ${key}; Echo: ${privateValue}`,
+                input: { email: privateValue },
+              },
+            },
             { status: 400 },
           );
         },
@@ -397,21 +412,25 @@ test('mail check HTTP 400 keeps failed content private and surfaces the redacted
         subject: 'Synthetic readable receipt',
         body: 'Synthetic readable receipt body.',
       };
-      const result = (await privateEmailResult(
-        {
-          messages: [
-            { from: 'login@example.test', subject: privateValue, body: privateValue },
-            readable,
-          ],
-        },
-        createMailCheck({
-          decisions,
-          curator: {
-            id: 'unused',
-            configured: false,
-            curate: async () => assert.fail('A failed decision must not fall back.'),
-          },
-        }),
+      const result = (await withFailureLog(
+        (event, error) => failures.push({ event, ...Object(error) }),
+        () =>
+          privateEmailResult(
+            {
+              messages: [
+                { from: 'login@example.test', subject: privateValue, body: privateValue },
+                readable,
+              ],
+            },
+            createMailCheck({
+              decisions,
+              curator: {
+                id: 'unused',
+                configured: false,
+                curate: async () => assert.fail('A failed decision must not fall back.'),
+              },
+            }),
+          ),
       )) as {
         messages: unknown[];
         contentWithheld: { emails: number; message: string };
@@ -425,7 +444,50 @@ test('mail check HTTP 400 keeps failed content private and surfaces the redacted
       assert.match(result.contentWithheld.message, /HTTP 400/);
       assert.ok(result.contentWithheld.message.includes(reason), result.contentWithheld.message);
       assert.ok(result.contentWithheld.message.includes(model), result.contentWithheld.message);
+      assert.deepEqual(failures, [
+        { event: 'mail_check_failed', code: 'decision_http', status: 400 },
+      ]);
     });
+});
+
+test('mail provider diagnostics redact short codes, escaped echoes and owner secrets before bounding the reason', async () => {
+  const code = '482913';
+  const privateValue = 'synthetic"private-mail\\value';
+  const key = 'fixture"model-key\\value';
+  const ownerSecret = 'synthetic-owner-model-secret';
+  const reason = `The request parameter is unsupported. ${'Provider option detail. '.repeat(15)}Choose a supported request format.`;
+  const model = createDecisionModel({
+    resolve: async () => ({ provider: 'openrouter', model: 'fixture-model', key }),
+    fetch: async () =>
+      Response.json(
+        {
+          error: {
+            message: `${reason} ${JSON.stringify(privateValue)} ${code} ${JSON.stringify(key)} ${ownerSecret}`,
+          },
+        },
+        { status: 400 },
+      ),
+  });
+  const check = createMailCheck({
+    decisions: model,
+    curator: { id: 'unused', configured: false, curate: async () => assert.fail('No fallback.') },
+    redactError: createErrorRedactor([ownerSecret]),
+  });
+  const result = await check([
+    {
+      from: 'sender@example.test',
+      subject: 'HTTP fixture-model',
+      text: `Your code is ${code} and note ${privateValue}`,
+    },
+  ]);
+  const encoded = JSON.stringify(result);
+  assert.ok(encoded.includes(reason));
+  assert.ok(encoded.includes('HTTP 400'));
+  assert.ok(encoded.includes('openrouter/fixture-model'));
+  for (const secret of [code, privateValue, key, ownerSecret]) {
+    assert.ok(!encoded.includes(secret));
+    assert.ok(!encoded.includes(JSON.stringify(secret).slice(1, -1)));
+  }
 });
 
 test('invalid decision settings fail before reserving a budget or sending a request', async () => {

@@ -1,3 +1,5 @@
+import { ModelServiceError } from '../ports/models.ts';
+
 export function modelErrorText(value: string, secrets: string[] = []) {
   const values = [
     ...new Set(
@@ -18,17 +20,6 @@ export function modelErrorText(value: string, secrets: string[] = []) {
     at += secret?.length ?? 1;
   }
   return result;
-}
-
-export class ModelServiceError extends Error {
-  constructor(
-    message: string,
-    readonly reason?: string,
-    readonly status?: number,
-    readonly details?: string,
-  ) {
-    super(message);
-  }
 }
 
 export async function modelServiceError(
@@ -75,7 +66,7 @@ export async function modelServiceError(
     }
   } catch {
   } finally {
-    await reader?.cancel().catch(() => {});
+    void reader?.cancel().catch(() => {});
     reader?.releaseLock();
   }
   const details = modelErrorText(reason, secrets).slice(0, 2000);
