@@ -131,9 +131,12 @@ finally:
 `;
 
 const daemonUnavailable =
-  /cannot connect to the docker daemon|is the docker daemon running|error during connect|write eof|connection refused|container .* is not running|no such container|container .* is restarting/i;
+  /cannot connect to the docker daemon|is the docker daemon running|error during connect|write eof|unexpected eof|connection refused|connection reset|broken pipe|epipe|i\/o timeout|request returned 5\d\d\b|\b50[234]\s+(?:bad gateway|service unavailable|gateway timeout)|runtime unavailable|runtime execution could not start|private computer is unavailable|container .* is not running|no such container|container .* is restarting/i;
 const daemonRecoveryTimeoutMs = 15_000;
 const daemonRecoveryIntervalMs = 250;
+
+const isTransientRuntimeError = (error: unknown) =>
+  daemonUnavailable.test(error instanceof Error ? error.message : String(error));
 
 export function createDockerWorkspace(options: {
   container: string;
@@ -159,6 +162,10 @@ export function createDockerWorkspace(options: {
     } catch (error) {
       if (error instanceof WorkspaceCommandError && error.uncertain && error.stop) {
         const stop = error.stop;
+        error.recheck = async (signal) => {
+          if (ready) await ready(signal);
+          await stop(signal);
+        };
         error.stop = async (signal) => {
           const deadline = Date.now() + recoveryTimeoutMs;
           let waitMs = recoveryIntervalMs;
@@ -169,12 +176,7 @@ export function createDockerWorkspace(options: {
               return;
             } catch (cause) {
               const remaining = deadline - Date.now();
-              if (
-                signal?.aborted ||
-                remaining <= 0 ||
-                !daemonUnavailable.test(cause instanceof Error ? cause.message : String(cause))
-              )
-                throw cause;
+              if (signal?.aborted || remaining <= 0 || !isTransientRuntimeError(cause)) throw cause;
               if (ready) await ready(signal);
               const wait = Math.min(waitMs, deadline - Date.now());
               waitMs = Math.min(waitMs * 2, Math.max(recoveryIntervalMs, 1000));
@@ -239,21 +241,64 @@ export function createCommandWorkspace(options: {
   const shutdown = new AbortController();
   let recovery: Promise<string | undefined> | undefined;
   const pending = new Set<Promise<unknown>>();
+  const pendingStops = new Map<
+    string,
+    { error: WorkspaceCommandError; check: (signal?: AbortSignal) => Promise<void> }
+  >();
+  const fenceMessage = (error: WorkspaceCommandError, cause: unknown) =>
+    `${error.message} Nod could not confirm that its processes stopped: ${cause instanceof Error ? cause.message : String(cause)} Restart Nod before continuing.`;
+  const recordPendingStop = (error: WorkspaceCommandError) => {
+    const check = error.recheck ?? error.stop;
+    if (!check) return;
+    const key = error.stopKey ?? 'default';
+    if (!pendingStops.has(key)) pendingStops.set(key, { error, check });
+  };
   function recover(error: WorkspaceCommandError) {
-    if (unavailable) return Promise.resolve(unavailable);
+    if (unavailable) {
+      if (pendingStops.size) recordPendingStop(error);
+      return Promise.resolve(unavailable);
+    }
     const current = (async (previous) => {
       lifecycle.abort();
       await Promise.allSettled([previous, ...pending]);
-      if (unavailable) return unavailable;
+      if (unavailable) {
+        if (pendingStops.size) recordPendingStop(error);
+        return unavailable;
+      }
       try {
         if (!error.stop) throw new Error('Its processes cannot be checked.');
         await error.stop(shutdown.signal);
         lifecycle = new AbortController();
       } catch (cause) {
-        unavailable ??= `${error.message} Nod could not confirm that its processes stopped: ${cause instanceof Error ? cause.message : String(cause)} Restart Nod before continuing.`;
+        unavailable ??= fenceMessage(error, cause);
+        if (isTransientRuntimeError(cause)) recordPendingStop(error);
         return unavailable;
       }
     })(recovery);
+    recovery = current;
+    void current.finally(() => {
+      if (recovery === current) recovery = undefined;
+    });
+    return current;
+  }
+  function recheck() {
+    if (!pendingStops.size) return Promise.resolve(unavailable);
+    if (recovery) return recovery;
+    const current = (async () => {
+      for (const [key, entry] of [...pendingStops.entries()]) {
+        try {
+          await entry.check(shutdown.signal);
+          pendingStops.delete(key);
+        } catch (cause) {
+          unavailable = fenceMessage(entry.error, cause);
+          if (!isTransientRuntimeError(cause)) pendingStops.clear();
+          return unavailable;
+        }
+      }
+      unavailable = undefined;
+      lifecycle = new AbortController();
+      return undefined;
+    })();
     recovery = current;
     void current.finally(() => {
       if (recovery === current) recovery = undefined;
@@ -264,7 +309,16 @@ export function createCommandWorkspace(options: {
     run: (signal: AbortSignal) => Promise<CommandResult>,
     signal?: AbortSignal,
   ) {
+    if (recovery) {
+      const result = await recovery;
+      if (result) throw new Error(result);
+    }
     while (recovery) await recovery;
+    if (disposed) throw new Error('The workspace is unavailable. Restart Nod before continuing.');
+    if (unavailable && pendingStops.size) {
+      const stillUnavailable = await recheck();
+      if (stillUnavailable) throw new Error(stillUnavailable);
+    }
     if (disposed) throw new Error('The workspace is unavailable. Restart Nod before continuing.');
     if (unavailable) throw new Error(unavailable);
     const operation = run(signal ? AbortSignal.any([signal, lifecycle.signal]) : lifecycle.signal);
@@ -319,7 +373,7 @@ export function createCommandWorkspace(options: {
       disposed = true;
       shutdown.abort();
       lifecycle.abort();
-      await Promise.allSettled([...pending]);
+      await Promise.allSettled([recovery, ...pending]);
     },
     async writeArtifact(id, path, bytes, signal) {
       threadIdentity(id);

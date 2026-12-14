@@ -4020,6 +4020,10 @@ test('workspace recovers automatically after a transient runtime failure beyond 
         'Cannot connect to the Docker daemon at unix:///Users/synthetic-owner/.nod-desktop/f69efc6d2584/nod/sock/docker.sock. Is the docker daemon running?\n',
       cause: /Docker daemon|cannot connect/i,
     },
+    {
+      stderr: 'Error response from daemon: Runtime unavailable.\n',
+      cause: /Runtime unavailable/i,
+    },
   ]) {
     const mainThread = randomUUID();
     const otherThread = randomUUID();
