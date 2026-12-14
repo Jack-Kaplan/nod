@@ -462,7 +462,7 @@ test('mail provider diagnostics redact short codes, escaped echoes and owner sec
       Response.json(
         {
           error: {
-            message: `${reason} ${JSON.stringify(privateValue)} ${code} ${JSON.stringify(key)} ${ownerSecret}`,
+            message: `${reason} ${JSON.stringify(privateValue)} ${code} 482 913 ${JSON.stringify(key)} ${ownerSecret}`,
           },
         },
         { status: 400 },
@@ -477,14 +477,14 @@ test('mail provider diagnostics redact short codes, escaped echoes and owner sec
     {
       from: 'sender@example.test',
       subject: 'HTTP fixture-model',
-      text: `Your code is ${code} and note ${privateValue}`,
+      text: `Your code is ${code}. A grouped code is 482-913. Note ${privateValue}`,
     },
   ]);
   const encoded = JSON.stringify(result);
   assert.ok(encoded.includes(reason));
   assert.ok(encoded.includes('HTTP 400'));
   assert.ok(encoded.includes('openrouter/fixture-model'));
-  for (const secret of [code, privateValue, key, ownerSecret]) {
+  for (const secret of [code, '482', '913', privateValue, key, ownerSecret]) {
     assert.ok(!encoded.includes(secret));
     assert.ok(!encoded.includes(JSON.stringify(secret).slice(1, -1)));
   }

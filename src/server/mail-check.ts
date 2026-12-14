@@ -163,9 +163,12 @@ export function createMailCheck({
           if (error instanceof ModelServiceError) {
             const redactMail = createRedactor(
               Object.values(email).flatMap((value) =>
-                [value, ...value.split(/\s+/).filter((part) => part.length >= 4)].flatMap(
-                  (part) => [part, JSON.stringify(part).slice(1, -1)],
-                ),
+                [
+                  value,
+                  ...value.split(/\s+/).filter((part) => part.length >= 4),
+                  ...(value.match(/[\p{L}\p{N}_-]{4,}/gu) ?? []),
+                  ...(value.match(/\p{N}+/gu) ?? []),
+                ].flatMap((part) => [part, JSON.stringify(part).slice(1, -1)]),
               ),
               { minimumSecretLength: 1 },
             );
