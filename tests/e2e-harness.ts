@@ -240,7 +240,24 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
       return {
         call: {
           name: 'apps',
-          arguments: { action: 'SEARCH_TOOLS', args: { query: 'GMAIL_GET_PROFILE' } },
+          arguments: {
+            action: 'SEARCH_TOOLS',
+            args: {
+              query: gmailCheck.text.includes('Read the fixture mailbox.')
+                ? 'GMAIL_FETCH_EMAILS'
+                : 'GMAIL_GET_PROFILE',
+            },
+          },
+        },
+      };
+    if (
+      gmailCheck.text.includes('Read the fixture mailbox.') &&
+      requestCalls.filter((part) => part.name === 'apps').length === 1
+    )
+      return {
+        call: {
+          name: 'apps',
+          arguments: { action: 'GMAIL_FETCH_EMAILS', args: { query: 'in:inbox' } },
         },
       };
     if (gmailCheck.text.includes('Use the fixture page if Gmail is unavailable.')) {
@@ -427,6 +444,16 @@ async function serve() {
       if (input.purpose === 'confirmation')
         return { text: 'Confirm this action?', action: 'Confirm', decline: 'Cancel' };
       if (!input.action) return undefined;
+      if (input.action.name === 'GMAIL_FETCH_EMAILS') {
+        if (outage === 'trust')
+          throw Object.assign(
+            new Error(
+              'Synthetic security service unavailable. Authorization: Bearer synthetic-private-value',
+            ),
+            { status: 503 },
+          );
+        return { run: true, source: 'read' };
+      }
       const said = input.userMessages ?? [];
       const asks = {
         NOD_schedule_pause: /^pause my synthetic/i,
@@ -559,7 +586,7 @@ export async function startNod(
     checker?: boolean;
     memory?: boolean;
     nodeEnv?: string;
-    appOutage?: 'session' | 'search' | 'tools';
+    appOutage?: 'session' | 'search' | 'tools' | 'ambiguous' | 'trust';
   } = {},
 ) {
   const base = new URL(process.env.TEST_DATABASE_URL!);

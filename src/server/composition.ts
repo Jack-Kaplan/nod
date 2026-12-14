@@ -2361,6 +2361,7 @@ async function initializeApplication(
   trust = createTrust({
     pool,
     ownerId,
+    failureMessage: safeIntegrationFailure,
     review: async (instructions, input, signal, question, responseSchema) => {
       if (question) {
         const values = question.choices.map(({ value }) => JSON.stringify(value)).join(', ');

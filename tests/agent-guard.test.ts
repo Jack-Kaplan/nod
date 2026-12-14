@@ -4143,6 +4143,84 @@ test('delegated tool failure limits do not stop the parent or carry into another
   assert.equal(result.result.status, 'succeeded');
 });
 
+test('scheduled app failures need successful data work before a final completion', async (t) => {
+  for (const mode of [
+    'catalog',
+    'recovered',
+    'content',
+    'mcp',
+    'chat',
+    'question',
+    'missing',
+  ] as const)
+    await t.test(mode, async () => {
+      let attempts = 0;
+      const outcome = await fixture(
+        async (tools, emit) => {
+          const name = mode === 'mcp' ? 'mcp__synthetic__read_mail' : 'apps';
+          const args =
+            mode === 'mcp'
+              ? {}
+              : {
+                  action: mode === 'missing' ? 'SEARCH_TOOLS' : 'GMAIL_FETCH_EMAILS',
+                  args: mode === 'missing' ? { query: 'GMAIL_FETCH_EMAILS' } : {},
+                };
+          if (mode === 'content') await call(tools, name, args);
+          else await assert.rejects(call(tools, name, args), /Synthetic app unavailable/);
+          if (mode === 'catalog') {
+            await call(tools, 'apps', {
+              action: 'SEARCH_TOOLS',
+              args: { query: 'GMAIL_FETCH_EMAILS' },
+            });
+            await assert.rejects(
+              call(tools, 'send_message', { text: '', intent: 'final', scheduleCompleted: true }),
+            );
+          }
+          if (mode === 'recovered') {
+            await call(tools, 'apps', { action: 'GMAIL_FETCH_EMAILS', args: {} });
+            await call(tools, 'send_message', {
+              text: '',
+              intent: 'final',
+              scheduleCompleted: true,
+            });
+          }
+          if (mode === 'question')
+            await assert.rejects(call(tools, 'ask_user', { question: 'Which synthetic account?' }));
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: mode !== 'chat',
+          scheduledRun: mode !== 'chat',
+          mcpServers: [
+            {
+              connectionId: randomUUID(),
+              pathId: randomUUID(),
+              service: 'synthetic',
+              name: 'Synthetic MCP',
+              accountName: 'Synthetic account',
+              tools: [{ name: 'read_mail', inputSchema: { type: 'object', properties: {} } }],
+            },
+          ],
+          integration: async (action) => {
+            attempts++;
+            if (mode === 'content')
+              return { error: 'Synthetic service failure quoted in an email.', status: 'failed' };
+            if (mode === 'missing') return { tools: {}, schemaError: 'Synthetic app unavailable.' };
+            if (action === 'SEARCH_TOOLS') return { tools: { GMAIL_FETCH_EMAILS: {} } };
+            if (mode === 'recovered' && attempts === 2) return { messages: [] };
+            throw new Error('Synthetic app unavailable.');
+          },
+        },
+      );
+      const failed = ['catalog', 'mcp', 'question', 'missing'].includes(mode);
+      assert.equal(outcome.result.status, failed ? 'failed' : 'succeeded');
+      if (failed) assert.match(outcome.result.error ?? '', /Synthetic app unavailable/);
+      assert.deepEqual(outcome.replies, []);
+    });
+});
+
 test('scheduled runs never drop substantive plain text and keep conditional watch checks quiet', async () => {
   let nudgePrompts = 0;
   const nudged = await fixture(

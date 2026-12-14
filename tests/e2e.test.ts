@@ -45,6 +45,55 @@ test(
 );
 
 test(
+  'scheduled mailbox checks fail before execution when account selection or trust is unavailable',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 45_000 },
+  async (t) => {
+    for (const outage of ['ambiguous', 'trust'] as const)
+      await t.test(outage, async () => {
+        const nod = await startNod({ appOutage: outage, checker: true });
+        t.after(() => nod.close());
+        if (outage === 'ambiguous')
+          await nod.query(
+            `INSERT INTO app_connections(owner_id,slug,account_id,account_active,provider_id)
+             SELECT $1,'gmail',gen_random_uuid()::text,true,'synthetic-apps' FROM generate_series(1,2)`,
+            ['local-development'],
+          );
+        const { id } = await nod.api<{ id: string }>('POST', '/api/schedules', {
+          title: 'Synthetic mailbox check',
+          prompt: 'Check fixture Gmail. Read the fixture mailbox.',
+          kind: 'once',
+          runAt: new Date(Date.now() + 1_000).toISOString(),
+          timeZone: 'UTC',
+        });
+        const history = () =>
+          nod.api<{ runs: ScheduleRun[] }>('GET', `/api/schedule-runs?scheduleId=${id}`);
+        await nod.until(async () =>
+          (await history()).runs.some(
+            ({ status }) => status === 'failed' || status === 'succeeded',
+          ),
+        );
+        const [run] = (await history()).runs;
+        assert.equal(run!.status, 'failed');
+        assert.match(
+          run!.error ?? '',
+          outage === 'ambiguous'
+            ? /Choose an account.*connectionId/
+            : /HTTP 503.*security service unavailable/,
+        );
+        assert.ok(!run!.error?.includes('synthetic-private-value'));
+        const [counts] = await nod.query(
+          `SELECT u.retry_count,
+             (SELECT count(*)::int FROM approvals a WHERE a.turn_id=u.id) AS approvals,
+             (SELECT count(*)::int FROM app_actions a WHERE a.turn_id=u.id) AS actions
+           FROM turns u WHERE u.id=$1`,
+          [run!.turnId],
+        );
+        assert.deepEqual(counts, { retry_count: 0, approvals: 0, actions: 0 });
+      });
+  },
+);
+
+test(
   'a timed run reports a connection refusal unless it completes through a fallback',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 75_000 },
   async (t) => {
