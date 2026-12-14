@@ -16279,4 +16279,28 @@ test('remote model catalog loads newly released models, caches on disk, revalida
   const staleFallback = await second.catalog('openai', 'api_key', credential, { force: true });
   assert.equal(catalogRequests, 3);
   assert.ok(staleFallback.some((model) => model.choice.id === 'gpt-6.3-astra'));
+
+  const azureBackend = createPiModelBackend({
+    fetch: async (input) => {
+      assert.ok(String(input).startsWith('https://pi.dev/api/models/providers/azure'));
+      return Response.json([
+        {
+          id: 'gpt-6.3-astra',
+          name: 'GPT-6.3 Astra',
+          api: 'azure-openai-responses',
+          provider: 'azure',
+          baseUrl: '',
+          reasoning: true,
+          input: ['text', 'image'],
+          cost: { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+          contextWindow: 272000,
+          maxTokens: 128000,
+          type: 'chat',
+        },
+      ]);
+    },
+    remoteCatalog: { cacheFile: join(directory, 'azure-catalog.json') },
+  });
+  const azureModels = await azureBackend.catalog('azure', 'api_key');
+  assert.ok(azureModels.some((model) => model.choice.id === 'gpt-6.3-astra'));
 });

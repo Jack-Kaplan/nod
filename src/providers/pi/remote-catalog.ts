@@ -9,32 +9,28 @@ const DEFAULT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 8_000;
 const CACHE_VERSION = 1;
 
-const costTierSchema = z
-  .object({
-    upTo: z.number().positive().optional(),
-    input: z.number().nonnegative(),
-    output: z.number().nonnegative(),
-    cacheRead: z.number().nonnegative(),
-    cacheWrite: z.number().nonnegative(),
-  })
-  .strict();
+const costTierSchema = z.object({
+  inputTokensAbove: z.number().positive(),
+  input: z.number().nonnegative(),
+  output: z.number().nonnegative(),
+  cacheRead: z.number().nonnegative(),
+  cacheWrite: z.number().nonnegative(),
+});
 
-const costSchema = z
-  .object({
-    input: z.number().nonnegative(),
-    output: z.number().nonnegative(),
-    cacheRead: z.number().nonnegative(),
-    cacheWrite: z.number().nonnegative(),
-    tiers: z.array(costTierSchema).optional(),
-  })
-  .strict();
+const costSchema = z.object({
+  input: z.number().nonnegative(),
+  output: z.number().nonnegative(),
+  cacheRead: z.number().nonnegative(),
+  cacheWrite: z.number().nonnegative(),
+  tiers: z.array(costTierSchema).optional(),
+});
 
 const remoteModelSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
   api: z.string().min(1),
   provider: z.string().min(1),
-  baseUrl: z.string().url(),
+  baseUrl: z.union([z.literal(''), z.string().url()]),
   reasoning: z.boolean(),
   input: z.array(z.enum(['text', 'image'])).min(1),
   cost: costSchema,
@@ -42,6 +38,9 @@ const remoteModelSchema = z.object({
   maxTokens: z.number().int().positive(),
   compat: z.record(z.string(), z.unknown()).optional(),
   thinkingLevelMap: z.record(z.string(), z.string().nullable()).optional(),
+  promptCache: z.record(z.string(), z.unknown()).optional(),
+  samplingParams: z.record(z.string(), z.unknown()).optional(),
+  samplingParamsByThinkingLevel: z.record(z.string(), z.unknown()).optional(),
   inputLimits: z.record(z.string(), z.unknown()).optional(),
   type: z.string().optional(),
 });
@@ -91,10 +90,11 @@ export function parseRemoteModels(
 ): Model<Api>[] {
   if (!Array.isArray(raw) || bundled.length === 0) return [];
   const trustedApis = new Set(bundled.map((model) => model.api));
+  const allowsEmptyBaseUrl = bundled.some((model) => model.baseUrl === '');
   const trustedOrigins = new Set(
     bundled.map((model) => originOf(model.baseUrl)).filter((origin): origin is string => !!origin),
   );
-  if (trustedApis.size === 0 || trustedOrigins.size === 0) return [];
+  if (trustedApis.size === 0 || (!allowsEmptyBaseUrl && trustedOrigins.size === 0)) return [];
 
   const parsed: Model<Api>[] = [];
   const seen = new Set<string>();
@@ -105,8 +105,12 @@ export function parseRemoteModels(
     if (entry.type && entry.type !== 'chat') continue;
     if (entry.provider !== provider) continue;
     if (!trustedApis.has(entry.api as Api)) continue;
-    const origin = originOf(entry.baseUrl);
-    if (!origin || !trustedOrigins.has(origin)) continue;
+    if (entry.baseUrl === '') {
+      if (!allowsEmptyBaseUrl) continue;
+    } else {
+      const origin = originOf(entry.baseUrl);
+      if (!origin || !trustedOrigins.has(origin)) continue;
+    }
     if (seen.has(entry.id)) continue;
     seen.add(entry.id);
 
@@ -124,6 +128,10 @@ export function parseRemoteModels(
     };
     if (entry.compat !== undefined) model.compat = entry.compat;
     if (entry.thinkingLevelMap !== undefined) model.thinkingLevelMap = entry.thinkingLevelMap;
+    if (entry.promptCache !== undefined) model.promptCache = entry.promptCache;
+    if (entry.samplingParams !== undefined) model.samplingParams = entry.samplingParams;
+    if (entry.samplingParamsByThinkingLevel !== undefined)
+      model.samplingParamsByThinkingLevel = entry.samplingParamsByThinkingLevel;
     if (entry.inputLimits !== undefined) model.inputLimits = entry.inputLimits;
     parsed.push(model as unknown as Model<Api>);
   }
