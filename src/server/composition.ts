@@ -74,6 +74,7 @@ import type { CredentialKeyStore } from '../ports/key-store.ts';
 import type { Trash } from '../ports/trash.ts';
 import type { DesktopControl } from '../ports/desktop.ts';
 import { desktopTrash } from '../providers/trash.ts';
+import { chromeControl } from '../providers/chrome.ts';
 import { desktopControl } from '../providers/desktop.ts';
 import type { KeepAwake } from '../ports/keep-awake.ts';
 import { desktopKeepAwake } from '../providers/keep-awake.ts';
@@ -104,6 +105,7 @@ import { createDiscoveredOAuth } from '../providers/discovered/oauth.ts';
 import { createDiscoveredConnections } from './discovered-connections.ts';
 import { bundledApps } from './app-catalog.ts';
 import { createLocalFiles, isLocalFilesAction } from './local-files.ts';
+import { createChromeBrowser, isChromeAction } from './chrome-browser.ts';
 import { createComputerUse, isComputerAction } from './computer-use.ts';
 import { createAppGrantVault } from './vault-app-grants.ts';
 import { createDockerWorkspace } from '../providers/docker/index.ts';
@@ -266,6 +268,7 @@ export interface ApplicationAdapters {
   keyStore: CredentialKeyStore;
   trash?: Trash;
   desktop?: DesktopControl;
+  chrome?: import('../ports/chrome.ts').ChromeBridge;
   keepAwake?: KeepAwake;
   localFilesHome?: string;
   memoryCurator?: MemoryCurator;
@@ -740,6 +743,7 @@ export function createDefaultAdapters(
     }),
     trash: desktopMode ? desktopTrash() : undefined,
     desktop: desktopMode ? desktopControl() : undefined,
+    chrome: desktopMode ? chromeControl() : undefined,
     keepAwake: desktopMode ? desktopKeepAwake() : undefined,
     workspace: createDockerWorkspace({
       container: env.WORKSPACE_CONTAINER || 'nod-workspace',
@@ -1617,6 +1621,7 @@ async function initializeApplication(
   const previews = adapters.linkPreviews;
   const icon = previews ? cachedIcons((origin) => previews.icon(origin)) : undefined;
   const computerUse = createComputerUse(pool, ownerId, { desktop: adapters.desktop });
+  const chromeBrowser = createChromeBrowser(pool, ownerId, { chrome: adapters.chrome });
   const localFiles = createLocalFiles(pool, ownerId, {
     dataRoot,
     home: adapters.localFilesHome,
@@ -1833,6 +1838,21 @@ async function initializeApplication(
           ),
           { notRun: true },
         );
+      if (isChromeAction(action)) {
+        const result = await chromeBrowser.execute(
+          { threadId: provenance.threadId, turnId: provenance.turnId },
+          action,
+          args,
+          provenance.signal,
+        );
+        await ledger.action(
+          provenance.turnId,
+          action,
+          provenance.basis ?? { kind: 'approved' },
+          actionTarget(action, args, provenance.details),
+        );
+        return result;
+      }
       if (isComputerAction(action)) {
         const result = await computerUse.execute(
           { threadId: provenance.threadId, turnId: provenance.turnId },
@@ -2036,7 +2056,8 @@ async function initializeApplication(
         ['NOD_browser', 'NOD_vault_allow', 'NOD_bug_report_send', 'NOD_workspace_command'].includes(
           action,
         ) ||
-        isComputerAction(action)
+        isComputerAction(action) ||
+        isChromeAction(action)
       )
         return;
       if (action === 'NOD_limits_update') limitsInput.parse(args);
@@ -2990,8 +3011,38 @@ async function initializeApplication(
       },
       localFiles: localFiles.available,
       computerUse: computerUse.available,
+      chromeBrowser: chromeBrowser.available,
       integration: async (turn, action, args, options) => {
         if (action === 'CONNECTED_HTTP') args = structuredClone(args);
+        if (isChromeAction(action)) {
+          const prepared = await chromeBrowser.prepare(turn, action, args, options.signal);
+          if (!chromeBrowser.needsCheck(action)) {
+            await options.admit?.(false, true);
+            return chromeBrowser.execute(turn, action, prepared, options.signal);
+          }
+          const verdict = await trust.check(
+            turn,
+            action,
+            chromeBrowser.checked(action, prepared),
+            options.signal,
+          );
+          await options.admit?.(verdict.confirm);
+          return approvals.request(turn, action, prepared, {
+            allowed: !verdict.confirm,
+            signal: options.signal,
+            run: async () => {
+              const result = await chromeBrowser.execute(turn, action, prepared, options.signal);
+              await ledger.action(
+                turn.turnId,
+                action,
+                verdict.confirm ? { kind: 'approved' } : verdict.basis,
+                actionTarget(action, prepared),
+              );
+              return result;
+            },
+            details: verdict.confirm ? { reason: verdict.reason } : {},
+          });
+        }
         if (isComputerAction(action)) {
           if (action === 'COMPUTER_KEEP_OUT') {
             await options.admit?.(false);
@@ -3355,6 +3406,7 @@ async function initializeApplication(
   integrations.registerRoutes(app);
   localFiles.registerRoutes(app);
   computerUse.registerRoutes(app);
+  chromeBrowser.registerRoutes(app);
   personal.registerRoutes(app);
   scheduleIdeas.registerRoutes(app);
   phoneOffer.registerRoutes(app);

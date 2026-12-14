@@ -352,6 +352,7 @@ export interface ThreadDependencies {
   connectedApps?: () => Promise<NonNullable<RuntimeContext['connectedApps']>>;
   localFiles?: boolean;
   computerUse?: boolean;
+  chromeBrowser?: boolean;
   mcpServers?: () => Promise<NonNullable<RuntimeContext['mcpServers']>>;
   memoryContext?: () => Promise<RuntimeContext['memory']>;
   recall?: (
@@ -2295,7 +2296,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
       [ownerId, turn.session_id, turn.id],
     ),
     pool.query(
-      'SELECT time_zone,locale,hour_cycle,notification_rule,rules,quiet_hours_enabled,quiet_start,quiet_end,computer_use FROM preferences WHERE owner_id=$1',
+      'SELECT time_zone,locale,hour_cycle,notification_rule,rules,quiet_hours_enabled,quiet_start,quiet_end,computer_use,chrome_browser FROM preferences WHERE owner_id=$1',
       [ownerId],
     ),
     dependencies.accountProfile?.().catch(() => undefined),
@@ -2397,6 +2398,11 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
         ? preference?.computer_use
           ? { computerUse: true }
           : { computerUseOff: true }
+        : {}),
+      ...(dependencies.chromeBrowser
+        ? preference?.chrome_browser
+          ? { chromeBrowser: true }
+          : { chromeBrowserOff: true }
         : {}),
       ...(mcpServers?.length ? { mcpServers } : {}),
       ...(bot ? { bot } : {}),

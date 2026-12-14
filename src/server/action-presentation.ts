@@ -565,6 +565,19 @@ export function actionTarget(
         .join(', ');
     if (action === 'NOD_notification_preferences_update')
       return [...new Set(Object.keys(args).map((key) => settingNames[key] ?? key))].join(', ');
+    if (action.startsWith('CHROME_')) {
+      const host = typeof args.host === 'string' ? args.host : undefined;
+      const control = args.control as { role?: unknown; label?: unknown } | undefined;
+      const what =
+        typeof control?.label === 'string' && control.label
+          ? quoted(control.label)
+          : typeof args.url === 'string'
+            ? args.url
+            : typeof control?.role === 'string'
+              ? control.role
+              : '';
+      return [what, host && `in Chrome (${host})`].filter(Boolean).join(' ');
+    }
     if (action.startsWith('COMPUTER_')) {
       const app = (args.app as { name?: unknown } | undefined)?.name;
       const control = args.control as { role?: unknown; name?: unknown } | undefined;

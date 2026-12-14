@@ -102,20 +102,35 @@ function channelAvailability(context: RuntimeContext) {
 }
 
 function deviceAccess(context: RuntimeContext) {
-  if (!context.localFiles && !context.computerUse && !context.computerUseOff)
-    return "Device access: This runtime cannot reach the owner's computer. Local files and computer use run only in the Nod desktop app, so say that they work there, not that Nod can't do them.";
+  if (
+    !context.localFiles &&
+    !context.computerUse &&
+    !context.computerUseOff &&
+    !context.chromeBrowser &&
+    !context.chromeBrowserOff
+  )
+    return "Device access: This runtime cannot reach the owner's computer. Local files, computer use and Chrome browser access run only in the Nod desktop app, so say that they work there, not that Nod can't do them.";
   const parts: string[] = [];
   if (context.localFiles)
     parts.push(
       "work with files on the owner's computer (the files tool asks the owner to turn access on if it is off)",
     );
   if (context.computerUse) parts.push('use apps on it with the computer tool');
+  if (context.chromeBrowser)
+    parts.push("use the owner's personal Chrome browser with the chrome tool");
   const head = parts.length
     ? `Device access: In work the owner starts here, you can ${parts.join(' and ')}.`
     : 'Device access:';
+  const off: string[] = [];
   if (context.computerUseOff)
-    return `${head} Computer use, which works in apps on the computer, is off: the owner turns it on in Settings → Computer use.`;
-  return head;
+    off.push(
+      'Computer use, which works in apps on the computer, is off: the owner turns it on in Settings → Computer use.',
+    );
+  if (context.chromeBrowserOff)
+    off.push(
+      'Personal Chrome browser access is off: the owner turns it on in Settings → Computer use.',
+    );
+  return off.length ? `${head} ${off.join(' ')}` : head;
 }
 
 export function compactMemory(brief: MemoryBrief) {

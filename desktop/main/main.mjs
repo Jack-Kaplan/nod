@@ -55,6 +55,7 @@ import {
   watchAssistantMessages,
 } from './notifications.mjs';
 import { createAppPreferencesStore } from './app-preferences.mjs';
+import { createChromeExtensionBridge } from './chrome-extension.mjs';
 import { createComputerHelper } from './computer-helper.mjs';
 import { createComputerOverlay } from './computer-overlay.mjs';
 import { createChatReadCursorStore } from './chat-read-cursors.mjs';
@@ -165,6 +166,7 @@ const systemAwake =
 const computerOverlay = createComputerOverlay({
   onStop: () => {
     void computerHelper.cancel();
+    void chromeBridge.request({ op: 'stop' }).catch(() => {});
     void engineRequest('/api/thread/stop', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -172,6 +174,13 @@ const computerOverlay = createComputerOverlay({
     }).catch(() => {});
   },
   focusSelf: () => showEngine(),
+});
+const chromeBridge = createChromeExtensionBridge({
+  stateDir: join(app.getPath('userData'), 'chrome-bridge'),
+  extensionId: process.env.NOD_CHROME_EXTENSION_ID || undefined,
+  storeUrl: process.env.NOD_CHROME_STORE_URL || undefined,
+  manifestDir: process.env.NOD_CHROME_NATIVE_HOST_DIR || undefined,
+  openExternal: (url) => shell.openExternal(url),
 });
 const computerHelper = createComputerHelper({
   presence: computerOverlay,
@@ -1816,6 +1825,15 @@ async function answerComputer(child, { id, request }) {
   if (engine === child) child.postMessage({ type: 'nod-computer-result', id, ...answer });
 }
 
+async function answerChrome(child, { id, request }) {
+  if (typeof id !== 'string' || !request || typeof request !== 'object') return;
+  const answer = await chromeBridge.request(request).then(
+    (result) => ({ result }),
+    (error) => ({ error: error.message }),
+  );
+  if (engine === child) child.postMessage({ type: 'nod-chrome-result', id, ...answer });
+}
+
 async function moveToTrash(child, { id, path }) {
   if (typeof id !== 'string' || typeof path !== 'string' || !isAbsolute(path)) return;
   const error = await shell.trashItem(path).then(
@@ -2493,6 +2511,7 @@ async function updateWhenIdle(current) {
 
 async function stopEngine() {
   void computerHelper.cancel().catch(() => {});
+  void chromeBridge.close().catch(() => {});
   waiting = undefined;
   stayAwake(false);
   enginePreferencesReady = false;
@@ -3525,6 +3544,7 @@ async function startEngine({ database, signal }) {
     }
     if (engine === child && message?.type === 'nod-trash') void moveToTrash(child, message);
     if (engine === child && message?.type === 'nod-computer') void answerComputer(child, message);
+    if (engine === child && message?.type === 'nod-chrome') void answerChrome(child, message);
     if (
       engine === child &&
       !closingEngine &&
