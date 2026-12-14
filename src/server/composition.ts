@@ -19,6 +19,7 @@ import {
   ContextLimitError,
   ModelRequestError,
   OutputLimitError,
+  TrustCheckUnusableError,
   type Agent,
   type BrowserStep,
   type RuntimeObservation,
@@ -3079,6 +3080,10 @@ async function initializeApplication(
             return false;
           }
         };
+        const failScheduledRead = (error: unknown) => {
+          if (options.signal.aborted || error instanceof ScheduledAppReadError) return error;
+          return new ScheduledAppReadError(safeIntegrationFailure(error));
+        };
         const executeApp = async (
           input: Record<string, unknown>,
           binding: string | undefined,
@@ -3095,11 +3100,11 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
-            const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
-            if (!refusal) throw error;
-            const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
+            if (!(scheduled && work === 'background')) throw error;
+            const unresolved = failScheduledRead(error);
+            const refusal = appReadRefusal(error);
             if (
-              !refusal.coded ||
+              !refusal?.coded ||
               (await turnStartedSideEffect(turn.turnId)) ||
               !(await confirmScheduledReadRetryIsReadOnly(input, options.signal))
             )
@@ -3120,9 +3125,7 @@ async function initializeApplication(
                 'read',
               );
             } catch (retried) {
-              throw appReadRefusal(retried)
-                ? new ScheduledAppReadError(safeIntegrationFailure(retried))
-                : retried;
+              throw failScheduledRead(retried);
             }
           }
         };
@@ -3146,7 +3149,13 @@ async function initializeApplication(
             },
           });
         }
-        await integrations.assertOffered(ownerId, action, options.signal);
+        try {
+          await integrations.assertOffered(ownerId, action, options.signal);
+        } catch (error) {
+          if (scheduled && (await confirmScheduledReadRetryIsReadOnly(args, options.signal)))
+            throw failScheduledRead(error);
+          throw error;
+        }
         const prepare = async () => {
           if (hasWorkspaceFiles(args)) {
             const ref = options.signal
@@ -3168,16 +3177,24 @@ async function initializeApplication(
             ? integrations.prepare(ownerId, action, args, turn, options.signal)
             : integrations.prepare(ownerId, action, args);
         };
-        const resolved =
-          isLocalFilesAction(action) ||
-          action === 'CONNECTED_HTTP' ||
-          action === 'CONNECTED_MCP_CALL'
-            ? await prepare()
-            : undefined;
-        const connectedDetails =
-          action === 'CONNECTED_HTTP' || action === 'CONNECTED_MCP_CALL'
-            ? await discovered.approvalDetails(action, resolved!, options.signal)
-            : undefined;
+        let resolved: Record<string, unknown> | undefined;
+        let connectedDetails: Awaited<ReturnType<typeof discovered.approvalDetails>> | undefined;
+        try {
+          resolved =
+            isLocalFilesAction(action) ||
+            action === 'CONNECTED_HTTP' ||
+            action === 'CONNECTED_MCP_CALL'
+              ? await prepare()
+              : undefined;
+          connectedDetails =
+            action === 'CONNECTED_HTTP' || action === 'CONNECTED_MCP_CALL'
+              ? await discovered.approvalDetails(action, resolved!, options.signal)
+              : undefined;
+        } catch (error) {
+          if (scheduled && (await confirmScheduledReadRetryIsReadOnly(args, options.signal)))
+            throw failScheduledRead(error);
+          throw error;
+        }
         const rawTrustArgs = resolved ?? args;
         const {
           account: _account,
@@ -3193,8 +3210,26 @@ async function initializeApplication(
               ...('tool' in connectedDetails ? { mcpTool: connectedDetails.tool } : {}),
             }
           : rawTrustArgs;
-        const verdict = await trust.check(turn, action, trustArgs, options.signal);
-        const prepared = resolved ?? (await prepare());
+        let verdict: Awaited<ReturnType<typeof trust.check>>;
+        try {
+          verdict = await trust.check(turn, action, trustArgs, options.signal);
+        } catch (error) {
+          if (
+            scheduled &&
+            error instanceof TrustCheckUnusableError &&
+            (await confirmScheduledReadRetryIsReadOnly(trustArgs, options.signal))
+          )
+            throw failScheduledRead(error);
+          throw error;
+        }
+        const isScheduledRead = scheduled && !verdict.confirm && verdict.basis.kind === 'read';
+        let prepared: Record<string, unknown>;
+        try {
+          prepared = resolved ?? (await prepare());
+        } catch (error) {
+          if (isScheduledRead) throw failScheduledRead(error);
+          throw error;
+        }
         const confirmationSession = approvalTargets.createConfirmationSession({
           turn,
           action,
@@ -3204,48 +3239,59 @@ async function initializeApplication(
           signal: options.signal,
           httpDetails: connectedDetails,
         });
-        const result = await approvals.request(turn, action, prepared, {
-          allowed: !verdict.confirm,
-          admit: options.admit,
-          signal: options.signal,
-          validate: async (client) => {
-            if (confirmationSession.verifiedInstructionRevision)
-              await validateInstructionRevision(
-                client,
-                ownerId,
-                confirmationSession.verifiedInstructionRevision,
+        try {
+          const result = await approvals.request(turn, action, prepared, {
+            allowed: !verdict.confirm,
+            admit: options.admit,
+            signal: options.signal,
+            validate: async (client) => {
+              if (confirmationSession.verifiedInstructionRevision)
+                await validateInstructionRevision(
+                  client,
+                  ownerId,
+                  confirmationSession.verifiedInstructionRevision,
+                );
+              if (
+                confirmationSession.connected &&
+                (await discovered.binding(String(prepared.connectionId), client)) !==
+                  confirmationSession.connected.verifiedBinding
+              )
+                throw Object.assign(
+                  new Error(
+                    `This connected account changed before ${verdict.confirm ? 'confirmation' : 'execution'}.`,
+                  ),
+                  { notRun: true },
+                );
+            },
+            run: async () => {
+              const result = await executeApp(
+                prepared,
+                confirmationSession.executionBinding,
+                !verdict.confirm && verdict.basis.kind === 'read' ? readWork : 'action',
               );
-            if (
-              confirmationSession.connected &&
-              (await discovered.binding(String(prepared.connectionId), client)) !==
-                confirmationSession.connected.verifiedBinding
-            )
-              throw Object.assign(
-                new Error(
-                  `This connected account changed before ${verdict.confirm ? 'confirmation' : 'execution'}.`,
-                ),
-                { notRun: true },
+              await ledger.action(
+                turn.turnId,
+                action,
+                verdict.confirm ? { kind: 'approved' } : verdict.basis,
+                actionTarget(action, prepared),
+                objectIds(result),
               );
-          },
-          run: async () => {
-            const result = await executeApp(
-              prepared,
-              confirmationSession.executionBinding,
-              !verdict.confirm && verdict.basis.kind === 'read' ? readWork : 'action',
-            );
-            await ledger.action(
-              turn.turnId,
-              action,
-              verdict.confirm ? { kind: 'approved' } : verdict.basis,
-              actionTarget(action, prepared),
-              objectIds(result),
-            );
-            return result;
-          },
-          details: verdict.confirm ? { reason: verdict.reason } : {},
-          prepareConfirmation: confirmationSession.prepareConfirmation,
-        });
-        return result;
+              return result;
+            },
+            details: verdict.confirm ? { reason: verdict.reason } : {},
+            prepareConfirmation: confirmationSession.prepareConfirmation,
+          });
+          return result;
+        } catch (error) {
+          if (
+            isScheduledRead ||
+            (scheduled &&
+              verdict.confirm &&
+              (await confirmScheduledReadRetryIsReadOnly(prepared, options.signal)))
+          )
+            throw failScheduledRead(error);
+          throw error;
+        }
       },
     });
   }
