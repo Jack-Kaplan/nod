@@ -263,24 +263,70 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
       .filter((entry) => entry.role === 'assistant')
       .flatMap((entry) => (Array.isArray(entry.content) ? entry.content : []));
     const appCalls = requestCalls.filter((part) => part.name === 'apps');
-    if (gmailCheck.text.includes('Recover the fixture catalog by ')) {
+    const catalogRecovery = /Recover the fixture catalog by ([\w-]+)\./.exec(gmailCheck.text)?.[1];
+    if (catalogRecovery) {
       if (!appCalls.length)
         return {
           call: {
             name: 'apps',
-            arguments: { action: 'SEARCH_TOOLS', args: { query: 'find Outlook messages' } },
+            arguments: {
+              action: 'SEARCH_TOOLS',
+              args: {
+                query: ['search', 'read'].includes(catalogRecovery)
+                  ? 'find Gmail messages'
+                  : catalogRecovery.startsWith('vague-') || catalogRecovery === 'same-query'
+                    ? 'find messages'
+                    : `find Outlook ${catalogRecovery === 'refusal-read' ? 'blocked' : catalogRecovery === 'busy-read' ? 'busy' : catalogRecovery === 'limited-read' ? 'limited' : 'messages'}`,
+              },
+            },
           },
         };
       if (appCalls.length === 1)
         return {
           call: {
             name: 'apps',
-            arguments: gmailCheck.text.includes('by search.')
-              ? { action: 'SEARCH_TOOLS', args: { query: 'GMAIL_FETCH_EMAILS' } }
+            arguments: [
+              'search',
+              'unrelated-search',
+              'invalid-search',
+              'mismatched-search',
+              'same-query',
+            ].includes(catalogRecovery)
+              ? {
+                  action: 'SEARCH_TOOLS',
+                  args: {
+                    query:
+                      catalogRecovery === 'invalid-search'
+                        ? 7
+                        : catalogRecovery === 'mismatched-search'
+                          ? 'find Outlook items'
+                          : catalogRecovery === 'same-query'
+                            ? ' FIND   messages '
+                            : 'GMAIL_FETCH_EMAILS',
+                  },
+                }
               : { action: 'GMAIL_FETCH_EMAILS', args: { query: 'in:inbox' } },
           },
         };
-      return { text: 'NO_REPLY' };
+      if (
+        catalogRecovery === 'vague-fallback' &&
+        !requestCalls.some((part) => part.name === 'send_message')
+      )
+        return {
+          call: {
+            name: 'send_message',
+            arguments: {
+              text: 'Checked the alternate fixture inbox.',
+              intent: 'final',
+              scheduleCompleted: true,
+            },
+          },
+        };
+      return {
+        text: ['search', 'read', 'same-query', 'vague-fallback'].includes(catalogRecovery)
+          ? 'NO_REPLY'
+          : "I couldn't read your Outlook inbox.",
+      };
     }
     if (gmailCheck.text.includes('Correct the nested fixture query.')) {
       if (!requestCalls.some((part) => part.name === 'codemode'))
@@ -546,10 +592,19 @@ async function serve() {
       const session = await createSession(...args);
       return {
         ...session,
-        search: async (query: string, signal?: AbortSignal) =>
-          outage === 'empty' || query === 'find Outlook messages'
+        search: async (query: string, signal?: AbortSignal) => {
+          if (/^find Outlook (blocked|busy|limited)$/.test(query))
+            throw new IntegrationConnectionError(
+              'unavailable',
+              'session',
+              query.endsWith('blocked') ? 404 : query.endsWith('busy') ? 503 : 429,
+              query.endsWith('blocked') ? 'toolkit_unavailable' : 'service_unavailable',
+            );
+          return outage === 'empty' ||
+            ['find Outlook messages', 'find Gmail messages', 'find messages'].includes(query)
             ? { tools: {}, suggestions: [] }
-            : session.search(query, signal),
+            : session.search(query, signal);
+        },
         ...(outage === 'empty'
           ? {}
           : {

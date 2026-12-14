@@ -64,6 +64,12 @@ const retiredNotionMessage =
   'This older Notion MCP connection cannot read pages. Connect Notion again, then remove this connection in Apps.';
 
 const slugSchema = z.string().regex(/^[a-z][a-z0-9_]{0,79}$/);
+const toolSearchInput = z
+  .object({
+    query: z.string().trim().min(1).max(1000),
+    connectionId: z.string().uuid().optional(),
+  })
+  .strict();
 type Slug = z.infer<typeof slugSchema>;
 const returnPaths = {
   apps: '/apps',
@@ -1556,6 +1562,78 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     ]);
   }
 
+  async function catalogSearch(ownerId: string, args: Record<string, unknown>) {
+    assertOwner(ownerId);
+    const input = toolSearchInput.safeParse(args);
+    if (!input.success) return { scope: 'catalog:invalid', recoveredBy: () => false };
+    const { query, connectionId } = input.data;
+    const normalized = query.toLowerCase().replace(/\s+/g, ' ');
+    const words = (text: string) =>
+      text
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter(Boolean)
+        .join(' ');
+    const queryWords = ` ${words(query)} `;
+    const named = [...knownServices(await connectionRows(ownerId))].filter((slug) =>
+      [slug, serviceInfo(slug).name].some((name) => queryWords.includes(` ${words(name)} `)),
+    );
+    const toolkit = named.length === 1 ? named[0] : undefined;
+    const scope = `catalog:${
+      toolkit ??
+      (connectionId
+        ? `connection:${connectionId}`
+        : `query:${createHash('sha256').update(normalized).digest('hex')}`)
+    }`;
+    return {
+      scope,
+      recoveredBy(value: unknown) {
+        const result = value as {
+          status?: string;
+          schemaError?: string;
+          unavailable?: string;
+          tools?: Record<string, unknown>;
+          discovered?: Array<{
+            connectionId: string;
+            service: string;
+            paths: Array<{
+              kind: string;
+              unavailable?: boolean;
+              toolCount?: number;
+              tools?: unknown[];
+            }>;
+          }>;
+        };
+        if (
+          !result?.tools ||
+          result.status !== undefined ||
+          result.schemaError ||
+          result.unavailable
+        )
+          return false;
+        return (
+          Object.keys(result.tools ?? {}).some((action) =>
+            toolkit
+              ? matchingService(action, [toolkit])
+              : !['CONNECTED_HTTP', 'CONNECTED_MCP_CALL', 'CONNECTED_CLI'].includes(action),
+          ) ||
+          Boolean(
+            result.discovered?.some(
+              (account) =>
+                (!toolkit || account.service === toolkit) &&
+                (!connectionId || account.connectionId === connectionId) &&
+                account.paths.some(
+                  (path) =>
+                    !path.unavailable &&
+                    (path.kind !== 'mcp' || Boolean(path.toolCount || path.tools?.length)),
+                ),
+            ),
+          )
+        );
+      },
+    };
+  }
+
   async function actionToolkit(
     ownerId: string,
     action: string,
@@ -1750,13 +1828,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     assertOwner(ownerId);
     signal?.throwIfAborted();
     if (action === 'SEARCH_TOOLS') {
-      const input = z
-        .object({
-          query: z.string().trim().min(1).max(1000),
-          connectionId: z.string().uuid().optional(),
-        })
-        .strict()
-        .safeParse(args);
+      const input = toolSearchInput.safeParse(args);
       if (!input.success)
         return {
           status: 'rejected',
@@ -3065,6 +3137,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     watchable,
     watchState,
     assertOffered,
+    catalogSearch,
     actionToolkit,
     execute,
     executeApproved,

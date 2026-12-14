@@ -274,23 +274,44 @@ test(
 
 test(
   'scheduled reads distinguish an empty catalog from corrected arguments and quiet recovery',
-  { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 },
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 90_000 },
   async (t) => {
+    const fixtures = new Map<boolean, Awaited<ReturnType<typeof startNod>>>();
     for (const outage of [
       'empty',
       'unrelated',
       'catalog-search',
       'catalog-read',
+      'catalog-invalid-search',
+      'catalog-unrelated-search',
+      'catalog-unrelated-read',
+      'catalog-mismatched-search',
+      'catalog-vague-read',
+      'catalog-same-query',
+      'catalog-vague-fallback',
+      'catalog-refusal-read',
+      'catalog-busy-read',
+      'catalog-limited-read',
       'corrected',
       'nested',
     ] as const)
       await t.test(outage, async () => {
         const empty = outage === 'empty' || outage === 'unrelated';
-        const nod = await startNod({
-          appOutage: empty ? 'empty' : 'corrected',
-          checker: true,
-        });
-        t.after(() => nod.close());
+        let nod = fixtures.get(empty);
+        if (!nod) {
+          nod = await startNod({
+            appOutage: empty ? 'empty' : 'corrected',
+            checker: true,
+          });
+          fixtures.set(empty, nod);
+          const fixture = nod;
+          t.after(() => fixture.close());
+          if (!empty)
+            await nod.query(
+              `INSERT INTO app_connections(owner_id,slug,account_id,account_active,provider_id)
+               VALUES('local-development','gmail','synthetic-mailbox',true,'synthetic-apps')`,
+            );
+        }
         if (outage === 'unrelated')
           await nod.query(
             `INSERT INTO discovered_connections(id,owner_id,service,name,account_name,paths)
@@ -305,11 +326,6 @@ test(
                 },
               ]),
             ],
-          );
-        if (!empty)
-          await nod.query(
-            `INSERT INTO app_connections(owner_id,slug,account_id,account_active,provider_id)
-             VALUES('local-development','gmail','synthetic-mailbox',true,'synthetic-apps')`,
           );
         const { id } = await nod.api<{ id: string }>('POST', '/api/schedules', {
           title: 'Synthetic corrected read',
@@ -326,17 +342,35 @@ test(
           ),
         );
         const [run] = (await history()).runs;
-        assert.equal(run!.status, empty ? 'failed' : 'succeeded');
-        if (empty) assert.match(run!.error ?? '', /No usable app tools.*find Outlook messages/);
+        const succeeds = [
+          'catalog-search',
+          'catalog-read',
+          'catalog-same-query',
+          'catalog-vague-fallback',
+          'corrected',
+          'nested',
+        ].includes(outage);
+        assert.equal(run!.status, succeeds ? 'succeeded' : 'failed');
+        if (!succeeds)
+          assert.match(
+            run!.error ?? '',
+            /No usable app tools.*find (Outlook|messages)|toolkit_unavailable|service_unavailable/,
+          );
         else {
           assert.equal(run!.error, null);
-          assert.equal(run!.messageText, null);
+          assert.equal(
+            run!.messageText,
+            outage === 'catalog-vague-fallback' ? 'Checked the alternate fixture inbox.' : null,
+          );
           const [counts] = await nod.query(
             `SELECT (SELECT count(*)::int FROM turn_events WHERE turn_id=$1 AND type='tool_failed' AND summary='apps') AS failures,
                     (SELECT count(*)::int FROM app_actions WHERE turn_id=$1) AS actions`,
             [run!.turnId],
           );
-          assert.deepEqual(counts, { failures: 1, actions: outage === 'catalog-search' ? 0 : 1 });
+          assert.deepEqual(counts, {
+            failures: 1,
+            actions: ['catalog-search', 'catalog-same-query'].includes(outage) ? 0 : 1,
+          });
         }
       });
   },

@@ -3084,10 +3084,14 @@ async function initializeApplication(
         const origin = await turnOrigin(turn.turnId);
         const readWork = origin?.source === 'user' ? 'read' : 'background';
         const scheduled = origin?.source === 'schedule';
+        const catalogSearch =
+          scheduled && action === 'SEARCH_TOOLS'
+            ? await integrations.catalogSearch(ownerId, args)
+            : undefined;
         const scope = !scheduled
           ? ''
           : action === 'SEARCH_TOOLS'
-            ? 'catalog'
+            ? catalogSearch!.scope
             : isLocalFilesAction(action)
               ? 'local-files'
               : ['CONNECTED_HTTP', 'CONNECTED_MCP_CALL', 'CONNECTED_CLI'].includes(action)
@@ -3187,7 +3191,7 @@ async function initializeApplication(
           const unavailable = (result as { unavailable?: string })?.unavailable;
           if (scheduled && unavailable)
             throw scheduledFailure(new Error(unavailable), scope, 'not_run');
-          return scheduled && !(result as { schemaError?: string })?.schemaError
+          return catalogSearch?.recoveredBy(result)
             ? new ScheduledAppReadResult(scope, result, [scope], false)
             : result;
         }
@@ -3312,9 +3316,16 @@ async function initializeApplication(
           details: verdict.confirm ? { reason: verdict.reason } : {},
           prepareConfirmation: confirmationSession.prepareConfirmation,
         });
-        return scheduled && !verdict.confirm && verdict.basis.kind === 'read'
-          ? new ScheduledAppReadResult(scope, result, [scope, 'catalog'])
-          : result;
+        if (!scheduled || verdict.confirm || verdict.basis.kind !== 'read') return result;
+        const recoveredService = scope.startsWith('connection:')
+          ? (await discovered.list()).find((account) => account.connectionId === args.connectionId)
+              ?.slug
+          : undefined;
+        return new ScheduledAppReadResult(scope, result, [
+          scope,
+          `catalog:${scope}`,
+          ...(recoveredService ? [`catalog:${recoveredService}`] : []),
+        ]);
       },
     });
   }
