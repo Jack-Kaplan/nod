@@ -1,4 +1,4 @@
-import { logFailure } from '../../ports/failure-log.ts';
+import { logFailure, logRepeatedFailure } from '../../ports/failure-log.ts';
 import {
   spawn,
   type ChildProcessWithoutNullStreams,
@@ -15,6 +15,7 @@ import {
 import type { CommandProcess } from '../command-process.ts';
 import { environmentSecrets } from '../../shared/environment-secrets.mjs';
 import { createLiteralMasker } from '../../shared/literal-masks.mjs';
+import { secretTokenPattern } from '../../shared/secret-tokens.ts';
 
 const cliInstallProgram = `import bz2,fcntl,gzip,hashlib,json,lzma,os,shutil,subprocess,sys
 prefix=os.path.realpath(sys.argv[1])
@@ -350,18 +351,25 @@ function commandDiagnostic(value: string, environment: Record<string, string> = 
       .map((value) => [value, '[redacted]']),
   );
   return mask(value)
-    .replace(/\b(?:https?|tcp|unix|npipe):\/\/[^\s"'<>]+/gi, '[address]')
+    .replace(
+      /\b(?:https?|tcp|unix|npipe):\/\/[^\r\n"'<>),;]*?(?=:\s|$|[\r\n"'<>),;])/gi,
+      '[address]',
+    )
     .replace(/\b(?:Bearer|Basic)\s+\S+/gi, '[redacted]')
     .replace(
       /((?:password|passwd|secret|token|authorization|api[_-]?key)\s*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
       '$1[redacted]',
     )
-    .replace(
-      /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g,
-      '[redacted]',
-    )
+    .replace(new RegExp(secretTokenPattern, 'g'), '[redacted]')
     .replace(/(["'])(?:[A-Za-z]:[\\/]|\\\\|\/)[^\r\n]*?\1/g, '[path]')
-    .replace(/(?:[A-Za-z]:[\\/]|\\\\|\/)[^\s"'<>),;]+/g, '[path]')
+    .replace(/(?<![\w.:-])(?:[A-Za-z]:[\\/]|\\\\|\/)[^:\r\n"'<>),;]*/g, '[path]')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '[address]')
+    .replace(/\[(?:[0-9a-f]{0,4}:){2,}[0-9a-f:.%a-z0-9_-]*\](?::\d{1,5})?/gi, '[address]')
+    .replace(/(?<![\w:])(?:[0-9a-f]{0,4}:){2,}[0-9a-f:.]*(?:%[\w.-]+)?(?![\w:])/gi, '[address]')
+    .replace(
+      /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b(?::\d{1,5})?/gi,
+      '[address]',
+    )
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .trim()
     .slice(0, 1000);
@@ -427,6 +435,7 @@ async function stopUser(launch: () => CommandProcess, signal?: AbortSignal) {
     timeoutMs: 30_000,
     maxBytes: 4096,
     launch,
+    processCheck: true,
   });
   if (result.exitCode)
     throw new Error(
@@ -500,6 +509,7 @@ function runSupervisedCommand(options: {
   onData?(chunk: Buffer): void;
   drainTimeoutMs?: number;
   transportGraceMs?: number;
+  processCheck?: boolean;
   launch(): CommandProcess;
 }): Promise<{ stdout: Buffer; stderr: Buffer; exitCode: number }> {
   options.signal?.throwIfAborted();
@@ -543,16 +553,16 @@ function runSupervisedCommand(options: {
     let response: { code: number; reason: string | null } | undefined;
     let drain: ReturnType<typeof setTimeout> | undefined;
     let exceeded: 'timeout' | 'limit' | undefined;
-    const timer = setTimeout(
-      () => {
-        exceeded ??= 'timeout';
-        cancel();
-      },
-      Math.min(
-        transportGraceMs + timeoutMs + (options.cli ? cliInstallTimeoutMs : 0) + 1000,
-        2 ** 31 - 1,
-      ),
+    const commandDeadlineMs = Math.min(
+      transportGraceMs + timeoutMs + (options.cli ? cliInstallTimeoutMs : 0) + 1000,
+      2 ** 31 - 1,
     );
+    const startupDeadlineMs = Math.min(commandDeadlineMs, transportGraceMs + 30_000);
+    function timedOut() {
+      exceeded ??= 'timeout';
+      cancel();
+    }
+    let timer = setTimeout(timedOut, startupDeadlineMs);
     const cleanup = () => {
       clearTimeout(timer);
       clearTimeout(drain);
@@ -563,7 +573,9 @@ function runSupervisedCommand(options: {
       if (settled) return;
       settled = true;
       const safe = diagnostic(reason);
-      logFailure('workspace_command_failed', new Error(safe));
+      if (options.processCheck)
+        logRepeatedFailure('workspace_command_failed', safe, new Error(safe));
+      else logFailure('workspace_command_failed', new Error(safe));
       cleanup();
       child.stdin.destroy();
       child.kill('SIGKILL');
@@ -582,7 +594,7 @@ function runSupervisedCommand(options: {
         return unavailable(
           options.signal?.aborted
             ? 'Task cancelled'
-            : `its supervisor did not become ready${transportError ? ` (${transportError})` : ''}`,
+            : `its supervisor did not become ready within ${startupDeadlineMs / 1000} seconds${transportError ? ` (${transportError})` : ''}`,
         );
       cancelling = true;
       clearTimeout(timer);
@@ -624,6 +636,8 @@ function runSupervisedCommand(options: {
           if (!dispatched) {
             if (frame.type !== 'ready') throw new Error();
             if (options.signal?.aborted) return cancel();
+            clearTimeout(timer);
+            timer = setTimeout(timedOut, commandDeadlineMs);
             dispatched = true;
             child.stdin.write(request);
             continue;
