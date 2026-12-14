@@ -393,11 +393,18 @@ async function serve() {
     integration.provider.createSession = async () => {
       throw new IntegrationConnectionError('unavailable', 'session', 503, 'service_unavailable');
     };
-  if (outage === 'search') {
+  if (outage === 'search' || outage === 'tools') {
     const createSession = integration.provider.createSession.bind(integration.provider);
     integration.provider.createSession = async (...args) => ({
       ...(await createSession(...args)),
       search: async () => {
+        if (outage === 'tools')
+          throw new IntegrationConnectionError(
+            'invalid_request',
+            'session',
+            404,
+            'toolkit_unavailable',
+          );
         throw new IntegrationConnectionError(
           'unavailable',
           'session',
@@ -552,7 +559,7 @@ export async function startNod(
     checker?: boolean;
     memory?: boolean;
     nodeEnv?: string;
-    appOutage?: 'session' | 'search';
+    appOutage?: 'session' | 'search' | 'tools';
   } = {},
 ) {
   const base = new URL(process.env.TEST_DATABASE_URL!);

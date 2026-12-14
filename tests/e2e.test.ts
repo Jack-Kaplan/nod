@@ -5,6 +5,46 @@ import type { ScheduleRun } from '../src/shared/contracts.ts';
 import { startNod } from './e2e-harness.ts';
 
 test(
+  'a scheduled run fails when its required app tools are unavailable',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 30_000 },
+  async (t) => {
+    const nod = await startNod({ appOutage: 'tools' });
+    t.after(() => nod.close());
+    const schedule = await nod.api<{ id: string }>('POST', '/api/schedules', {
+      title: 'Synthetic Gmail read',
+      prompt: 'Check fixture Gmail.',
+      kind: 'once',
+      runAt: new Date(Date.now() + 1_000).toISOString(),
+      timeZone: 'UTC',
+    });
+    const history = () =>
+      nod.api<{ runs: ScheduleRun[] }>('GET', `/api/schedule-runs?scheduleId=${schedule.id}`);
+    await nod.until(async () =>
+      (await history()).runs.some(({ status }) => status === 'succeeded' || status === 'failed'),
+    );
+    const { runs } = await history();
+    const [run] = runs;
+    assert.equal(runs.length, 1);
+    const [execution] = await nod.query<{
+      retry_count: number;
+      app_failures: number;
+      successful_actions: number;
+    }>(
+      `SELECT u.retry_count,
+        (SELECT count(*)::int FROM turn_events e WHERE e.turn_id=u.id AND e.type='tool_failed' AND e.summary='apps') AS app_failures,
+        (SELECT count(*)::int FROM app_actions a WHERE a.turn_id=u.id) AS successful_actions
+       FROM turns u WHERE u.id=$1`,
+      [run!.turnId],
+    );
+    assert.deepEqual(execution, { retry_count: 0, app_failures: 1, successful_actions: 0 });
+    assert.equal(run!.status, 'failed');
+    assert.match(run!.error ?? '', /toolkit_unavailable/);
+    assert.match(run!.error ?? '', /HTTP 404/);
+    assert.deepEqual(await nod.violations({ failed: 1 }), []);
+  },
+);
+
+test(
   'a timed run reports a connection refusal unless it completes through a fallback',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 75_000 },
   async (t) => {
