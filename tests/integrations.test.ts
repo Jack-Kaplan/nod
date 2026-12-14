@@ -790,17 +790,14 @@ test(
             await assert.rejects(foreign.execute(action, args, ref), /unavailable/);
             assert.equal(calls, before);
             failure = 'rate';
-            if (definition.kind === 'http')
-              await assert.rejects(discovered.execute(action, args, ref), (error: Error) => {
-                assert.match(error.message, /429.*synthetic_rate/);
-                for (const secret of secrets) assert(!error.message.includes(secret));
-                return true;
-              });
-            else
-              assert.equal(
-                ((await discovered.execute(action, args, ref)) as { exitCode: number }).exitCode,
-                7,
+            await assert.rejects(discovered.execute(action, args, ref), (error: Error) => {
+              assert.match(
+                error.message,
+                definition.kind === 'http' ? /429.*synthetic_rate/ : /Exit code 7.*synthetic_rate/,
               );
+              for (const secret of secrets) assert(!error.message.includes(secret));
+              return true;
+            });
             assert.equal(calls, before + 1);
             failure = undefined;
             const reconnect = await discovered.reconnect(definition.slug, saved.connectionId);

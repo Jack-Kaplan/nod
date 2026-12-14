@@ -1739,6 +1739,7 @@ export async function createDiscoveredConnections(
               body?: unknown;
               content?: Array<{ type?: string; text?: string }>;
               exitCode?: number;
+              output?: string;
             };
             const detail =
               call.kind === 'http'
@@ -1748,7 +1749,7 @@ export async function createDiscoveredConnections(
                       ?.filter((part) => part.type === 'text')
                       .map((part) => part.text)
                       .join('\n')
-                  : `Exit code ${value.exitCode}.`;
+                  : `Exit code ${value.exitCode}. ${value.output ?? ''}`;
             const reason = String(
               hide(
                 typeof detail === 'string'
