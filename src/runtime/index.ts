@@ -35,7 +35,6 @@ import {
   MessageRejectedError,
   OutputLimitError,
   ToolFailureError,
-  TrustCheckUnusableError,
 } from '../ports/agent.ts';
 import type { Computer, Workspace, WorkspaceSession } from '../ports/computer.ts';
 import { BrowserActionError } from '../ports/computer.ts';
@@ -399,7 +398,7 @@ export function createAgentRuntime(dependencies: {
     let modelFailure: ModelFailure | undefined;
     let modelIncomplete: 'output' | 'context' | undefined;
     let scheduledReadFailure: string | undefined;
-    let scheduledDeferredFailure: string | undefined;
+    let scheduledEmptySearchFailure: string | undefined;
     let scheduledWorkSucceeded = false;
     let scheduleCompleted = false;
     const emptyScheduledAppSearch = (name: string, params: unknown, output: unknown) => {
@@ -878,10 +877,13 @@ export function createAgentRuntime(dependencies: {
               : null;
           const activeScheduledFailure =
             scheduledReadFailure ??
-            (!scheduledWorkSucceeded ? scheduledDeferredFailure : undefined);
+            (!scheduledWorkSucceeded ? scheduledEmptySearchFailure : undefined);
+          const canCompleteScheduled =
+            Boolean(scheduledReadFailure && scheduledWorkSucceeded) ||
+            Boolean(!scheduledReadFailure && scheduledEmptySearchFailure);
           if (
             reply?.scheduleCompleted &&
-            (!activeScheduledFailure || !scheduledWorkSucceeded || reply.intent !== 'final')
+            (!activeScheduledFailure || !canCompleteScheduled || reply.intent !== 'final')
           )
             throw new Error(
               'scheduleCompleted is only for a final result after another tool in this run fulfilled the schedule despite a scheduled app read failure.',
@@ -893,7 +895,7 @@ export function createAgentRuntime(dependencies: {
           const output = await untilAborted(nestedCalls.run(nested, execute), signal);
           signal.throwIfAborted();
           const emptySearch = emptyScheduledAppSearch(name, params, output);
-          if (emptySearch) scheduledDeferredFailure ??= emptySearch;
+          if (emptySearch) scheduledEmptySearchFailure ??= emptySearch;
           if (countsAsScheduledWork(name, params)) scheduledWorkSucceeded = true;
           if (name === 'computer') learnComputerApps(params, output);
           if (
@@ -1028,9 +1030,6 @@ export function createAgentRuntime(dependencies: {
             throw new Error(
               `${failure}\nContinue with any available fallback. If another tool in this run fulfilled the schedule, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this failure still prevents completion, end without a final reply: Nod marks the run failed, tells the owner why, and does not retry it.`,
             );
-          }
-          if (!signal.aborted && context.scheduledRun && error instanceof TrustCheckUnusableError) {
-            scheduledDeferredFailure ??= failure;
           }
           if (
             !signal.aborted &&
@@ -1968,7 +1967,7 @@ export function createAgentRuntime(dependencies: {
         !stopped &&
         !reported &&
         !scheduleObserved &&
-        !(scheduledReadFailure || (scheduledDeferredFailure && !scheduledWorkSucceeded))
+        !(scheduledReadFailure || (scheduledEmptySearchFailure && !scheduledWorkSucceeded))
       ) {
         const undelivered = finalText.trim();
         if (undelivered && !isQuietScheduleSignal(undelivered)) {
@@ -2052,7 +2051,7 @@ export function createAgentRuntime(dependencies: {
       waitingForUser = status !== 'succeeded';
       completed = true;
       const unresolvedScheduledFailure =
-        scheduledReadFailure ?? (!scheduledWorkSucceeded ? scheduledDeferredFailure : undefined);
+        scheduledReadFailure ?? (!scheduledWorkSucceeded ? scheduledEmptySearchFailure : undefined);
       if (status === 'succeeded' && unresolvedScheduledFailure && !scheduleCompleted)
         return { status: 'failed', error: unresolvedScheduledFailure };
       if (!compactedDuringTurn) preparedMemory?.commit();

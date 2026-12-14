@@ -62,6 +62,10 @@ import { fileBytes } from '../shared/files.ts';
 import { localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
 import type { ObservationProvider, ObservationSource } from '../ports/proactivity.ts';
 import {
+  IntegrationCatalogAccessDenied,
+  IntegrationCatalogFailure,
+  IntegrationConnectionError,
+  IntegrationPermissionError,
   ScheduledAppReadError,
   awaitScheduledReadRetry,
   randomScheduledReadRetryDelayMs,
@@ -1049,7 +1053,7 @@ async function initializeApplication(
   await sweepArtifacts();
   const secrets = environmentSecrets(process.env);
   const redactIntegrationFailure = createErrorRedactor(secrets);
-  const safeIntegrationFailure = (error: unknown) => {
+  const safeIntegrationFailure = (error: unknown, maxLength: number | null = 600) => {
     const status =
       (error as { statusCode?: unknown; status?: unknown } | null)?.statusCode ??
       (error as { status?: unknown } | null)?.status;
@@ -1067,7 +1071,8 @@ async function initializeApplication(
         ? `upstream HTTP ${upstream}: `
         : '';
     const message = error instanceof Error ? error.message : String(error);
-    return `${code}${upstreamCode}${publicText(redactIntegrationFailure(message)).slice(0, 600)}`;
+    const cleaned = publicText(redactIntegrationFailure(message));
+    return `${code}${upstreamCode}${maxLength === null ? cleaned : cleaned.slice(0, maxLength)}`;
   };
   adapters.models?.onSecrets((values) => {
     for (const value of values) if (!secrets.includes(value)) secrets.push(value);
@@ -3080,9 +3085,44 @@ async function initializeApplication(
             return false;
           }
         };
+        const isScheduledReadFailure = (error: unknown) => {
+          if (
+            error instanceof ScheduledAppReadError ||
+            error instanceof TrustCheckUnusableError ||
+            error instanceof IntegrationCatalogAccessDenied ||
+            error instanceof IntegrationCatalogFailure ||
+            error instanceof IntegrationConnectionError ||
+            error instanceof IntegrationPermissionError ||
+            appReadRefusal(error) !== undefined
+          )
+            return true;
+          const details = error as {
+            statusCode?: unknown;
+            status?: unknown;
+            upstreamStatus?: unknown;
+          } | null;
+          for (const candidate of [details?.upstreamStatus, details?.statusCode, details?.status]) {
+            if (
+              typeof candidate === 'number' &&
+              Number.isInteger(candidate) &&
+              (candidate === 401 ||
+                candidate === 403 ||
+                candidate === 409 ||
+                candidate === 429 ||
+                (candidate >= 500 && candidate <= 599))
+            )
+              return true;
+          }
+          return false;
+        };
         const failScheduledRead = (error: unknown) => {
-          if (options.signal.aborted || error instanceof ScheduledAppReadError) return error;
-          return new ScheduledAppReadError(safeIntegrationFailure(error));
+          if (
+            options.signal.aborted ||
+            error instanceof ScheduledAppReadError ||
+            !isScheduledReadFailure(error)
+          )
+            return error;
+          return new ScheduledAppReadError(safeIntegrationFailure(error, null));
         };
         const executeApp = async (
           input: Record<string, unknown>,
@@ -3101,6 +3141,7 @@ async function initializeApplication(
             );
           } catch (error) {
             if (!(scheduled && work === 'background')) throw error;
+            if (!isScheduledReadFailure(error)) throw error;
             const unresolved = failScheduledRead(error);
             const refusal = appReadRefusal(error);
             if (
