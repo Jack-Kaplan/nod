@@ -35,19 +35,49 @@ test(
       ],
     ] as const) {
       const nod = await startNod({
-        ...(outage ? { appOutage: outage } : {}),
+        ...(outage ? { appOutage: outage } : { checker: true }),
         nodeEnv: 'development',
       });
       t.after(() => nod.close());
-      if (!outage)
-        await nod.query(
-          "INSERT INTO app_connections(owner_id,slug,provider_id,account_id,account_checked_at) VALUES('local-development','gmail','synthetic-apps','synthetic-gmail',now())",
+      if (!outage) await nod.connect('gmail');
+      const scheduledRun = async (prompt: string) => {
+        const { id } = await nod.api<{ id: string }>('POST', '/api/schedules', {
+          title: 'Synthetic Gmail',
+          prompt,
+          kind: 'once',
+          runAt: new Date(Date.now() + 1_000).toISOString(),
+          timeZone: 'UTC',
+        });
+        const history = () =>
+          nod.api<{ runs: ScheduleRun[] }>('GET', `/api/schedule-runs?scheduleId=${id}`);
+        await nod.until(async () =>
+          (await history()).runs.some(
+            ({ status, messageText }) =>
+              status === 'succeeded' || (status === 'failed' && messageText),
+          ),
         );
+        const { runs } = await history();
+        assert.equal(runs.length, 1);
+        return runs[0]!;
+      };
+      if (!outage)
+        await t.test('a run that read Gmail cannot mark it blocked', async () => {
+          const run = await scheduledRun(
+            'Check fixture Gmail. Read Gmail, then report it blocked.',
+          );
+          assert.equal(run.status, 'succeeded');
+          assert.equal(run.error, null);
+          assert.equal(run.messageText, 'Checked Gmail.');
+          const refusals = await nod.query<{ count: number }>(
+            `SELECT count(*)::int AS count FROM turn_events WHERE turn_id=$1 AND type='tool_failed' AND summary='send message'`,
+            [run.turnId],
+          );
+          assert.deepEqual(refusals, [{ count: 1 }]);
+        });
       for (const [name, fallback, quiet] of cases)
         await t.test(name, async () => {
-          const { id } = await nod.api<{ id: string }>('POST', '/api/schedules', {
-            title: 'Synthetic Gmail',
-            prompt: [
+          const run = await scheduledRun(
+            [
               'Check fixture Gmail.',
               !outage && 'Skip the app search.',
               fallback && 'Use the fixture page if Gmail is unavailable.',
@@ -55,21 +85,7 @@ test(
             ]
               .filter(Boolean)
               .join(' '),
-            kind: 'once',
-            runAt: new Date(Date.now() + 1_000).toISOString(),
-            timeZone: 'UTC',
-          });
-          const history = () =>
-            nod.api<{ runs: ScheduleRun[] }>('GET', `/api/schedule-runs?scheduleId=${id}`);
-          await nod.until(async () =>
-            (await history()).runs.some(
-              ({ status, messageText }) =>
-                status === 'succeeded' || (status === 'failed' && messageText),
-            ),
           );
-          const { runs } = await history();
-          assert.equal(runs.length, 1);
-          const [run] = runs;
           assert.equal(run!.status, fallback ? 'succeeded' : 'failed');
           if (fallback) {
             assert.equal(run!.error, null);

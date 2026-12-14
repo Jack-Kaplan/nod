@@ -401,6 +401,7 @@ export function createAgentRuntime(dependencies: {
     let fallbackSucceeded = false;
     let scheduleCompleted = false;
     let blockedApp: string | undefined;
+    const usedAppCalls: unknown[] = [];
     const progress = toolProgress();
     let completed = false;
     let lastReply = '';
@@ -667,18 +668,32 @@ export function createAgentRuntime(dependencies: {
           computerApps.get(`bundle:${bundle}`)
         );
       }
-      if (name !== 'apps') return undefined;
+      return name === 'apps' ? connectedApp(params)?.name : undefined;
+    };
+    const appCall = (params: unknown) => {
       const { action, args } = (params ?? {}) as {
         action?: unknown;
         args?: { connectionId?: unknown };
       };
-      if (typeof action !== 'string' || action === 'SEARCH_TOOLS') return undefined;
+      return typeof action === 'string' && action !== 'SEARCH_TOOLS'
+        ? { action, connectionId: args?.connectionId }
+        : undefined;
+    };
+    const connectedApp = (params: unknown) => {
+      const call = appCall(params);
+      if (!call) return undefined;
       const apps = context.connectedApps ?? [];
       return (
-        apps.find((app) => app.connectionId && app.connectionId === args?.connectionId) ??
-        apps.find((app) => action.startsWith(`${app.slug.toUpperCase()}_`))
-      )?.name;
+        apps.find((app) => app.connectionId && app.connectionId === call.connectionId) ??
+        apps.find((app) => call.action.startsWith(`${app.slug.toUpperCase()}_`))
+      );
     };
+    const reachedApp = (slug: string) =>
+      usedAppCalls.some(
+        (params) =>
+          connectedApp(params)?.slug === slug ||
+          appCall(params)!.action.startsWith(`${slug.toUpperCase()}_`),
+      );
     const blockedReason = (slug: string) => {
       const app = context.connectedApps?.find((entry) => entry.slug === slug);
       return context.connectedApps && !app
@@ -852,6 +867,10 @@ export function createAgentRuntime(dependencies: {
             throw new Error(
               'scheduleBlocked is only for the final result of a scheduled run, without scheduleCompleted.',
             );
+          if (typeof reply?.scheduleBlocked === 'string' && reachedApp(reply.scheduleBlocked))
+            throw new Error(
+              `This run already used ${reply.scheduleBlocked}, so scheduleBlocked doesn't apply. Deliver the scheduled result, or end without a final reply if an app read failed.`,
+            );
           if (
             reply?.scheduleCompleted &&
             (!scheduledFailure || !fallbackSucceeded || reply.intent !== 'final')
@@ -871,6 +890,8 @@ export function createAgentRuntime(dependencies: {
           const output = await untilAborted(nestedCalls.run(nested, execute), signal);
           signal.throwIfAborted();
           if (scheduledFailure && name !== 'send_message') fallbackSucceeded = true;
+          if (name === 'apps' && appCall(params) && output !== confirmationNotice)
+            usedAppCalls.push(params);
           if (name === 'computer') learnComputerApps(params, output);
           if (
             reply?.intent === 'final' &&

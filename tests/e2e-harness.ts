@@ -236,6 +236,28 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
     const requestCalls = current
       .filter((entry) => entry.role === 'assistant')
       .flatMap((entry) => (Array.isArray(entry.content) ? entry.content : []));
+    if (gmailCheck.text.includes('Read Gmail, then report it blocked.')) {
+      const appCalls = requestCalls.filter((part) => part.name === 'apps').length;
+      const replies = requestCalls.filter((part) => part.name === 'send_message').length;
+      if (appCalls < 2)
+        return {
+          call: {
+            name: 'apps',
+            arguments: appCalls
+              ? { action: 'GMAIL_LIST_LABELS', args: {} }
+              : { action: 'SEARCH_TOOLS', args: { query: 'GMAIL_LIST_LABELS' } },
+          },
+        };
+      if (replies > 1) return { text: '' };
+      return {
+        call: {
+          name: 'send_message',
+          arguments: replies
+            ? { text: 'Checked Gmail.', intent: 'final' }
+            : { text: '', intent: 'final', scheduleBlocked: 'gmail' },
+        },
+      };
+    }
     if (gmailCheck.text.includes('Skip the app search.'))
       return requestCalls.some((part) => part.name === 'send_message')
         ? { text: '' }
@@ -435,6 +457,7 @@ async function serve() {
       if (input.purpose === 'confirmation')
         return { text: 'Confirm this action?', action: 'Confirm', decline: 'Cancel' };
       if (!input.action) return undefined;
+      if (input.action.name === 'GMAIL_LIST_LABELS') return { run: true, source: 'read' };
       const said = input.userMessages ?? [];
       const asks = {
         NOD_schedule_pause: /^pause my synthetic/i,
@@ -550,6 +573,7 @@ async function serve() {
     },
     { heartbeat: false },
   );
+  integration.register(application.app);
   await application.app.listen({ host: '127.0.0.1', port });
   console.log(JSON.stringify({ ready: true, key: await accessKey(process.env.NOD_DATA_ROOT) }));
 }
@@ -667,6 +691,21 @@ export async function startNod(
     api: call,
     query,
     state,
+    async connect(service: string) {
+      const { url: consent } = await call<{ url: string }>(
+        'POST',
+        `/api/apps/${service}/connect`,
+        {},
+      );
+      const accepted = await fetch(consent, { method: 'POST', redirect: 'manual' });
+      const callback = new URL(accepted.headers.get('location')!);
+      const completed = await fetch(url + callback.pathname + callback.search, {
+        headers: { cookie: `nod-access-${port}=${key}`, origin: url },
+        redirect: 'manual',
+      });
+      if (completed.status >= 400)
+        throw new Error(`Connecting ${service} failed with ${completed.status}.`);
+    },
     async send(text: string, options: { replyTo?: string; botId?: string } = {}) {
       const { threadId } = await state();
       return call<{ turnId: string; messageId: string }>('POST', '/api/messages', {
