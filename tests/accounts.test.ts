@@ -364,13 +364,15 @@ test('mail checks retain the native curator HTTP status without provider content
   ]);
 });
 
-test('mail check HTTP 400 keeps content hidden while surfacing status, specific reason and model without secrets', async (t) => {
+test('mail check HTTP 400 keeps content hidden while surfacing bounded error fields and model without free provider text', async (t) => {
   const { createServer } = await import('node:http');
   const { ModelRuntime } = await import('@earendil-works/pi-coding-agent');
   const { getSupportedThinkingLevels } = await import('@earendil-works/pi-ai');
   const { createPiMemoryCurator } = await import('../src/providers/pi/memory-curator.ts');
-  const privateSubject = 'Private invoice #849210';
-  const privateBody = 'Private sign-in code 918273';
+  const { modelServiceError } = await import('../src/providers/model-error.ts');
+  const privateSubject = 'OTP';
+  const privateCode = '918273';
+  const privateBody = `Line 1\nYour sign-in code is ${privateCode}\n${'x'.repeat(340)}`;
   const ordinarySubject = 'Weekly notes';
   const ordinaryBody = 'Ordinary meeting recap';
   const batch = () => ({
@@ -392,8 +394,6 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
 
   await t.test('curator Anthropic lightweight model HTTP 400', async (sub) => {
     const secret = 'fixture-anthropic-mail-key';
-    const providerReason =
-      '`clear_thinking_20251015` strategy requires `thinking` to be enabled or adaptive';
     const catalog = await ModelRuntime.create({
       modelsPath: null,
       refreshOnCreate: false,
@@ -435,14 +435,14 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
       let text = '';
       for await (const chunk of request) text += chunk;
       calls++;
-      if (text.includes(privateSubject)) {
+      if (text.includes(privateCode)) {
         response.writeHead(400, { 'content-type': 'application/json' });
         response.end(
           JSON.stringify({
             type: 'error',
             error: {
               type: 'invalid_request_error',
-              message: `${providerReason} (${secret})`,
+              message: `Invalid input near "${privateSubject}" and ${privateBody} (${secret})`,
             },
           }),
         );
@@ -481,7 +481,7 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
     });
     const result = (await withFailureLog(
       () => {},
-      () => privateEmailResult(batch(), createMailCheck({ curator })),
+      () => privateEmailResult(batch(), createMailCheck({ curator, secrets: [secret] })),
     )) as {
       contentWithheld?: { emails: number; message: string };
       messages: Array<Record<string, unknown>>;
@@ -490,36 +490,38 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
     assert.equal(calls, 2);
     assert.equal(hiddenEmail(result.messages[0]), true);
     assert.equal(encoded.includes(privateSubject), false);
-    assert.equal(encoded.includes(privateBody), false);
+    assert.equal(encoded.includes(privateCode), false);
     assert.equal(encoded.includes(secret), false);
+    assert.equal(encoded.includes('Invalid input near'), false);
     assert.equal(hiddenEmail(result.messages[1]), false);
     assert.equal(result.messages[1]?.subject, ordinarySubject);
     assert.equal(result.messages[1]?.body, ordinaryBody);
     assert.equal(result.contentWithheld?.emails, 1);
     const message = result.contentWithheld?.message ?? '';
     assert.match(message, /HTTP 400/);
-    assert.match(message, /clear_thinking_20251015/);
-    assert.match(message, /claude-haiku-5-5/);
+    assert.match(message, /anthropic\/claude-haiku-5-5/);
+    assert.match(message, /type: invalid_request_error/);
   });
 
   for (const [provider, expectedModel, secret] of [
-    ['openai', /gpt-6-luna/, 'fixture-openai-decision-key'],
-    ['openrouter', /typesafe\/jev-1\.13/, 'fixture-openrouter-decision-key'],
+    ['openai', /openai\/gpt-6-luna/, 'fixture-openai-decision-key'],
+    ['openrouter', /openrouter\/typesafe\/jev-1\.13/, 'fixture-openrouter-decision-key'],
   ] as const)
     await t.test(`decision ${provider} HTTP 400`, async () => {
-      const providerReason = 'Unsupported decision parameter for choices';
       let calls = 0;
       const decisions = createDecisionModel({
         resolve: async () => ({ provider, key: secret }),
         fetch: async (_url, init) => {
           calls++;
           const body = String(init?.body ?? '');
-          if (body.includes(privateSubject))
+          if (body.includes(privateCode))
             return Response.json(
               {
                 error: {
                   type: 'invalid_request_error',
-                  message: `${providerReason} (${secret})`,
+                  code: 'invalid_value',
+                  param: 'choices',
+                  message: `Invalid input near "Your sign-in code is ${privateCode}" (${secret})`,
                 },
               },
               { status: 400 },
@@ -539,6 +541,7 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
       });
       const check = createMailCheck({
         decisions,
+        secrets: [secret],
         curator: {
           id: 'unused',
           configured: false,
@@ -558,63 +561,124 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
       assert.equal(calls, 2);
       assert.equal(hiddenEmail(result.messages[0]), true);
       assert.equal(encoded.includes(privateSubject), false);
-      assert.equal(encoded.includes(privateBody), false);
+      assert.equal(encoded.includes(privateCode), false);
       assert.equal(encoded.includes(secret), false);
+      assert.equal(encoded.includes('Invalid input near'), false);
       assert.equal(hiddenEmail(result.messages[1]), false);
       assert.equal(result.messages[1]?.subject, ordinarySubject);
       assert.equal(result.messages[1]?.body, ordinaryBody);
       assert.equal(result.contentWithheld?.emails, 1);
       const message = result.contentWithheld?.message ?? '';
       assert.match(message, /HTTP 400/);
-      assert.match(message, /Unsupported decision parameter for choices/);
       assert.match(message, expectedModel);
+      assert.match(message, /type: invalid_request_error; code: invalid_value; param: choices/);
     });
 
-  await t.test('redacts echoed email content while keeping provider reason', async () => {
-    const secret = 'fixture-echo-decision-key';
-    const decisions = createDecisionModel({
-      resolve: async () => ({ provider: 'openrouter', key: secret }),
-      fetch: async () =>
+  await t.test(
+    'drops partial, escaped, secret, and non-bounded provider fields and falls back when message is empty',
+    async () => {
+      const secret = 'fixture-echo-decision-key';
+      const emptyMessageError = await modelServiceError(
         Response.json(
-          {
-            error: {
-              type: 'invalid_request_error',
-              message: `Rejected payload near "${privateSubject}" and "${privateBody}" with ${secret}`,
-            },
-          },
+          { error: { message: '', type: 'invalid_request_error', code: 'model_not_found' } },
           { status: 400 },
         ),
-    });
-    const result = (await withFailureLog(
-      () => {},
-      () =>
-        privateEmailResult(
-          { messages: [batch().messages[0]!] },
-          createMailCheck({
-            decisions,
-            curator: {
-              id: 'unused',
-              configured: false,
-              async curate() {
-                assert.fail('A decision check must not fall back to the curator.');
+        'Synthetic service',
+        [secret],
+      );
+      assert.equal(emptyMessageError.reason, 'type: invalid_request_error; code: model_not_found');
+      assert.deepEqual(emptyMessageError.providerFields, {
+        type: 'invalid_request_error',
+        code: 'model_not_found',
+      });
+
+      const decisions = createDecisionModel({
+        resolve: async () => ({ provider: 'openrouter', key: secret }),
+        fetch: async () =>
+          Response.json(
+            {
+              error: {
+                type: 'invalid_request_error',
+                code: secret,
+                param: `bad "${privateCode}"`,
+                message: `Invalid input near ${JSON.stringify(`Your code is ${privateCode}`)} and ${privateSubject}`,
+                metadata: {
+                  provider_code: 'bad_schema',
+                },
               },
             },
-          }),
-        ),
-    )) as {
-      contentWithheld?: { emails: number; message: string };
-      messages: Array<Record<string, unknown>>;
-    };
-    const encoded = JSON.stringify(result);
-    assert.equal(hiddenEmail(result.messages[0]), true);
-    assert.equal(encoded.includes(privateSubject), false);
-    assert.equal(encoded.includes(privateBody), false);
-    assert.equal(encoded.includes(secret), false);
-    const message = result.contentWithheld?.message ?? '';
-    assert.match(message, /HTTP 400/);
-    assert.match(message, /typesafe\/jev-1\.13/);
-    assert.match(message, /Rejected payload near/);
-  });
+            { status: 400 },
+          ),
+      });
+      const result = (await withFailureLog(
+        () => {},
+        () =>
+          privateEmailResult(
+            { messages: [batch().messages[0]!] },
+            createMailCheck({
+              decisions,
+              secrets: [secret],
+              curator: {
+                id: 'unused',
+                configured: false,
+                async curate() {
+                  assert.fail('A decision check must not fall back to the curator.');
+                },
+              },
+            }),
+          ),
+      )) as {
+        contentWithheld?: { emails: number; message: string };
+        messages: Array<Record<string, unknown>>;
+      };
+      const encoded = JSON.stringify(result);
+      assert.equal(hiddenEmail(result.messages[0]), true);
+      assert.equal(encoded.includes(privateSubject), false);
+      assert.equal(encoded.includes(privateCode), false);
+      assert.equal(encoded.includes(secret), false);
+      assert.equal(encoded.includes('Invalid input near'), false);
+      const message = result.contentWithheld?.message ?? '';
+      assert.match(message, /HTTP 400/);
+      assert.match(message, /openrouter\/typesafe\/jev-1\.13/);
+      assert.match(message, /type: invalid_request_error; provider_code: bad_schema/);
+    },
+  );
+
+  await t.test(
+    'paused check errors surface only model and fixed pause text without earlier failure reasons',
+    async () => {
+      const check = createMailCheck({
+        curator: {
+          id: 'anthropic',
+          configured: true,
+          async curate() {
+            throw Object.assign(
+              new Error(`Anthropic failed the last request (earlier code ${privateCode}).`),
+              {
+                model: 'anthropic/claude-haiku-5-5',
+                paused: true,
+                reason: `earlier code ${privateCode}`,
+              },
+            );
+          },
+        },
+      });
+      const result = (await withFailureLog(
+        () => {},
+        () => privateEmailResult({ messages: [batch().messages[1]!] }, check),
+      )) as {
+        contentWithheld?: { emails: number; message: string };
+        messages: Array<Record<string, unknown>>;
+      };
+      const encoded = JSON.stringify(result);
+      assert.equal(hiddenEmail(result.messages[0]), true);
+      assert.equal(encoded.includes(privateCode), false);
+      assert.match(
+        result.contentWithheld?.message ?? '',
+        /on anthropic\/claude-haiku-5-5: automatic requests to this model are paused/,
+      );
+    },
+  );
 
   await t.test(
     'single email HTTP 400 does not pause unrelated emails in an automatic batch',
@@ -631,6 +695,7 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
             JSON.stringify({
               error: {
                 type: 'invalid_request_error',
+                code: 'bad_request',
                 message: 'Synthetic bad request on single email',
               },
             }),
@@ -682,7 +747,10 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
           read: async () => ({ type: 'endpoint', url: baseUrl, key: 'fixture-batch-key' }),
           async prepareRequest(_modelId, automatic) {
             if (automatic && paused)
-              throw new Error('Automatic requests to this model are paused.');
+              throw Object.assign(new Error('Automatic requests to this model are paused.'), {
+                model: 'compatible/fixture-batch-mail-check',
+                paused: true,
+              });
             return async (error) => {
               if (error) paused = true;
             };
@@ -705,7 +773,8 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
       assert.equal(calls, 10);
       assert.equal(paused, false);
       assert.equal(hiddenEmail(result.messages[0]), true);
-      assert.equal(JSON.stringify(result).includes(privateBody), false);
+      assert.equal(JSON.stringify(result).includes(privateCode), false);
+      assert.equal(JSON.stringify(result).includes('Synthetic bad request on single email'), false);
       for (let index = 1; index < 10; index++) {
         assert.equal(hiddenEmail(result.messages[index]), false);
         assert.equal(result.messages[index]?.subject, `Valid invoice ${index + 1}`);
@@ -713,8 +782,8 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
       assert.equal(result.contentWithheld?.emails, 1);
       const message = result.contentWithheld?.message ?? '';
       assert.match(message, /HTTP 400/);
-      assert.match(message, /fixture-batch-mail-check/);
-      assert.match(message, /Synthetic bad request on single email/);
+      assert.match(message, /compatible\/fixture-batch-mail-check/);
+      assert.match(message, /type: invalid_request_error; code: bad_request/);
     },
   );
 });
@@ -5358,7 +5427,16 @@ describe('model connections', { skip: !process.env.TEST_DATABASE_URL }, () => {
       service.paused({ kind: 'schedule', schedule: { ...first, modelId: 'fixture-missing' } }),
       false,
     );
-    await assert.rejects(curator.curate(request), /Automatic requests to this model are paused/);
+    await assert.rejects(
+      curator.curate(request),
+      (error: Error & { model?: unknown; paused?: unknown; reason?: unknown }) => {
+        assert.match(error.message, /Automatic requests to this model are paused/);
+        assert.equal(error.model, `mistral/${first.modelId}`);
+        assert.equal(error.paused, true);
+        assert.equal(error.reason, undefined);
+        return true;
+      },
+    );
     assert.equal(calls, 2);
     const ledger = createLedger({
       pool: { query: async () => ({ rows: [] }) } as never,

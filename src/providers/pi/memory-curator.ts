@@ -21,7 +21,7 @@ import {
 } from '../../shared/models.ts';
 import type { MemoryCurator } from '../../ports/memory-curator.ts';
 import { agentModels, memoryModels } from '../../shared/model-defaults.ts';
-import { modelFailureReason } from '../../shared/model-quota.ts';
+import { extractProviderErrorFields } from '../model-error.ts';
 import { piUsageMetrics } from './usage.ts';
 import { capturePiModelCall, piModelTrace } from './traces.ts';
 import type { ProviderUsageEvent } from '../../ports/provider-usage.ts';
@@ -404,24 +404,17 @@ export function createPiMemoryCurator(options: {
               ? `${retryNote} The reply stopped at the token limit.`
               : retryNote;
         const status = [...(reply.errorMessage ?? '').matchAll(/\(HTTP (\d{3})\)/g)].at(-1)?.[1];
-        const providerReason =
+        const providerFields =
           reply.stopReason === 'error' && reply.errorMessage
-            ? modelFailureReason(reply.errorMessage)
-                .replace(/\s*\[request phase: [^\]]*\]\s*$/, '')
-                .replace(/\s*\(HTTP \d{3}\)\s*$/, '')
-                .replace(/^\d{3}:?\s+/, '')
-                .replace(/\s+/g, ' ')
-                .trim()
-                .slice(0, 300)
-            : reply.stopReason === 'length'
-              ? 'the reply stopped at the token limit'
-              : undefined;
+            ? extractProviderErrorFields(reply.errorMessage)
+            : undefined;
         throw Object.assign(
           new Error(`${label} Task: ${task}. Model: ${model.provider}/${model.id}.${detail}`),
           {
             movesOn: failedBeforeAnswer(reply, requestFacts?.(reply)?.requestPhase),
             model: `${model.provider}/${model.id}`,
-            ...(providerReason ? { reason: providerReason } : {}),
+            ...(reply.stopReason === 'length' ? { stopReason: 'length' } : {}),
+            ...(providerFields ? { providerFields } : {}),
           },
           status
             ? {

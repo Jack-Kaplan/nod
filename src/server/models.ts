@@ -640,7 +640,7 @@ export function createModelService(options: {
             ),
             {
               model: `${row.provider}/${modelId}`,
-              reason: `${failure.reason}; automatic requests to this model are paused`,
+              paused: true,
             },
           );
         return async (error, status) => {
