@@ -39,49 +39,59 @@ export async function modelServiceError(
 ) {
   let reason = response.statusText;
   let serviceReason: string | undefined;
-  const reader = response.body?.getReader();
-  try {
-    if (
-      reader &&
-      /\/(?:json|[\w.-]+\+json)$/i.test(
-        response.headers.get('content-type')?.split(';', 1)[0].trim() ?? '',
-      )
-    ) {
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.length;
-        if (size > 16_384) break;
-        chunks.push(value);
+  const isJson = /\/(?:json|[\w.-]+\+json)$/i.test(
+    response.headers.get('content-type')?.split(';', 1)[0].trim() ?? '',
+  );
+  if (!isJson) {
+    void response.body?.cancel().catch(() => {});
+  } else {
+    const reader = response.body?.getReader();
+    let finished = false;
+    try {
+      if (reader) {
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            finished = true;
+            break;
+          }
+          size += value.length;
+          if (size > 16_384) break;
+          chunks.push(value);
+        }
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const error = body.error ?? body;
+        if (typeof error === 'string') reason = serviceReason = error;
+        else if (error && typeof error === 'object') {
+          const message = typeof error.message === 'string' ? error.message : error.detail;
+          if (typeof message === 'string') serviceReason = message;
+          else if (detailFields.includes('description') && typeof error.description === 'string')
+            serviceReason = error.description;
+          const fields = detailFields.flatMap((name) => {
+            const value = name === 'message' && typeof message === 'string' ? message : error[name];
+            return typeof value === 'string' || typeof value === 'number'
+              ? [`${name}: ${value}`]
+              : [];
+          });
+          if (fields.length) {
+            reason = fields.join('; ');
+            serviceReason ??= reason;
+          }
+        }
       }
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const error = body.error ?? body;
-      if (typeof error === 'string') reason = serviceReason = error;
-      else if (error && typeof error === 'object') {
-        const message = typeof error.message === 'string' ? error.message : error.detail;
-        if (typeof message === 'string') serviceReason = message;
-        else if (detailFields.includes('description') && typeof error.description === 'string')
-          serviceReason = error.description;
-        const fields = detailFields.flatMap((name) => {
-          const value = name === 'message' && typeof message === 'string' ? message : error[name];
-          return typeof value === 'string' || typeof value === 'number'
-            ? [`${name}: ${value}`]
-            : [];
-        });
-        if (fields.length) reason = fields.join('; ');
-      }
+    } catch {
+    } finally {
+      if (finished) reader?.releaseLock();
+      else void reader?.cancel().catch(() => {});
     }
-  } catch {
-  } finally {
-    await reader?.cancel().catch(() => {});
-    reader?.releaseLock();
   }
   const details = modelErrorText(reason, secrets).slice(0, 2000);
+  const trimmedReason = serviceReason?.trim();
   return new ModelServiceError(
     `${service} failed (HTTP ${response.status})${reason ? `: ${details}` : '.'}`,
-    serviceReason ? modelErrorText(serviceReason, secrets) : undefined,
+    trimmedReason ? modelErrorText(trimmedReason, secrets) : undefined,
     Number.isInteger(response.status) && response.status >= 100 && response.status <= 599
       ? response.status
       : undefined,

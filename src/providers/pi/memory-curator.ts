@@ -21,6 +21,7 @@ import {
 } from '../../shared/models.ts';
 import type { MemoryCurator } from '../../ports/memory-curator.ts';
 import { agentModels, memoryModels } from '../../shared/model-defaults.ts';
+import { modelFailureReason } from '../../shared/model-quota.ts';
 import { piUsageMetrics } from './usage.ts';
 import { capturePiModelCall, piModelTrace } from './traces.ts';
 import type { ProviderUsageEvent } from '../../ports/provider-usage.ts';
@@ -101,7 +102,11 @@ export function createPiMemoryCurator(options: {
   estimateAnthropicRequestUsd?: (model: Model<Api>, body: RequestInit['body']) => number | null;
 }): MemoryCurator {
   let loaded: ReturnType<typeof load> | undefined;
-  async function load(automatic: boolean, resolved: ModelAccess | ModelAccess[] | undefined) {
+  async function load(
+    task: string,
+    automatic: boolean,
+    resolved: ModelAccess | ModelAccess[] | undefined,
+  ) {
     const access = [resolved ?? []].flat()[0];
     if (options.resolve && !access) throw new Error('The selected model is unavailable.');
     if (access)
@@ -109,13 +114,25 @@ export function createPiMemoryCurator(options: {
         access.textModel?.definition.choice.id ?? access.definition.choice.id,
         automatic,
       );
-    if (access)
+    if (access) {
+      const targetAccess =
+        task === 'access' && access.prepareRequest
+          ? {
+              ...access,
+              async prepareRequest(modelId: string, isAutomatic: boolean) {
+                const complete = await access.prepareRequest!(modelId, isAutomatic);
+                return (error?: string, status?: number) =>
+                  error && status === 400 ? Promise.resolve() : complete(error, status);
+              },
+            }
+          : access;
       return {
-        ...(await createPiModelRuntime(access, { automatic })),
+        ...(await createPiModelRuntime(targetAccess, { automatic })),
         effort: access.effort,
         hasTextCompanion: Boolean(access.textModel),
         subscription: access.method === 'subscription',
       };
+    }
     const runtime =
       options.runtime ??
       (await ModelRuntime.create({
@@ -179,12 +196,14 @@ export function createPiMemoryCurator(options: {
       const bounded = task === 'classify' || task === 'attention' || task === 'activity';
       const turnBound =
         signal !== undefined && ['review', 'access', 'skill', 'remember'].includes(task);
-      if (options.resolve) loaded = undefined;
-      loaded ??= load(automatic, candidates).catch((error) => {
-        loaded = undefined;
-        throw error;
-      });
-      const { runtime, model, effort, hasTextCompanion, subscription, requestFacts } = await loaded;
+      const current = options.resolve
+        ? load(task, automatic, candidates)
+        : (loaded ??= load(task, automatic, candidates).catch((error) => {
+            loaded = undefined;
+            throw error;
+          }));
+      const { runtime, model, effort, hasTextCompanion, subscription, requestFacts } =
+        await current;
       const sessionId = ['opencode', 'opencode-go'].includes(model.provider)
         ? crypto.randomUUID()
         : model.api === 'openai-responses'
@@ -385,9 +404,25 @@ export function createPiMemoryCurator(options: {
               ? `${retryNote} The reply stopped at the token limit.`
               : retryNote;
         const status = [...(reply.errorMessage ?? '').matchAll(/\(HTTP (\d{3})\)/g)].at(-1)?.[1];
+        const providerReason =
+          reply.stopReason === 'error' && reply.errorMessage
+            ? modelFailureReason(reply.errorMessage)
+                .replace(/\s*\[request phase: [^\]]*\]\s*$/, '')
+                .replace(/\s*\(HTTP \d{3}\)\s*$/, '')
+                .replace(/^\d{3}:?\s+/, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 300)
+            : reply.stopReason === 'length'
+              ? 'the reply stopped at the token limit'
+              : undefined;
         throw Object.assign(
           new Error(`${label} Task: ${task}. Model: ${model.provider}/${model.id}.${detail}`),
-          { movesOn: failedBeforeAnswer(reply, requestFacts?.(reply)?.requestPhase) },
+          {
+            movesOn: failedBeforeAnswer(reply, requestFacts?.(reply)?.requestPhase),
+            model: `${model.provider}/${model.id}`,
+            ...(providerReason ? { reason: providerReason } : {}),
+          },
           status
             ? {
                 providerStatus: Number(status),

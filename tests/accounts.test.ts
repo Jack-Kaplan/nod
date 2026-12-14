@@ -569,6 +569,154 @@ test('mail check HTTP 400 keeps content hidden while surfacing status, specific 
       assert.match(message, /Unsupported decision parameter for choices/);
       assert.match(message, expectedModel);
     });
+
+  await t.test('redacts echoed email content while keeping provider reason', async () => {
+    const secret = 'fixture-echo-decision-key';
+    const decisions = createDecisionModel({
+      resolve: async () => ({ provider: 'openrouter', key: secret }),
+      fetch: async () =>
+        Response.json(
+          {
+            error: {
+              type: 'invalid_request_error',
+              message: `Rejected payload near "${privateSubject}" and "${privateBody}" with ${secret}`,
+            },
+          },
+          { status: 400 },
+        ),
+    });
+    const result = (await withFailureLog(
+      () => {},
+      () =>
+        privateEmailResult(
+          { messages: [batch().messages[0]!] },
+          createMailCheck({
+            decisions,
+            curator: {
+              id: 'unused',
+              configured: false,
+              async curate() {
+                assert.fail('A decision check must not fall back to the curator.');
+              },
+            },
+          }),
+        ),
+    )) as {
+      contentWithheld?: { emails: number; message: string };
+      messages: Array<Record<string, unknown>>;
+    };
+    const encoded = JSON.stringify(result);
+    assert.equal(hiddenEmail(result.messages[0]), true);
+    assert.equal(encoded.includes(privateSubject), false);
+    assert.equal(encoded.includes(privateBody), false);
+    assert.equal(encoded.includes(secret), false);
+    const message = result.contentWithheld?.message ?? '';
+    assert.match(message, /HTTP 400/);
+    assert.match(message, /typesafe\/jev-1\.13/);
+    assert.match(message, /Rejected payload near/);
+  });
+
+  await t.test(
+    'single email HTTP 400 does not pause unrelated emails in an automatic batch',
+    async (sub) => {
+      let calls = 0;
+      let paused = false;
+      const server = createServer(async (request, response) => {
+        let text = '';
+        for await (const chunk of request) text += chunk;
+        calls++;
+        if (text.includes('FAIL_BATCH_EMAIL_1')) {
+          response.writeHead(400, { 'content-type': 'application/json' });
+          response.end(
+            JSON.stringify({
+              error: {
+                type: 'invalid_request_error',
+                message: 'Synthetic bad request on single email',
+              },
+            }),
+          );
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end(
+          `data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: '{"access":false}' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })}\n\ndata: [DONE]\n\n`,
+        );
+      });
+      sub.after(async () => {
+        server.closeAllConnections();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      assert.ok(address && typeof address === 'object');
+      const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+      const curator = createPiMemoryCurator({
+        provider: 'compatible',
+        configured: () => true,
+        resolve: async () => ({
+          provider: 'compatible',
+          method: 'api_key',
+          effort: 'off',
+          definition: {
+            choice: {
+              id: 'fixture-batch-mail-check',
+              name: 'Synthetic batch mail',
+              images: false,
+              efforts: ['off'],
+              contextWindow: 128000,
+            },
+            spec: {
+              id: 'fixture-batch-mail-check',
+              name: 'Synthetic batch mail',
+              provider: 'compatible',
+              api: 'openai-completions',
+              baseUrl,
+              reasoning: false,
+              input: ['text'],
+              contextWindow: 128000,
+              maxTokens: 8192,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            },
+          },
+          read: async () => ({ type: 'endpoint', url: baseUrl, key: 'fixture-batch-key' }),
+          async prepareRequest(_modelId, automatic) {
+            if (automatic && paused)
+              throw new Error('Automatic requests to this model are paused.');
+            return async (error) => {
+              if (error) paused = true;
+            };
+          },
+        }),
+      });
+      const emails = Array.from({ length: 10 }, (_, index) => ({
+        id: `batch-msg-${index + 1}`,
+        from: `sender${index + 1}@example.test`,
+        subject: index === 0 ? 'FAIL_BATCH_EMAIL_1' : `Valid invoice ${index + 1}`,
+        body: index === 0 ? privateBody : `Valid body ${index + 1}`,
+      }));
+      const result = (await withFailureLog(
+        () => {},
+        () => privateEmailResult({ messages: emails }, createMailCheck({ curator })),
+      )) as {
+        contentWithheld?: { emails: number; message: string };
+        messages: Array<Record<string, unknown>>;
+      };
+      assert.equal(calls, 10);
+      assert.equal(paused, false);
+      assert.equal(hiddenEmail(result.messages[0]), true);
+      assert.equal(JSON.stringify(result).includes(privateBody), false);
+      for (let index = 1; index < 10; index++) {
+        assert.equal(hiddenEmail(result.messages[index]), false);
+        assert.equal(result.messages[index]?.subject, `Valid invoice ${index + 1}`);
+      }
+      assert.equal(result.contentWithheld?.emails, 1);
+      const message = result.contentWithheld?.message ?? '';
+      assert.match(message, /HTTP 400/);
+      assert.match(message, /fixture-batch-mail-check/);
+      assert.match(message, /Synthetic bad request on single email/);
+    },
+  );
 });
 
 test('invalid decision settings fail before reserving a budget or sending a request', async () => {
