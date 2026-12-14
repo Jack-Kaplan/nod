@@ -364,6 +364,70 @@ test('mail checks retain the native curator HTTP status without provider content
   ]);
 });
 
+test('mail check HTTP 400 keeps failed content private and surfaces the redacted provider reason and model', async (t) => {
+  for (const provider of ['openai', 'openrouter', 'typesafe'] as const)
+    await t.test(provider, async () => {
+      const key = 'fixture-mail-model-key-400';
+      const privateValue = 'synthetic-private-mail-400';
+      const model = 'fixture-decision-model';
+      const reason = 'The requested model does not support decisions.';
+      let requests = 0;
+      const decisions = createDecisionModel({
+        resolve: async () => ({ provider, key, model }),
+        fetch: async (_url, init) => {
+          requests++;
+          const body = JSON.parse(String(init?.body));
+          const input = provider === 'openai' ? JSON.parse(body.input) : body.state;
+          if (input.email.subject === 'Synthetic readable receipt')
+            return Response.json({
+              answers:
+                provider === 'openai'
+                  ? [{ name: 'access', type: 'choice', choice: false }]
+                  : { access: { type: 'choice', choice: 'false' } },
+              usage: { input_tokens: 1 },
+            });
+          return Response.json(
+            { error: { type: 'invalid_request_error', message: `${reason} Key: ${key}` } },
+            { status: 400 },
+          );
+        },
+      });
+      const readable = {
+        from: 'receipt@example.test',
+        subject: 'Synthetic readable receipt',
+        body: 'Synthetic readable receipt body.',
+      };
+      const result = (await privateEmailResult(
+        {
+          messages: [
+            { from: 'login@example.test', subject: privateValue, body: privateValue },
+            readable,
+          ],
+        },
+        createMailCheck({
+          decisions,
+          curator: {
+            id: 'unused',
+            configured: false,
+            curate: async () => assert.fail('A failed decision must not fall back.'),
+          },
+        }),
+      )) as {
+        messages: unknown[];
+        contentWithheld: { emails: number; message: string };
+      };
+      const encoded = JSON.stringify(result);
+      assert.equal(requests, 2);
+      assert.equal(result.contentWithheld.emails, 1);
+      assert.deepEqual(result.messages[1], readable);
+      assert.ok(!encoded.includes(privateValue));
+      assert.ok(!encoded.includes(key));
+      assert.match(result.contentWithheld.message, /HTTP 400/);
+      assert.ok(result.contentWithheld.message.includes(reason), result.contentWithheld.message);
+      assert.ok(result.contentWithheld.message.includes(model), result.contentWithheld.message);
+    });
+});
+
 test('invalid decision settings fail before reserving a budget or sending a request', async () => {
   let reservations = 0;
   let requests = 0;
