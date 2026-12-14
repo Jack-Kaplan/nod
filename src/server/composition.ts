@@ -226,10 +226,12 @@ import {
   reactToAssistantMessage,
   resumeAfterConnection,
   resumeAfterPayment,
+  runningTurnFence,
   startThreadWorkers,
   stopSignal,
   stopThreadWorkers,
   sweepTurns,
+  turnStreamedReply,
   withTurnLock,
   workOrigin,
   type TurnRef,
@@ -874,7 +876,7 @@ export function createDefaultAdapters(
   };
 }
 
-function appReadRefusal(error: unknown): { coded: boolean } | undefined {
+function appReadRefusal(error: unknown): { coded: boolean; status: 429 | 503 } | undefined {
   const refusal = z
     .object({
       upstreamStatus: z.number().optional(),
@@ -888,7 +890,7 @@ function appReadRefusal(error: unknown): { coded: boolean } | undefined {
     refusal.data.status ??
     (error instanceof IntegrationConnectionError ? error.statusCode : undefined);
   if (status !== 429 && status !== 503) return undefined;
-  return { coded: connectionCode(refusal.data.code) !== undefined };
+  return { coded: connectionCode(refusal.data.code) !== undefined, status };
 }
 
 const devTools = developmentMode && !desktopMode;
@@ -1496,6 +1498,7 @@ async function initializeApplication(
   const bots = createBots({
     pool,
     ownerId,
+    analytics: captureAnalytics,
     offerThemes: (id) => {
       void admission.run(() => botThemes.offer(id));
     },
@@ -1916,7 +1919,7 @@ async function initializeApplication(
             return withTurnLock(
               turnLock,
               async (locked) => {
-                await bots.remove(locked, thread.id, id);
+                await bots.remove(locked, thread.id, id, 'agent');
                 afterCommit(locked, refresh);
                 return { id, name: bot.name, deleted: true };
               },
@@ -1935,7 +1938,7 @@ async function initializeApplication(
                   turnLock,
                   async (locked) => {
                     if (action === 'NOD_bot_create') {
-                      const id = await bots.create(locked, botCreate.parse(args));
+                      const id = await bots.create(locked, botCreate.parse(args), 'chat');
                       afterCommit(locked, refresh);
                       return { id, name: (await bots.get(locked, id)).name };
                     }
@@ -2137,7 +2140,7 @@ async function initializeApplication(
       );
       return accounts.filter((account) => account !== undefined);
     },
-    search: async (account: AppAccount, query: string, signal: AbortSignal) => {
+    search: async (account: AppAccount, query: string, signal: AbortSignal, discovery = false) => {
       signal.throwIfAborted();
       if ((await integrations.binding(account.connectionId)) !== account.binding)
         throw new Error('This connected account changed.');
@@ -2149,6 +2152,7 @@ async function initializeApplication(
         signal,
         undefined,
         'background',
+        discovery,
       );
     },
     read: async (
@@ -2213,6 +2217,7 @@ async function initializeApplication(
           account,
           `${account.name} recent activity messages events tasks projects documents`,
           signal,
+          true,
         ),
     },
     telegram: async () =>
@@ -2375,7 +2380,20 @@ async function initializeApplication(
             : `\nReply with only JSON with one property, ${JSON.stringify(question.name)}. Its value must be one of: ${values}.`;
       }
       return trustCurator.configured
-        ? trustCurator.curate({ task: 'review', instructions, input, responseSchema }, signal)
+        ? trustCurator.curate(
+            {
+              task: 'review',
+              instructions,
+              input,
+              responseSchema,
+              varies: !question
+                ? 'action'
+                : question.name === 'readOnly'
+                  ? 'action.arguments'
+                  : undefined,
+            },
+            signal,
+          )
         : undefined;
     },
     ...(adapters.trustModel === 'decision' && adapters.trustDecisions
@@ -3079,18 +3097,23 @@ async function initializeApplication(
                 safeIntegrationFailure(error, 2_000),
                 appReadRefusal(error) ? 'connection_service' : 'unknown',
               );
-        const confirmScheduledReadRetryIsReadOnly = async (
+        const confirmReadRetryIsReadOnly = async (
           input: Record<string, unknown>,
           signal: AbortSignal,
+          requireSchema: boolean,
         ) => {
           if (action === 'SEARCH_TOOLS') return true;
+          const schema = integrations.toolSchema(action);
+          if (requireSchema && (!schema || Object.keys(schema).length === 0)) return false;
           try {
-            return await trust.readOnly(action, input, {}, signal);
+            return await trust.readOnly(action, input, schema ?? {}, signal);
           } catch (error) {
             if (signal.aborted) throw error;
             return false;
           }
         };
+        const turnAlreadyCommitted = async () =>
+          turnStreamedReply(turn.turnId) || (await turnStartedSideEffect(turn.turnId));
         const executeApp = async (
           input: Record<string, unknown>,
           binding: string | undefined,
@@ -3108,6 +3131,42 @@ async function initializeApplication(
             );
           } catch (error) {
             if (options.signal.aborted) throw error;
+            const interactiveRefusal =
+              work === 'read' && action !== 'SEARCH_TOOLS' ? appReadRefusal(error) : undefined;
+            if (
+              interactiveRefusal &&
+              !interactiveRefusal.coded &&
+              !hasWorkspaceFiles(input) &&
+              !adapters.integrations.connectionBackoff?.() &&
+              !(await turnAlreadyCommitted()) &&
+              (await confirmReadRetryIsReadOnly(input, options.signal, true))
+            ) {
+              const retryMs = adapters.scheduledReadRetryDelayMs?.() ?? 350;
+              await awaitScheduledReadRetry(Math.min(retryMs, 2000), options.signal);
+              const fenceToken = runningTurnFence(turn.turnId);
+              if (fenceToken === undefined) throw error;
+              const verifyBeforeRetryDispatch = async () => {
+                if (adapters.integrations.connectionBackoff?.()) throw error;
+                await withTurnLock(
+                  { turnId: turn.turnId, signal: options.signal, fenceToken },
+                  async () => {
+                    if (await turnAlreadyCommitted()) throw error;
+                  },
+                );
+              };
+              await verifyBeforeRetryDispatch();
+              return integrations.execute(
+                ownerId,
+                action,
+                input,
+                turn,
+                options.signal,
+                binding,
+                work,
+                false,
+                verifyBeforeRetryDispatch,
+              );
+            }
             const notRun = Boolean(
               error && typeof error === 'object' && (error as { notRun?: unknown }).notRun === true,
             );
@@ -3115,19 +3174,37 @@ async function initializeApplication(
               scheduled &&
               (work !== 'action' ||
                 notRun ||
-                (await confirmScheduledReadRetryIsReadOnly(input, options.signal)));
+                (await confirmReadRetryIsReadOnly(input, options.signal, false)));
             const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
             if (
               !refusal?.coded ||
-              (await turnStartedSideEffect(turn.turnId)) ||
-              !(await confirmScheduledReadRetryIsReadOnly(input, options.signal))
+              hasWorkspaceFiles(input) ||
+              (await turnAlreadyCommitted()) ||
+              !(await confirmReadRetryIsReadOnly(input, options.signal, false))
             )
               throw canWrap ? scheduledAppError(error) : error;
             await awaitScheduledReadRetry(
               adapters.scheduledReadRetryDelayMs?.() ?? randomScheduledReadRetryDelayMs(),
               options.signal,
             );
-            if (await turnStartedSideEffect(turn.turnId)) throw scheduledAppError(error);
+            const scheduledFence = runningTurnFence(turn.turnId);
+            const unresolved = scheduledAppError(error);
+            let retryFenced = false;
+            const verifyBeforeScheduledRetry = async () => {
+              if (scheduledFence === undefined) throw unresolved;
+              try {
+                await withTurnLock(
+                  { turnId: turn.turnId, signal: options.signal, fenceToken: scheduledFence },
+                  async () => {
+                    if (await turnAlreadyCommitted()) throw unresolved;
+                  },
+                );
+              } catch (lockError) {
+                if (lockError !== unresolved) retryFenced = true;
+                throw lockError;
+              }
+            };
+            await verifyBeforeScheduledRetry();
             try {
               return await integrations.execute(
                 ownerId,
@@ -3137,9 +3214,11 @@ async function initializeApplication(
                 options.signal,
                 binding,
                 'read',
+                false,
+                verifyBeforeScheduledRetry,
               );
             } catch (retried) {
-              throw scheduledAppError(retried);
+              throw retryFenced ? retried : scheduledAppError(retried);
             }
           }
         };
@@ -3322,7 +3401,36 @@ async function initializeApplication(
       await onboardingSuggestions.complete((await ownerNames().catch(() => []))[0]);
     }
   };
+  const developerIds = desktopMode ? new Set<string>() : new Set([ownerId]);
+  const turnTraceIds = devTools ? developerIds : new Set<string>();
+  const accountSession = createAccountSession({
+    analytics,
+    model: () => adapters.model,
+    accounts: localAccounts,
+    localUser: { id: ownerId, name: 'You', email: null, avatarUrl: null },
+    developerIds,
+    turnTraceIds,
+    start: welcome,
+    onboardingMissing: async () => (adapters.model.configured ? null : 'brain'),
+    traces: adapters.traces?.available ?? false,
+    onTraces: (enabled) => adapters.traces?.configure({ enabled }),
+    updatesEmail: onboardingProfile.available,
+    usageContext: async () => {
+      const count = async (sql: string) =>
+        (await pool.query<{ n: number }>(sql, [ownerId])).rows[0]?.n ?? 0;
+      const [connectedApps, schedules, completedTasks, connectedChannels] = await Promise.all([
+        count(
+          'SELECT count(DISTINCT slug)::int AS n FROM app_connections WHERE owner_id=$1 AND account_id IS NOT NULL AND NOT revoked AND account_active',
+        ),
+        count('SELECT count(*)::int AS n FROM schedules WHERE owner_id=$1 AND enabled'),
+        count("SELECT count(*)::int AS n FROM tasks WHERE owner_id=$1 AND state='done'"),
+        count('SELECT count(*)::int AS n FROM channel_settings WHERE owner_id=$1 AND enabled'),
+      ]);
+      return { connectedApps, schedules, completedTasks, connectedChannels };
+    },
+  });
   const app = await createApp({
+    accountSession,
     failureLog: diagnostics.failure,
     rateLimit: options.rateLimit,
     analytics: captureAnalytics,
@@ -3401,39 +3509,11 @@ async function initializeApplication(
     analytics: captureAnalytics,
   });
   registerPrivacyNotice(app, privacyNotice);
-  const developerIds = desktopMode ? new Set<string>() : new Set([ownerId]);
-  const turnTraceIds = devTools ? developerIds : new Set<string>();
   if (turnTraceIds.has(ownerId)) {
     const turnTraces = createTurnTraces({ pool, ownerId });
     turnTraces.registerRoutes(app);
     adapters.traces?.configure({ capture: turnTraces.record });
   }
-  createAccountSession({
-    analytics,
-    model: () => adapters.model,
-    accounts: localAccounts,
-    localUser: { id: ownerId, name: 'You', email: null, avatarUrl: null },
-    developerIds,
-    turnTraceIds,
-    start: welcome,
-    onboardingMissing: async () => (adapters.model.configured ? null : 'brain'),
-    traces: adapters.traces?.available ?? false,
-    onTraces: (enabled) => adapters.traces?.configure({ enabled }),
-    updatesEmail: onboardingProfile.available,
-    usageContext: async () => {
-      const count = async (sql: string) =>
-        (await pool.query<{ n: number }>(sql, [ownerId])).rows[0]?.n ?? 0;
-      const [connectedApps, schedules, completedTasks, connectedChannels] = await Promise.all([
-        count(
-          'SELECT count(DISTINCT slug)::int AS n FROM app_connections WHERE owner_id=$1 AND account_id IS NOT NULL AND NOT revoked AND account_active',
-        ),
-        count('SELECT count(*)::int AS n FROM schedules WHERE owner_id=$1 AND enabled'),
-        count("SELECT count(*)::int AS n FROM tasks WHERE owner_id=$1 AND state='done'"),
-        count('SELECT count(*)::int AS n FROM channel_settings WHERE owner_id=$1 AND enabled'),
-      ]);
-      return { connectedApps, schedules, completedTasks, connectedChannels };
-    },
-  }).register(app);
   ledger.registerRoutes(app);
   activityLog.registerRoutes(app);
   registerSpeechSettings(app, {
