@@ -61,6 +61,7 @@ import {
 import { fileBytes } from '../shared/files.ts';
 import { localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
 import type { ObservationProvider, ObservationSource } from '../ports/proactivity.ts';
+import { IntegrationAccountUnavailableError } from './integration-connection.ts';
 import {
   IntegrationCatalogAccessDenied,
   IntegrationCatalogFailure,
@@ -3089,6 +3090,7 @@ async function initializeApplication(
           if (
             error instanceof ScheduledAppReadError ||
             error instanceof TrustCheckUnusableError ||
+            error instanceof IntegrationAccountUnavailableError ||
             error instanceof IntegrationCatalogAccessDenied ||
             error instanceof IntegrationCatalogFailure ||
             error instanceof IntegrationConnectionError ||
