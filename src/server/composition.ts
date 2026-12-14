@@ -61,6 +61,7 @@ import { fileBytes } from '../shared/files.ts';
 import { localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
 import type { ObservationProvider, ObservationSource } from '../ports/proactivity.ts';
 import {
+  IntegrationConnectionError,
   ScheduledAppReadError,
   scheduledAppSearchEmpty,
   awaitScheduledReadRetry,
@@ -878,12 +879,14 @@ function appReadRefusal(error: unknown): { coded: boolean } | undefined {
     .object({
       upstreamStatus: z.number().optional(),
       status: z.number().optional(),
-      statusCode: z.number().optional(),
       code: z.string().optional(),
     })
     .safeParse(error);
   if (!refusal.success) return undefined;
-  const status = refusal.data.upstreamStatus ?? refusal.data.status ?? refusal.data.statusCode;
+  const status =
+    refusal.data.upstreamStatus ??
+    refusal.data.status ??
+    (error instanceof IntegrationConnectionError ? error.statusCode : undefined);
   if (status !== 429 && status !== 503) return undefined;
   return { coded: connectionCode(refusal.data.code) !== undefined };
 }
@@ -1050,7 +1053,7 @@ async function initializeApplication(
   await sweepArtifacts();
   const secrets = environmentSecrets(process.env);
   const redactIntegrationFailure = createErrorRedactor(secrets);
-  const safeIntegrationFailure = (error: unknown) => {
+  const safeIntegrationFailure = (error: unknown, maxChars = 600) => {
     const status =
       (error as { statusCode?: unknown; status?: unknown } | null)?.statusCode ??
       (error as { status?: unknown } | null)?.status;
@@ -1068,7 +1071,7 @@ async function initializeApplication(
         ? `upstream HTTP ${upstream}: `
         : '';
     const message = error instanceof Error ? error.message : String(error);
-    return `${code}${upstreamCode}${publicText(redactIntegrationFailure(message)).slice(0, 600)}`;
+    return `${code}${upstreamCode}${publicText(redactIntegrationFailure(message)).slice(0, maxChars)}`;
   };
   adapters.models?.onSecrets((values) => {
     for (const value of values) if (!secrets.includes(value)) secrets.push(value);
@@ -3073,7 +3076,7 @@ async function initializeApplication(
           !scheduled || options.signal.aborted || error instanceof ScheduledAppReadError
             ? error
             : new ScheduledAppReadError(
-                safeIntegrationFailure(error),
+                safeIntegrationFailure(error, 2_000),
                 appReadRefusal(error) ? 'connection_service' : 'unknown',
               );
         const confirmScheduledReadRetryIsReadOnly = async (
@@ -3105,13 +3108,21 @@ async function initializeApplication(
             );
           } catch (error) {
             if (options.signal.aborted) throw error;
+            const notRun = Boolean(
+              error && typeof error === 'object' && (error as { notRun?: unknown }).notRun === true,
+            );
+            const canWrap =
+              scheduled &&
+              (work !== 'action' ||
+                notRun ||
+                (await confirmScheduledReadRetryIsReadOnly(input, options.signal)));
             const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
             if (
               !refusal?.coded ||
               (await turnStartedSideEffect(turn.turnId)) ||
               !(await confirmScheduledReadRetryIsReadOnly(input, options.signal))
             )
-              throw scheduledAppError(error);
+              throw canWrap ? scheduledAppError(error) : error;
             await awaitScheduledReadRetry(
               adapters.scheduledReadRetryDelayMs?.() ?? randomScheduledReadRetryDelayMs(),
               options.signal,
@@ -3167,7 +3178,7 @@ async function initializeApplication(
                   : query
                     ? `No app tools were available for "${query.slice(0, 120)}".`
                     : 'No app tools were available for this scheduled run.');
-              const reason = publicText(redactIntegrationFailure(rawReason)).slice(0, 600);
+              const reason = publicText(redactIntegrationFailure(rawReason)).slice(0, 2_000);
               return Object.assign({}, record, { [scheduledAppSearchEmpty]: reason });
             }
           }

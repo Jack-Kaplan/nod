@@ -46,6 +46,7 @@ import {
 import { untrustedBlock } from '../src/shared/untrusted.ts';
 import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 import { BrowserActionError } from '../src/ports/computer.ts';
+import { ScheduledAppReadError, scheduledAppSearchEmpty } from '../src/ports/integrations.ts';
 import { createMailCheck } from '../src/server/mail-check.ts';
 import type { MemoryCurator } from '../src/ports/memory-curator.ts';
 import { createMemoryRecall } from '../src/server/memory-recall.ts';
@@ -4396,6 +4397,262 @@ test('scheduled runs never drop substantive plain text and keep conditional watc
   );
   assert.equal(sharedFilePrompts, 1);
   assert.deepEqual(sharedFileRun.replies, []);
+});
+
+test('scheduled app read failure and empty search tracking handle fallbacks, plumbing tools, and self-correction', async (t) => {
+  await t.test(
+    'tool_search does not clear an empty app search or count as a fallback',
+    async () => {
+      const run = await fixture(
+        async (tools, emit, options) => {
+          await call(tools, 'apps', {
+            action: 'SEARCH_TOOLS',
+            args: { query: 'OUTLOOK_LIST_MESSAGES' },
+          });
+          await options.runTool('tool_search', { query: 'nod_browser' }, async () => ({
+            content: [{ type: 'text', text: JSON.stringify({ tools: ['nod_browser'] }) }],
+            details: {},
+          }));
+          await assert.rejects(() =>
+            options.runTool(
+              'browser',
+              { action: 'open', url: 'https://example.test/' },
+              async () => {
+                throw new Error('Browser unavailable.');
+              },
+            ),
+          );
+          await assert.rejects(
+            () => call(tools, 'send_message', { text: 'Could not read Outlook.', intent: 'final' }),
+            /A failed app read blocked this scheduled run/,
+          );
+          await assert.rejects(
+            () =>
+              call(tools, 'send_message', {
+                text: 'Could not read Outlook.',
+                intent: 'final',
+                scheduleCompleted: true,
+              }),
+            /scheduleCompleted is only for a final result/,
+          );
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          integration: async () => ({
+            tools: {},
+            [scheduledAppSearchEmpty]: 'No tool named OUTLOOK_LIST_MESSAGES was returned.',
+          }),
+        },
+      );
+      assert.equal(run.result.status, 'failed');
+      assert.equal(run.result.error, 'No tool named OUTLOOK_LIST_MESSAGES was returned.');
+      assert.deepEqual(run.replies, []);
+    },
+  );
+
+  await t.test('codemode and plumbing tools do not clear an empty app search', async () => {
+    const run = await fixture(
+      async (tools, emit, options) => {
+        await options.runTool('codemode', { code: 'tools.apps(...)' }, async () => {
+          await call(tools, 'apps', {
+            action: 'SEARCH_TOOLS',
+            args: { query: 'OUTLOOK_LIST_MESSAGES' },
+          });
+          return { content: [{ type: 'text', text: '{"ok":true}' }], details: {} };
+        });
+        await call(tools, 'skills', { action: 'list' });
+        await call(tools, 'memory', { action: 'memory_find', args: { query: 'outlook' } });
+        await call(tools, 'nod', { action: 'schedule_list', args: {} });
+        await assert.rejects(
+          () => call(tools, 'send_message', { text: 'Could not read Outlook.', intent: 'final' }),
+          /A failed app read blocked this scheduled run/,
+        );
+        emit({ type: 'message_start' });
+        emit({ type: 'final', text: '' });
+        emit({ type: 'message_end', status: 'succeeded' });
+      },
+      {
+        background: true,
+        scheduledRun: true,
+        integration: async () => ({
+          tools: {},
+          [scheduledAppSearchEmpty]: 'No tool named OUTLOOK_LIST_MESSAGES was returned.',
+        }),
+      },
+    );
+    assert.equal(run.result.status, 'failed');
+    assert.equal(run.result.error, 'No tool named OUTLOOK_LIST_MESSAGES was returned.');
+    assert.deepEqual(run.replies, []);
+  });
+
+  await t.test(
+    'an empty optional app search after a successful app read allows a plain final reply',
+    async () => {
+      const run = await fixture(
+        async (tools, emit) => {
+          await call(tools, 'apps', { action: 'GOOGLECALENDAR_EVENTS_LIST', args: {} });
+          await call(tools, 'apps', { action: 'SEARCH_TOOLS', args: { query: 'NOTION_SEARCH' } });
+          await call(tools, 'send_message', {
+            text: 'Daily brief: two calendar events today.',
+            intent: 'final',
+          });
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          integration: async (action) =>
+            action === 'SEARCH_TOOLS'
+              ? {
+                  tools: {},
+                  [scheduledAppSearchEmpty]: 'No tool named NOTION_SEARCH was returned.',
+                }
+              : { items: [{ summary: 'Standup' }] },
+        },
+      );
+      assert.equal(run.result.status, 'succeeded');
+      assert.deepEqual(run.replies, ['Daily brief: two calendar events today.']);
+    },
+  );
+
+  await t.test(
+    'a successful fallback tool before an empty app search allows scheduleCompleted',
+    async () => {
+      const run = await fixture(
+        async (tools, emit, options) => {
+          await options.runTool(
+            'browser',
+            { action: 'open', url: 'https://example.test/' },
+            async () => ({
+              content: [{ type: 'text', text: 'Fixture page' }],
+              details: {},
+            }),
+          );
+          await call(tools, 'apps', { action: 'SEARCH_TOOLS', args: { query: 'NOTION_SEARCH' } });
+          await call(tools, 'send_message', {
+            text: 'Daily brief from fallback page.',
+            intent: 'final',
+            scheduleCompleted: true,
+          });
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          integration: async () => ({
+            tools: {},
+            [scheduledAppSearchEmpty]: 'No tool named NOTION_SEARCH was returned.',
+          }),
+        },
+      );
+      assert.equal(run.result.status, 'succeeded');
+      assert.deepEqual(run.replies, ['Daily brief from fallback page.']);
+    },
+  );
+
+  await t.test(
+    'a quiet watch succeeds when the model corrects a failed app read for the same app',
+    async () => {
+      const connectionId = randomUUID();
+      let gmailCalls = 0;
+      const corrected = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'apps', { action: 'GMAIL_FETCH_EMAILS', args: {} }),
+            /Choose an account using connectionId/,
+          );
+          await call(tools, 'apps', {
+            action: 'GMAIL_FETCH_EMAILS',
+            args: { connectionId },
+          });
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          connectedApps: [
+            {
+              slug: 'gmail',
+              name: 'Gmail',
+              status: 'connected',
+              connectionId,
+              access: ['api'],
+              triggersEnabled: false,
+            },
+          ],
+          integration: async (action, args) => {
+            if (action === 'GMAIL_FETCH_EMAILS') {
+              gmailCalls++;
+              if (!args.connectionId)
+                throw new ScheduledAppReadError(
+                  'HTTP 409: Choose an account using connectionId from the connection list.',
+                  'unknown',
+                );
+            }
+            return { messages: [] };
+          },
+        },
+      );
+      assert.equal(gmailCalls, 2);
+      assert.equal(corrected.result.status, 'succeeded');
+      assert.deepEqual(corrected.replies, []);
+
+      const otherApp = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'apps', { action: 'GMAIL_FETCH_EMAILS', args: {} }),
+            /Choose an account using connectionId/,
+          );
+          await call(tools, 'apps', { action: 'GOOGLECALENDAR_EVENTS_LIST', args: {} });
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          connectedApps: [
+            {
+              slug: 'gmail',
+              name: 'Gmail',
+              status: 'connected',
+              connectionId,
+              access: ['api'],
+              triggersEnabled: false,
+            },
+            {
+              slug: 'googlecalendar',
+              name: 'Google Calendar',
+              status: 'connected',
+              connectionId: randomUUID(),
+              access: ['api'],
+              triggersEnabled: false,
+            },
+          ],
+          integration: async (action) => {
+            if (action === 'GMAIL_FETCH_EMAILS')
+              throw new ScheduledAppReadError(
+                'HTTP 409: Choose an account using connectionId from the connection list.',
+                'unknown',
+              );
+            return { items: [] };
+          },
+        },
+      );
+      assert.equal(otherApp.result.status, 'failed');
+      assert.match(otherApp.result.error ?? '', /Choose an account using connectionId/);
+    },
+  );
 });
 
 describe('memory evidence resend', () => {

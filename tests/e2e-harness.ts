@@ -9,7 +9,10 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import type { fauxToolCall } from '@earendil-works/pi-ai/providers/faux';
 import pg from 'pg';
-import { IntegrationConnectionError } from '../src/ports/integrations.ts';
+import {
+  IntegrationConnectionError,
+  IntegrationPermissionError,
+} from '../src/ports/integrations.ts';
 
 type Part = { type: string; text?: string; name?: string; arguments?: Record<string, unknown> };
 type Entry = { role: string; content: string | Part[]; stopReason?: string; isError?: boolean };
@@ -279,6 +282,41 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
       };
     return { text: '' };
   }
+  const appWrite =
+    background && pending.findLast(({ text }) => text.includes('Send fixture Gmail.'));
+  if (appWrite) {
+    const requestCalls = current
+      .filter((entry) => entry.role === 'assistant')
+      .flatMap((entry) => (Array.isArray(entry.content) ? entry.content : []));
+    if (!requestCalls.some((part) => part.name === 'apps'))
+      return {
+        call: {
+          name: 'apps',
+          arguments: {
+            action: 'GMAIL_SEND_EMAIL',
+            args: { to: 'recipient@example.test', subject: 'Digest', body: 'Hello' },
+          },
+        },
+      };
+    if (!requestCalls.some((part) => part.name === 'send_message')) {
+      const toolError = current
+        .filter((entry) => entry.role === 'toolResult')
+        .map((entry) => textOf(entry))
+        .join('\n');
+      return {
+        call: {
+          name: 'send_message',
+          arguments: {
+            text: toolError.includes('Continue with any available fallback')
+              ? 'UNEXPECTED_FALLBACK_PROMPT'
+              : 'The send timed out and its outcome is uncertain; not retrying.',
+            intent: 'final',
+          },
+        },
+      };
+    }
+    return { text: '' };
+  }
   const appRead =
     background &&
     pending.findLast(
@@ -492,6 +530,26 @@ async function serve() {
       },
     });
   }
+  if (outage === 'permission-error') {
+    const createSession = integration.provider.createSession.bind(integration.provider);
+    integration.provider.createSession = async (...args) => ({
+      ...(await createSession(...args)),
+      execute: async () => {
+        throw new IntegrationPermissionError(
+          `Insufficient OAuth scope gmail.readonly for fixture account ${'detail '.repeat(30)}`,
+        );
+      },
+    });
+  }
+  if (outage === 'write-timeout') {
+    const createSession = integration.provider.createSession.bind(integration.provider);
+    integration.provider.createSession = async (...args) => ({
+      ...(await createSession(...args)),
+      execute: async () => {
+        throw new Error('Upstream send timed out after dispatch.');
+      },
+    });
+  }
   const checker = {
     id: 'scripted-checker',
     configured: true,
@@ -511,6 +569,8 @@ async function serve() {
         'OUTLOOK_LIST_MESSAGES',
       ].includes(input.action.name ?? '');
       if (request.instructions?.includes('"readOnly"')) return { readOnly: appReadAction };
+      if (input.action.name === 'GMAIL_SEND_EMAIL')
+        return { run: true, source: 'schedule:0', rule: false };
       if (appReadAction) {
         if (outage === 'trust-error')
           throw new Error('Synthetic trust service unavailable (HTTP 503).');
@@ -652,7 +712,14 @@ export async function startNod(
     memory?: boolean;
     nodeEnv?: string;
     appOutage?:
-      'session' | 'search' | 'unoffered' | 'read-503-schedule-basis' | 'read-500' | 'trust-error';
+      | 'session'
+      | 'search'
+      | 'unoffered'
+      | 'read-503-schedule-basis'
+      | 'read-500'
+      | 'permission-error'
+      | 'write-timeout'
+      | 'trust-error';
   } = {},
 ) {
   const base = new URL(process.env.TEST_DATABASE_URL!);

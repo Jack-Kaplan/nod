@@ -397,12 +397,69 @@ export function createAgentRuntime(dependencies: {
     let contextExhausted = false;
     let modelFailure: ModelFailure | undefined;
     let modelIncomplete: 'output' | 'context' | undefined;
-    let scheduledReadFailure: string | undefined;
-    let scheduledReadFailureReason: 'connection_service' | 'unknown' | undefined;
+    const scheduledReadFailures = new Map<
+      string,
+      { error: string; failure: 'connection_service' | 'unknown' }
+    >();
     let scheduledEmptySearch: string | undefined;
-    let fallbackSucceeded = false;
+    let hadScheduledFailure = false;
+    let scheduledAppReadSucceeded = false;
+    let fallbackAfterReadFailure = false;
+    let fallbackToolSucceeded = false;
     let scheduleCompleted = false;
-    const nonFallbackTools = new Set(['send_message', 'manage_apps', 'nod_tool_search']);
+    const nonFallbackTools = new Set([
+      'send_message',
+      'ask_user',
+      'react_to_message',
+      'share_file',
+      'create_audio',
+      'manage_apps',
+      'tool_search',
+      'codemode',
+      'skills',
+      'memory',
+      'nod',
+      'read_source',
+      'proactive_issue',
+      'task',
+      'bot',
+    ]);
+    const appAction = (name: string, params: unknown) =>
+      name === 'apps' && typeof (params as { action?: unknown } | null)?.action === 'string'
+        ? (params as { action: string }).action
+        : undefined;
+    const scheduledAppKey = (name: string, params: unknown) => {
+      const invoked = appAction(name, params);
+      if (!invoked) return '__other__';
+      if (invoked === 'SEARCH_TOOLS') return '__search__';
+      const args = (params as { args?: { connectionId?: unknown } } | null)?.args;
+      if (
+        invoked === 'CONNECTED_HTTP' ||
+        invoked === 'CONNECTED_MCP_CALL' ||
+        invoked === 'CONNECTED_CLI'
+      )
+        return typeof args?.connectionId === 'string' && args.connectionId
+          ? `connected:${args.connectionId}`
+          : invoked.toLowerCase();
+      if (invoked.startsWith('LOCAL_FILES_')) return 'local_files';
+      const apps = context.connectedApps ?? [];
+      const byConnection =
+        typeof args?.connectionId === 'string'
+          ? apps.find((app) => app.connectionId && app.connectionId === args.connectionId)?.slug
+          : undefined;
+      if (byConnection) return byConnection.toLowerCase();
+      const byPrefix = apps
+        .filter((app) => invoked.startsWith(`${app.slug.toUpperCase()}_`))
+        .sort((a, b) => b.slug.length - a.slug.length)[0]?.slug;
+      if (byPrefix) return byPrefix.toLowerCase();
+      return invoked.split('_')[0]!.toLowerCase();
+    };
+    const activeScheduledReadFailure = () => scheduledReadFailures.values().next().value;
+    const activeScheduledFailure = () =>
+      activeScheduledReadFailure()?.error ??
+      (scheduledAppReadSucceeded ? undefined : scheduledEmptySearch);
+    const canCompleteScheduledFallback = () =>
+      activeScheduledReadFailure() ? fallbackAfterReadFailure : fallbackToolSucceeded;
     const progress = toolProgress();
     let completed = false;
     let lastReply = '';
@@ -834,29 +891,48 @@ export function createAgentRuntime(dependencies: {
             name === 'send_message'
               ? (params as { intent?: unknown; scheduleCompleted?: unknown } | null)
               : null;
-          const activeScheduledFailure = scheduledReadFailure ?? scheduledEmptySearch;
+          const currentScheduledFailure = activeScheduledFailure();
           if (
             reply?.scheduleCompleted &&
-            (!activeScheduledFailure || !fallbackSucceeded || reply.intent !== 'final')
+            (reply.intent !== 'final' ||
+              !hadScheduledFailure ||
+              (currentScheduledFailure !== undefined && !canCompleteScheduledFallback()))
           )
             throw new Error(
               'scheduleCompleted is only for a final result after another tool in this run fulfilled the schedule despite a failed app read.',
             );
-          if (activeScheduledFailure && reply?.intent === 'final' && !reply.scheduleCompleted)
+          if (currentScheduledFailure && reply?.intent === 'final' && !reply.scheduleCompleted)
             throw new Error(
               'A failed app read blocked this scheduled run. Send a final result only with scheduleCompleted true after another tool fulfilled the schedule. Otherwise end without a final reply: Nod reports the failure to the owner.',
             );
           const output = await untilAborted(nestedCalls.run(nested, execute), signal);
           signal.throwIfAborted();
+          const notice =
+            output === confirmationNotice ||
+            (name === 'browser_run' &&
+              typeof output === 'object' &&
+              output !== null &&
+              Object.keys(output).join() === 'steps,stopped,result' &&
+              (output as { result?: unknown }).result === confirmationNotice);
           const emptySearchReason =
             output && typeof output === 'object' && scheduledAppSearchEmpty in output
               ? (output as { [scheduledAppSearchEmpty]?: unknown })[scheduledAppSearchEmpty]
               : undefined;
+          const invokedAppAction = appAction(name, params);
           if (typeof emptySearchReason === 'string') {
             scheduledEmptySearch ??= emptySearchReason;
-          } else if (!nonFallbackTools.has(name)) {
-            scheduledEmptySearch = undefined;
-            if (scheduledReadFailure) fallbackSucceeded = true;
+            hadScheduledFailure = true;
+          } else if (
+            !notice &&
+            !nonFallbackTools.has(name) &&
+            invokedAppAction !== 'SEARCH_TOOLS'
+          ) {
+            if (name === 'apps') {
+              scheduledAppReadSucceeded = true;
+              scheduledReadFailures.delete(scheduledAppKey(name, params));
+            }
+            fallbackToolSucceeded = true;
+            if (scheduledReadFailures.size > 0) fallbackAfterReadFailure = true;
           }
           if (name === 'computer') learnComputerApps(params, output);
           if (
@@ -920,13 +996,6 @@ export function createAgentRuntime(dependencies: {
               notSaved ? silentCompleted : completed,
             );
           }
-          const notice =
-            output === confirmationNotice ||
-            (name === 'browser_run' &&
-              typeof output === 'object' &&
-              output !== null &&
-              Object.keys(output).join() === 'steps,stopped,result' &&
-              (output as { result?: unknown }).result === confirmationNotice);
           if (
             !nested &&
             !notice &&
@@ -987,8 +1056,11 @@ export function createAgentRuntime(dependencies: {
               : {}),
           });
           if (!signal.aborted && error instanceof ScheduledAppReadError) {
-            scheduledReadFailure ??= failure;
-            scheduledReadFailureReason ??= error.failure;
+            scheduledReadFailures.set(scheduledAppKey(name, params), {
+              error: failure,
+              failure: error.failure,
+            });
+            hadScheduledFailure = true;
             throw new Error(
               `${failure}\nContinue with any available fallback. If you fulfill the schedule another way, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this failure still prevents completion, end without a final reply: Nod marks the run failed, tells the owner why, and does not retry it.`,
             );
@@ -2011,12 +2083,13 @@ export function createAgentRuntime(dependencies: {
           : '';
       waitingForUser = status !== 'succeeded';
       completed = true;
-      const unresolvedScheduledFailure = scheduledReadFailure ?? scheduledEmptySearch;
+      const failedRead = activeScheduledReadFailure();
+      const unresolvedScheduledFailure = activeScheduledFailure();
       if (status === 'succeeded' && unresolvedScheduledFailure && !scheduleCompleted)
         return {
           status: 'failed',
           error: unresolvedScheduledFailure,
-          failure: scheduledReadFailure ? (scheduledReadFailureReason ?? 'unknown') : 'unknown',
+          failure: failedRead ? failedRead.failure : 'unknown',
         };
       if (!compactedDuringTurn) preparedMemory?.commit();
       return {
