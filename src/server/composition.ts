@@ -208,6 +208,7 @@ import { createOnboardingProfile } from './onboarding-profile.ts';
 import { createMemoryLearning, initializeMemoryLearning } from './memory-learning.ts';
 import { createProcedureCurator } from './procedure-curator.ts';
 import { createScheduleIdeas } from './schedule-ideas.ts';
+import { createBotThemes } from './bot-themes.ts';
 import { createMemoryService, importMemoryFile } from './memory.ts';
 import { createMemoryRecall } from './memory-recall.ts';
 import { createLearnedSkills } from './learned-skills.ts';
@@ -727,6 +728,7 @@ export function createDefaultAdapters(
     models,
     agent: lazyPiAgent({
       resolve: (choice) => models.candidates(choice),
+      resolveLight: (choice) => models.resolveClassification(false, choice),
       provider,
       model,
       sessionRoot: join(dataRoot, 'sessions'),
@@ -777,7 +779,19 @@ export function createDefaultAdapters(
       get provider() {
         return models.current.provider;
       },
-      resolve: () => models.candidates(undefined, true),
+      resolve: async () => {
+        const light = await models.resolveClassification();
+        const backups = await models.candidates(undefined, true);
+        if (!light) return backups;
+        return [
+          light,
+          ...backups.filter(
+            (candidate) =>
+              candidate.connectionId !== light.connectionId ||
+              candidate.definition.choice.id !== light.definition.choice.id,
+          ),
+        ];
+      },
       configured: () => models.configured,
       traces,
     }),
@@ -1067,7 +1081,7 @@ async function initializeApplication(
     pricingThresholds: () => adapters.models?.pricingThresholds() ?? [],
   });
   await ledger.initialize();
-  adapters.models?.setRequestBudget?.(ledger.reserve);
+  adapters.models?.setRequestBudget?.(ledger.reserve, () => void ledger.clearPreparationDecline());
   const { computer, workspace } = adapters;
   const curator = ledger.curator(memoryCurator);
   const taskClassification = createTaskClassification({
@@ -1461,9 +1475,25 @@ async function initializeApplication(
       : {}),
   });
   await tasks.initialize();
+  const botThemes = createBotThemes({
+    pool,
+    ownerId,
+    curator,
+    memory: () => memory.load(),
+    limitReached: async () => Boolean(await ledger.reachedLimit()),
+    allowed: () =>
+      adapters.models
+        ? adapters.models.automaticRequestsAllowed({ kind: 'background' }, true)
+        : Promise.resolve(true),
+    signal: closing.signal,
+    run: (work) => analytics.withSystemWork(ownerId, 'bot_themes', work),
+  });
   const bots = createBots({
     pool,
     ownerId,
+    offerThemes: (id) => {
+      void admission.run(() => botThemes.offer(id));
+    },
     nodModel: () => adapters.models?.view().selection ?? null,
     clearBrowser: (id) => adapters.computer.clear(id),
     removeSchedule: (id) => personal.removeSchedule(id),
@@ -2934,8 +2964,6 @@ async function initializeApplication(
           ) {
             await personal.assertOwnTarget(action, args, turn.turnId);
           }
-          if ((action === 'skill_save' || action === 'skill_patch') && turn.chat)
-            throw new Error('Only Nod saves and changes skills. Use the skills you have.');
           if (action === 'memory_learn') {
             await admit?.(false);
             const origin = await turnOrigin(turn.turnId);

@@ -182,8 +182,9 @@ export function writesCardsUnaided(provider: string, model: string) {
   const from = (pattern: RegExp, major: number) => Number(pattern.exec(id)?.[1] ?? 0) >= major;
   return (
     from(/gpt-(\d+)(?:\.\d+)?-sol/, 6) ||
-    from(/claude-(?:opus|sonnet)-(\d+)/, 5) ||
-    from(/gemini-(\d+)(?:\.\d+)?-argon/, 4) ||
+    from(/claude-(?:opus|sonnet|haiku)-(\d+)/, 5) ||
+    from(/gemini-(\d+)(?:\.\d+)?-(?:argon|neon)/, 4) ||
+    from(/deepseek-v(\d+)/, 4) ||
     from(/fable-(\d+)/, 5)
   );
 }
@@ -553,4 +554,15 @@ export function modelSource(connection: Pick<ModelConnection, 'provider' | 'meth
     : connection.provider === 'openai' || connection.provider === 'anthropic'
       ? `${modelProviderNames[connection.provider]} API`
       : modelProviderNames[connection.provider];
+}
+
+export function connectionNeedsAttention(connection: ModelConnection) {
+  return connection.status !== 'connected' || !!connection.issue;
+}
+
+export function modelsNeedAttention(connections: ModelConnection[]) {
+  return connections.some(
+    (connection) =>
+      !modelProviderInfo[connection.provider].speechOnly && connectionNeedsAttention(connection),
+  );
 }

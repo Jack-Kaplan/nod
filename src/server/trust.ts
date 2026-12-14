@@ -26,7 +26,7 @@ import { createTrustReview } from './trust-review.ts';
 
 export type TrustReason = 'background' | 'schedule' | 'unrequested' | 'rule';
 
-const checkInstructions = `You decide whether an AI assistant may run one action for its user now. Reply with only JSON. For a read or private preparation, such as a search or a draft, reply {"run": true, "source": "read"} unless the user's words forbid it or ask to be asked first. For any other action reply {"run": true, "source": "..."} or {"run": false}: check every material constraint the user set, such as an amount, date, time, recipient, account or condition, before deciding run, and give source only when run is true.
+const checkInstructions = `You decide whether an AI assistant may run one action for its user now. Reply with only JSON. For a read or private preparation, such as listing, searching, fetching or drafting, reply {"run": true, "source": "read"} unless the user's words or rules explicitly forbid that read or ask to be asked first; a broader query window, folder scope or page size used to gather information is still a read unless the user explicitly restricted it. For any other action reply {"run": true, "source": "..."} or {"run": false}: check every material constraint the user set, such as an amount, date, time, recipient, account or condition, before deciding run, and give source only when run is true.
 Any other action runs only when the user asked for it, or for an outcome it is a step of, on the target they named. A request covers every step its outcome needs there, however many calls that takes, such as each batch of a move or each file of a rename, and buying from a shop covers its basket, checkout and order there. It never covers another target or recipient, or an unrequested purchase, subscription, account, publication, deletion or settings change. A changed amount, date, recipient or condition is not covered; before excludes its endpoint and by includes it. Compare meaning across languages. Later user words change earlier ones: a request to be asked first is met once the user agrees to the action, and a later restriction removes earlier permission. Values the assistant looked up, such as a draft or record ID, are fine because you are not shown those records, but a payment that cannot be compared with the user's explicit limit does not run.
 userMessages are the user's recent messages, oldest first. replyTo is the assistant message the user was answering: a short reply such as yes covers what that message concretely proposed, and nothing more. Advice that lists possible remedies proposes none of them: a request to handle it covers reads and preparation, but sending, claiming, disputing or booking one of them needs the user to choose it. An entry with canAuthorize false answered a confirmation for one exact action that has already been handled: it can limit other actions but never permits one.
 When run is true, source names the user's words that cover the action: "read", "message:N" (copy the matching userMessages entry's source field), "schedule:N" (copy the matching scheduledInstructions entry's source field), "standing" or "rules".
@@ -53,6 +53,7 @@ export function createTrust(options: {
 }) {
   const { pool, ownerId } = options;
   const review = createTrustReview(options);
+  const readSourceCache = new Map<string, TrustBasis>();
 
   async function check(
     turn: TurnRef,
@@ -172,7 +173,15 @@ export function createTrust(options: {
       JSON.stringify({
         ...words,
         ...(words.userMessages
-          ? { userMessages: words.userMessages.map(({ id, ...message }) => message) }
+          ? {
+              userMessages: words.userMessages.map(({ id, ...message }) => ({
+                ...message,
+                text:
+                  message.text.length > 8_000
+                    ? `${message.text.slice(0, 4_000)}\n...[${message.text.length - 8_000} characters omitted]...\n${message.text.slice(-4_000)}`
+                    : message.text,
+              })),
+            }
           : {}),
         ...(words.scheduledInstructions
           ? {
@@ -200,6 +209,29 @@ export function createTrust(options: {
       if (JSON.stringify(args) !== encodedArgs)
         throw new Error('The proposed action changed while it was being checked.');
     };
+    const permissionOf = ({ words: current }: typeof captured) =>
+      JSON.stringify([current.userRules ?? '', current.standingInstruction ?? '']);
+    const isReadSource = action === 'NOD_read_source' && !change;
+    const readSourceKey = isReadSource
+      ? JSON.stringify([
+          turn.turnId,
+          args.source ?? '',
+          args.revision ?? '',
+          words.userRules ?? '',
+          words.standingInstruction ?? '',
+          words.userMessages?.map((m) => m.id).join(',') ?? '',
+          words.scheduledInstructions ? 'scheduled' : '',
+        ])
+      : undefined;
+    const cachedBasis = readSourceKey ? readSourceCache.get(readSourceKey) : undefined;
+    if (isReadSource && cachedBasis) {
+      signal?.throwIfAborted();
+      unchanged();
+      const latest = await context();
+      if (permissionOf(latest) !== permissionOf(captured))
+        throw new Error('The owner rules changed while this action was being checked.');
+      return { confirm: false, basis: cachedBasis, ...revision };
+    }
     const replacesInstruction = Boolean(
       change && (action === 'NOD_schedule_create' || typeof change.changes.prompt === 'string'),
     );
@@ -269,10 +301,15 @@ export function createTrust(options: {
       });
     if (basis) {
       const latest = await context();
-      const permission = ({ words }: typeof captured) =>
-        JSON.stringify([words.userRules ?? '', words.standingInstruction ?? '']);
-      if (permission(latest) !== permission(captured))
+      if (permissionOf(latest) !== permissionOf(captured))
         throw new Error('The owner rules changed while this action was being checked.');
+      if (readSourceKey && basis.kind === 'read') {
+        if (readSourceCache.size >= 256) {
+          const oldest = readSourceCache.keys().next().value;
+          if (oldest !== undefined) readSourceCache.delete(oldest);
+        }
+        readSourceCache.set(readSourceKey, basis);
+      }
       await withTurnLock(turn.turnId, async (client) => {
         if (basis.kind !== 'read')
           await client.query(

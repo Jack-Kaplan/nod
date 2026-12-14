@@ -8022,7 +8022,7 @@ test('Pi stops failed or aborted summaries without a second request', async (t) 
       const saved = join(directory, sessionId);
       await mkdir(saved);
       const manager = openLocalSession(saved);
-      for (const count of [40_000, 80_000]) {
+      for (const count of [30_000, 50_000]) {
         manager.appendMessage({
           role: 'user',
           content: 'Synthetic earlier records: ' + 'data '.repeat(count),
@@ -8413,7 +8413,13 @@ test('a browser tool or a guide loads the tools that go with it', async (t) => {
   const url = 'https://people.example.test/in/synthetic';
   const browsing = { tools: browserTools, loads: ['sign_in', 'pay'] };
   for (const { calls, tools, loads } of [
-    { ...browsing, calls: [['nod_browser', { action: 'open', url }]] },
+    {
+      ...browsing,
+      calls: [
+        ['nod_tool_search', { query: 'nod_browser', limit: 1 }],
+        ['nod_browser', { action: 'open', url }],
+      ],
+    },
     {
       tools: ['skills', 'flights'],
       loads: ['flights'],
@@ -9850,6 +9856,10 @@ test('Anthropic cache boundaries preserve the shared text, workspace suffix, lif
       { ...task, id: 'second-task' },
       true,
     ),
+  );
+  assert.equal(
+    prefix,
+    systemPrompt({ ...sandbox.workspace, path: '/workspace/first' }, undefined, undefined, false),
   );
   const bodies: Array<Record<string, any>> = [];
   for (const [path, cacheRetention] of [
@@ -15528,7 +15538,8 @@ const emit = (row) => process.stdout.write(JSON.stringify(row) + '\n');
 const frames = [];
 let queried;
 async function send(messages, attempt) {
-  const body = JSON.stringify(Object.assign({ model, messages, system: [{ type: 'text', text: system }], stream: true }, extra));
+  const context_management = { edits: [{ type: 'clear_thinking_20251015', keep: 'all' }, { type: 'clear_tool_uses_20250919' }] };
+  const body = JSON.stringify(Object.assign({ model, messages, system: [{ type: 'text', text: system }], stream: true, context_management }, extra));
   const response = await fetch(base + '/v1/messages?beta=true', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture-native-token', 'anthropic-beta': 'oauth-2025-04-20' }, body });
   if (response.status === 401 && attempt === 0) { const text = await response.text(); if (text.includes('authentication_error')) return send(messages, 1); }
   if (response.status !== 200) { const text = await response.text(); emit({ type: 'result', subtype: 'error_max_turns', is_error: true, num_turns: 1, result: text }); process.exit(1); }
@@ -15795,6 +15806,15 @@ test(
       .result();
     assert.equal(third.stopReason, 'stop');
     assert.equal(requests.length, 4);
+    assert.deepEqual(
+      requests[0].body.context_management.edits.map((edit: { type: string }) => edit.type),
+      ['clear_thinking_20251015', 'clear_tool_uses_20250919'],
+    );
+    assert.equal(requests[2].body.thinking, undefined);
+    assert.deepEqual(
+      requests[2].body.context_management.edits.map((edit: { type: string }) => edit.type),
+      ['clear_tool_uses_20250919'],
+    );
     const fourth = await runtime
       .streamSimple(
         model,
@@ -16098,7 +16118,21 @@ test(
     await writeFile(shell, '#!/bin/sh\necho "2.1.300 (Claude Code)"\n');
     await chmod(shell, 0o755);
     assert.deepEqual(claudeInvocation(shell, 'darwin'), { file: shell, args: [] });
+    assert.deepEqual(claudeInvocation(shell, 'win32'), { file: shell, args: [] });
     assert.equal(resolveClaudeCli({ HOME: home, PATH: join(home, 'empty') }), shell);
+    const customNvm = join(home, 'custom-nvm');
+    const customBin = join(customNvm, 'versions/node/v22.5.0/bin/claude');
+    await mkdir(customBin.slice(0, customBin.lastIndexOf('/')), { recursive: true });
+    await writeFile(customBin, script('2.1.301'));
+    await chmod(customBin, 0o755);
+    assert.equal(
+      resolveClaudeCli({
+        HOME: join(home, 'other'),
+        NVM_DIR: customNvm,
+        PATH: join(home, 'empty'),
+      }),
+      customBin,
+    );
   },
 );
 
