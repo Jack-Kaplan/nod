@@ -4178,3 +4178,171 @@ test('fenced workspace recovers automatically via available() background recheck
   await delay(30);
   assert.equal(bgWorkspace.available?.(), true);
 });
+
+function fakeSupervisorChild() {
+  const child = new EventEmitter() as ReturnType<WorkspaceCommandLauncher>;
+  child.stdin = new PassThrough() as never;
+  child.stdout = new PassThrough() as never;
+  child.stderr = new PassThrough() as never;
+  child.kill = () => true;
+  return child;
+}
+
+test('fence recheck stops every uncertain user before reopening and ignores non-HTTP PID 502', async (t) => {
+  let healthy = true;
+  const checkedUsers = new Set<string>();
+  const startedUsers: string[] = [];
+  const children: Array<ReturnType<typeof fakeSupervisorChild>> = [];
+  const workspace = createDockerWorkspace({
+    container: 'nod-workspace-multi-user',
+    workspaceRoot: '/workspace',
+    recoveryTimeoutMs: 40,
+    recoveryIntervalMs: 10,
+    probeCooldownMs: 10,
+    spawn: (_command, args) => {
+      const user = args[args.indexOf('--user') + 1] ?? '';
+      const workdir = args[args.indexOf('--workdir') + 1] ?? '';
+      const child = fakeSupervisorChild();
+      if (workdir === '/var/tmp') {
+        setImmediate(() => {
+          if (!healthy) {
+            child.stderr!.emit('data', 'Error response from daemon: 502 Bad Gateway\n');
+            child.emit('close', 1);
+            return;
+          }
+          checkedUsers.add(user);
+          child.stdout!.emit('data', `${JSON.stringify({ type: 'ready' })}\n`);
+          child.stdout!.emit(
+            'data',
+            `${JSON.stringify({ type: 'exit', code: 0, reason: null })}\n`,
+          );
+          child.emit('close', 0);
+        });
+        return child;
+      }
+      startedUsers.push(user);
+      setImmediate(() => {
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'ready' })}\n`);
+        if (healthy) {
+          child.stdout!.emit(
+            'data',
+            `${JSON.stringify({ type: 'stdout', data: Buffer.from('reopened\n').toString('base64') })}\n`,
+          );
+          child.stdout!.emit(
+            'data',
+            `${JSON.stringify({ type: 'exit', code: 0, reason: null })}\n`,
+          );
+          child.emit('close', 0);
+          return;
+        }
+        children.push(child);
+        if (children.length === 2) {
+          for (const running of children) {
+            running.stderr!.emit('data', 'write EOF\n');
+            running.emit('close', 1);
+          }
+        }
+      });
+      return child;
+    },
+  });
+  t.after(() => workspace.dispose());
+  const mainSession = workspace.open({
+    threadId: 'thread-main',
+    workspacePath: '/workspace/thread-main',
+    signal: new AbortController().signal,
+  });
+  const botSession = workspace.open({
+    threadId: 'thread-bot',
+    workspacePath: '/workspace/thread-bot',
+    signal: new AbortController().signal,
+    bot: { id: '00000000-0000-0000-0000-000000000002', uid: 100001 },
+  });
+  await botSession.exec('true');
+  healthy = false;
+  startedUsers.length = 0;
+  children.length = 0;
+  await Promise.all([
+    assert.rejects(mainSession.exec('sleep 5'), /502 Bad Gateway/),
+    assert.rejects(botSession.exec('sleep 5'), /502 Bad Gateway/),
+  ]);
+  assert.deepEqual(startedUsers.sort(), ['100001:1003', 'node']);
+  assert.equal(workspace.available?.(), false);
+  healthy = true;
+  let output = '';
+  const result = await mainSession.exec('echo reopened', {
+    onData: (chunk) => {
+      output += chunk.toString();
+    },
+  });
+  assert.equal(result.exitCode, 0);
+  assert.equal(output.trim(), 'reopened');
+  assert.deepEqual([...checkedUsers].sort(), ['100001:1003', 'node']);
+
+  let pidAttempt = 0;
+  const pidWorkspace = createDockerWorkspace({
+    container: 'nod-workspace-pid-502',
+    workspaceRoot: '/workspace',
+    recoveryTimeoutMs: 40,
+    recoveryIntervalMs: 10,
+    spawn: () => {
+      const attempt = ++pidAttempt;
+      const child = fakeSupervisorChild();
+      setImmediate(() => {
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'ready' })}\n`);
+        if (attempt === 1) {
+          child.stderr!.emit('data', 'write EOF\n');
+          child.emit('close', 1);
+          return;
+        }
+        child.stdout!.emit(
+          'data',
+          `${JSON.stringify({ type: 'stderr', data: Buffer.from('Nod could not stop process 502: Operation not permitted.\n').toString('base64') })}\n`,
+        );
+        child.stdout!.emit('data', `${JSON.stringify({ type: 'exit', code: 1, reason: null })}\n`);
+        child.emit('close', 0);
+      });
+      return child;
+    },
+  });
+  t.after(() => pidWorkspace.dispose());
+  const pidSession = pidWorkspace.open({
+    threadId: 'thread-pid',
+    workspacePath: '/workspace/thread-pid',
+    signal: new AbortController().signal,
+  });
+  await assert.rejects(
+    pidSession.exec('pwd'),
+    /Nod could not stop process 502: Operation not permitted\. Restart Nod before continuing\./,
+  );
+  assert.equal(pidAttempt, 2);
+});
+
+test('start timeout keeps timeout reason alongside engine output and keeps tail of long errors', async () => {
+  await assert.rejects(
+    runWorkspaceCommand({
+      container: 'nod-workspace-timeout',
+      threadId: 'thread-timeout',
+      args: ['echo', 'hi'],
+      timeoutMs: 1,
+      transportGraceMs: 0,
+      spawn: () => {
+        const child = fakeSupervisorChild();
+        setImmediate(() => {
+          child.stderr!.emit(
+            'data',
+            `${'warning '.repeat(80)}Cannot connect to the Docker daemon\n`,
+          );
+        });
+        return child;
+      },
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof WorkspaceCommandError);
+      assert.equal(error.uncertain, false);
+      assert.match(error.message, /timed out waiting for the workspace supervisor/);
+      assert.match(error.message, /Cannot connect to the Docker daemon/);
+      return true;
+    },
+  );
+});

@@ -131,7 +131,7 @@ finally:
 `;
 
 const daemonUnavailable =
-  /cannot connect to the docker daemon|is the docker daemon running|error during connect|write eof|unexpected eof|connection refused|connection reset|econnreset|err_connection_reset|broken pipe|socket hang up|\b50[234]\b|bad gateway|service unavailable|gateway timeout|timed out waiting for the workspace supervisor|container .* is not running|no such container|container .* is restarting/i;
+  /cannot connect to the docker daemon|is the docker daemon running|error during connect|write eof|unexpected eof|connection refused|connection reset|econnreset|err_connection_reset|broken pipe|socket hang up|(?:returned|status|http(?:\/\d(?:\.\d)?)?)\s+50[234]\b|\b50[234]\s+(?:bad gateway|service unavailable|gateway timeout)\b|bad gateway|service unavailable|gateway timeout|timed out waiting for the workspace supervisor|container .* is not running|no such container|container .* is restarting/i;
 const daemonRecoveryTimeoutMs = 15_000;
 const daemonRecoveryIntervalMs = 250;
 const defaultProbeCooldownMs = 2_000;
@@ -264,11 +264,12 @@ export function createCommandWorkspace(options: {
   canRecover?(cause: unknown): boolean;
   probeCooldownMs?: number;
 }): Workspace {
+  type StopCheck = (signal?: AbortSignal, options?: { retry?: boolean }) => Promise<void>;
   type Fence = {
     message: string;
     baseError: string;
     recoverable: boolean;
-    stop?: (signal?: AbortSignal, options?: { retry?: boolean }) => Promise<void>;
+    stops: Set<StopCheck>;
     nextProbeAt: number;
   };
   const probeCooldownMs = options.probeCooldownMs ?? defaultProbeCooldownMs;
@@ -285,14 +286,28 @@ export function createCommandWorkspace(options: {
       : `${baseError} Nod could not confirm that its processes stopped: ${detail} Restart Nod before continuing.`;
   };
   const activeFence = () => fence;
+  const recordFencedStop = (active: Fence, error: WorkspaceCommandError) => {
+    if (!error.stop) {
+      active.recoverable = false;
+      active.stops.clear();
+      active.message = fenceMessage(
+        active.baseError,
+        new Error('Its processes cannot be checked.'),
+        false,
+      );
+      return active.message;
+    }
+    if (active.recoverable) active.stops.add(error.stop);
+    return active.message;
+  };
   function recover(error: WorkspaceCommandError) {
     const existing = activeFence();
-    if (existing) return Promise.resolve(existing.message);
+    if (existing) return Promise.resolve(recordFencedStop(existing, error));
     const current = (async (previous) => {
       lifecycle.abort();
       await Promise.allSettled([previous, ...pending]);
       const settledFence = activeFence();
-      if (settledFence) return settledFence.message;
+      if (settledFence) return recordFencedStop(settledFence, error);
       try {
         if (!error.stop) throw new Error('Its processes cannot be checked.');
         await error.stop(shutdown.signal, { retry: true });
@@ -304,7 +319,7 @@ export function createCommandWorkspace(options: {
           message: fenceMessage(error.message, cause, recoverable),
           baseError: error.message,
           recoverable,
-          stop: recoverable ? error.stop : undefined,
+          stops: recoverable && error.stop ? new Set([error.stop]) : new Set(),
           nextProbeAt: Date.now() + probeCooldownMs,
         };
         return fence.message;
@@ -319,20 +334,24 @@ export function createCommandWorkspace(options: {
   function recheck() {
     if (recovery) return recovery;
     const active = fence;
-    if (!active?.recoverable || !active.stop || disposed) return Promise.resolve(active?.message);
+    if (!active?.recoverable || active.stops.size === 0 || disposed)
+      return Promise.resolve(active?.message);
     const current = (async () => {
       try {
-        await active.stop!(shutdown.signal, { retry: false });
-        if (fence === active) {
+        for (const stop of [...active.stops]) {
+          await stop(shutdown.signal, { retry: false });
+          active.stops.delete(stop);
+        }
+        if (fence === active && active.stops.size === 0) {
           fence = undefined;
           lifecycle = new AbortController();
         }
-        return undefined;
+        return fence?.message;
       } catch (cause) {
         if (fence === active) {
           const recoverable = Boolean(options.canRecover?.(cause));
           active.recoverable = recoverable;
-          if (!recoverable) active.stop = undefined;
+          if (!recoverable) active.stops.clear();
           active.message = fenceMessage(active.baseError, cause, recoverable);
           active.nextProbeAt = Date.now() + probeCooldownMs;
         }
@@ -355,7 +374,9 @@ export function createCommandWorkspace(options: {
     if (waited) throw new Error(waited);
     if (fence) {
       const blocked =
-        fence.recoverable && fence.stop ? await awaitWithSignal(recheck(), signal) : fence.message;
+        fence.recoverable && fence.stops.size > 0
+          ? await awaitWithSignal(recheck(), signal)
+          : fence.message;
       if (disposed) throw new Error('The workspace is unavailable. Restart Nod before continuing.');
       if (blocked) throw new Error(blocked);
     }
@@ -391,7 +412,7 @@ export function createCommandWorkspace(options: {
   const available = () => {
     if (disposed || options.available?.() === false) return false;
     if (!fence) return true;
-    if (fence.recoverable && fence.stop && !recovery && Date.now() >= fence.nextProbeAt) {
+    if (fence.recoverable && fence.stops.size > 0 && !recovery && Date.now() >= fence.nextProbeAt) {
       fence.nextProbeAt = Date.now() + probeCooldownMs;
       void recheck().catch(() => {});
     }

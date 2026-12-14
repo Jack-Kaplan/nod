@@ -369,7 +369,7 @@ export function sanitizeEngineDetail(value: string) {
     .replace(engineUnixPath, '$1[path]')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 500);
+    .slice(-500);
 }
 
 export class WorkspaceCommandError extends Error {
@@ -589,7 +589,10 @@ function runSupervisedCommand(options: {
         stderrText && stdoutText && stderrText !== stdoutText
           ? `${stderrText}; ${stdoutText}`
           : stderrText || stdoutText;
-      const detail = engine || fallback || (code !== null && code !== 0 ? `exit code ${code}` : '');
+      const detail =
+        fallback && engine
+          ? `${fallback}: ${engine}`
+          : engine || fallback || (code !== null && code !== 0 ? `exit code ${code}` : '');
       if (detail) {
         const suffix = /[.!?]$/.test(detail) ? '' : '.';
         failStart(`Workspace command failed to start: ${detail}${suffix}`);
