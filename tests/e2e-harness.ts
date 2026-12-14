@@ -230,9 +230,11 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
       };
     return { text: `Done: ${instruction}` };
   }
-  const gmailCheck =
-    background && pending.findLast(({ text }) => text.includes('Check fixture Gmail.'));
-  if (gmailCheck) {
+  const connectedCheck =
+    background && pending.findLast(({ text }) => text.includes('Check fixture connection:'));
+  if (connectedCheck) {
+    const [, action, connectionId, pathId] =
+      /Check fixture connection: (CONNECTED_\w+) ([\w-]+) ([\w-]+)/.exec(connectedCheck.text)!;
     const requestCalls = current
       .filter((entry) => entry.role === 'assistant')
       .flatMap((entry) => (Array.isArray(entry.content) ? entry.content : []));
@@ -241,23 +243,99 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
         call: {
           name: 'apps',
           arguments: {
+            action,
+            args: {
+              connectionId,
+              pathId,
+              ...(action === 'CONNECTED_HTTP'
+                ? { method: 'GET', path: 'records' }
+                : { tool: 'read_records', input: {} }),
+            },
+          },
+        },
+      };
+    return { text: 'NO_REPLY' };
+  }
+  const gmailCheck =
+    background && pending.findLast(({ text }) => text.includes('Check fixture Gmail.'));
+  if (gmailCheck) {
+    const requestCalls = current
+      .filter((entry) => entry.role === 'assistant')
+      .flatMap((entry) => (Array.isArray(entry.content) ? entry.content : []));
+    const appCalls = requestCalls.filter((part) => part.name === 'apps');
+    if (gmailCheck.text.includes('Correct the nested fixture query.')) {
+      if (!requestCalls.some((part) => part.name === 'codemode'))
+        return {
+          call: {
+            name: 'codemode',
+            arguments: {
+              code: 'try { await tools.apps({ action: "GMAIL_FETCH_EMAILS", args: { query: 7 } }); } catch {}',
+            },
+          },
+        };
+      if (!appCalls.length)
+        return {
+          call: {
+            name: 'apps',
+            arguments: { action: 'GMAIL_FETCH_EMAILS', args: { query: 'in:inbox' } },
+          },
+        };
+      return { text: 'NO_REPLY' };
+    }
+    if (gmailCheck.text.includes('Correct the fixture query.')) {
+      if (!appCalls.length)
+        return {
+          call: {
+            name: 'apps',
+            arguments: { action: 'SEARCH_TOOLS', args: { query: 'GMAIL_MISSING_TOOL' } },
+          },
+        };
+      if (appCalls.length < 3)
+        return {
+          call: {
+            name: 'apps',
+            arguments: {
+              action: 'GMAIL_FETCH_EMAILS',
+              args: { query: appCalls.length === 1 ? 7 : 'in:inbox' },
+            },
+          },
+        };
+      return { text: 'NO_REPLY' };
+    }
+    if (!requestCalls.some((part) => part.name === 'apps'))
+      return {
+        call: {
+          name: 'apps',
+          arguments: {
             action: 'SEARCH_TOOLS',
             args: {
-              query: gmailCheck.text.includes('Read the fixture mailbox.')
-                ? 'GMAIL_FETCH_EMAILS'
-                : 'GMAIL_GET_PROFILE',
+              query: gmailCheck.text.includes('Find Outlook messages.')
+                ? 'find Outlook messages'
+                : gmailCheck.text.includes('Read the fixture mailbox.')
+                  ? 'GMAIL_FETCH_EMAILS'
+                  : 'GMAIL_GET_PROFILE',
             },
           },
         },
       };
     if (
-      gmailCheck.text.includes('Read the fixture mailbox.') &&
+      (gmailCheck.text.includes('Read the fixture mailbox.') ||
+        gmailCheck.text.includes('Send the fixture notice.')) &&
       requestCalls.filter((part) => part.name === 'apps').length === 1
     )
       return {
         call: {
           name: 'apps',
-          arguments: { action: 'GMAIL_FETCH_EMAILS', args: { query: 'in:inbox' } },
+          arguments: gmailCheck.text.includes('Send the fixture notice.')
+            ? {
+                action: 'GMAIL_SEND_EMAIL',
+                args: {
+                  to: 'synthetic@example.test',
+                  subject: 'Synthetic notice',
+                  body: 'Synthetic only.',
+                },
+              }
+            : { action: 'GMAIL_FETCH_EMAILS', args: { query: 'in:inbox' } },
         },
       };
     if (gmailCheck.text.includes('Use the fixture page if Gmail is unavailable.')) {
@@ -270,6 +348,7 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
           call: { name: 'nod_browser', arguments: { action: 'open', url: 'https://example.com/' } },
         };
       if (
+        !requestCalls.some((part) => part.name === 'send_message') &&
         current.some(
           (entry) => entry.role === 'toolResult' && textOf(entry).includes('Fixture page'),
         )
@@ -431,6 +510,32 @@ async function serve() {
       },
     });
   }
+  if (outage === 'uncertain') {
+    const createSession = integration.provider.createSession.bind(integration.provider);
+    integration.provider.createSession = async (...args) => ({
+      ...(await createSession(...args)),
+      execute: async () => {
+        throw Object.assign(new Error('Synthetic send connection lost after dispatch.'), {
+          status: 500,
+        });
+      },
+    });
+  }
+  if (outage === 'empty' || outage === 'corrected') {
+    const createSession = integration.provider.createSession.bind(integration.provider);
+    integration.provider.createSession = async (...args) => ({
+      ...(await createSession(...args)),
+      ...(outage === 'empty'
+        ? { search: async () => ({ tools: {}, suggestions: [] }) }
+        : {
+            execute: async (_action: string, input: Record<string, unknown>) => {
+              if (typeof input.query !== 'string')
+                throw new Error('The mailbox query fields are invalid.');
+              return { messages: [] };
+            },
+          }),
+    });
+  }
   const checker = {
     id: 'scripted-checker',
     configured: true,
@@ -439,11 +544,16 @@ async function serve() {
         purpose?: string;
         action?: { name?: string };
         userMessages?: Array<{ text: string; canAuthorize?: boolean }>;
+        scheduledInstructions?: Array<{ source: string }>;
       };
       if (request.task !== 'review') return undefined;
       if (input.purpose === 'confirmation')
         return { text: 'Confirm this action?', action: 'Confirm', decline: 'Cancel' };
       if (!input.action) return undefined;
+      if (['CONNECTED_HTTP', 'CONNECTED_MCP_CALL'].includes(input.action.name ?? ''))
+        return { run: true, source: 'read' };
+      if (input.action.name === 'GMAIL_SEND_EMAIL' && outage === 'uncertain')
+        return { run: true, source: input.scheduledInstructions?.[0]?.source };
       if (input.action.name === 'GMAIL_FETCH_EMAILS') {
         if (outage === 'trust')
           throw Object.assign(
@@ -586,7 +696,7 @@ export async function startNod(
     checker?: boolean;
     memory?: boolean;
     nodeEnv?: string;
-    appOutage?: 'session' | 'search' | 'tools' | 'ambiguous' | 'trust';
+    appOutage?: 'session' | 'search' | 'tools' | 'trust' | 'empty' | 'corrected' | 'uncertain';
   } = {},
 ) {
   const base = new URL(process.env.TEST_DATABASE_URL!);

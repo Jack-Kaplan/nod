@@ -38,7 +38,7 @@ import {
 } from '../ports/agent.ts';
 import type { Computer, Workspace, WorkspaceSession } from '../ports/computer.ts';
 import { BrowserActionError } from '../ports/computer.ts';
-import { ScheduledAppReadError } from '../ports/integrations.ts';
+import { ScheduledAppFailure, ScheduledAppReadResult } from '../ports/integrations.ts';
 import { threadIdentity } from '../ports/thread-identity.ts';
 import {
   compactHistory,
@@ -397,7 +397,14 @@ export function createAgentRuntime(dependencies: {
     let contextExhausted = false;
     let modelFailure: ModelFailure | undefined;
     let modelIncomplete: 'output' | 'context' | undefined;
-    let scheduledAppFailure: string | undefined;
+    const scheduledAppFailures = new Map<
+      string,
+      { failure: ScheduledAppFailure; reason: string }
+    >();
+    const unresolvedAppFailure = () =>
+      [...scheduledAppFailures.values()].find(({ failure }) => !failure.recoverable)?.reason ??
+      scheduledAppFailures.values().next().value?.reason;
+    let hadAppFailure = false;
     let fallbackSucceeded = false;
     let scheduleCompleted = false;
     const progress = toolProgress();
@@ -682,7 +689,12 @@ export function createAgentRuntime(dependencies: {
       name: string,
       params: unknown,
       execute: () => Promise<unknown>,
-      { nested = false, execution: source = execution, tracker = progress } = {},
+      {
+        nested = false,
+        execution: source = execution,
+        tracker = progress,
+        providesData = false,
+      } = {},
     ): Promise<AgentToolResult> => {
       const label = name.replaceAll('_', ' ');
       const pending = (async () => {
@@ -831,9 +843,18 @@ export function createAgentRuntime(dependencies: {
             name === 'send_message'
               ? (params as { intent?: unknown; scheduleCompleted?: unknown } | null)
               : null;
+          const scheduledAppFailure = unresolvedAppFailure();
+          const blockedAppFailure = [...scheduledAppFailures.values()].find(
+            ({ failure }) => !failure.recoverable,
+          )?.failure;
+          if (blockedAppFailure && (reply?.intent === 'final' || name === 'ask_user'))
+            throw new Error(blockedAppFailure.guidance);
           if (
             reply?.scheduleCompleted &&
-            (!scheduledAppFailure || !fallbackSucceeded || reply.intent !== 'final')
+            (!hadAppFailure ||
+              !fallbackSucceeded ||
+              reply.intent !== 'final' ||
+              Boolean(blockedAppFailure))
           )
             throw new Error(
               'scheduleCompleted is only for a final result after another app or data tool in this run fulfilled the schedule despite an app failure.',
@@ -848,16 +869,17 @@ export function createAgentRuntime(dependencies: {
             );
           const output = await untilAborted(nestedCalls.run(nested, execute), signal);
           signal.throwIfAborted();
-          if (context.scheduledRun && name === 'apps' && action === 'SEARCH_TOOLS') {
-            const catalog = output as { schemaError?: string; status?: string; message?: string };
-            if (catalog.schemaError || catalog.status === 'rejected')
-              throw new Error(catalog.schemaError ?? catalog.message ?? 'App tool search failed.');
-          }
+          const notice =
+            output === confirmationNotice ||
+            (name === 'browser_run' &&
+              typeof output === 'object' &&
+              output !== null &&
+              Object.keys(output).join() === 'steps,stopped,result' &&
+              (output as { result?: unknown }).result === confirmationNotice);
           if (
-            scheduledAppFailure &&
-            ((name === 'apps' && action !== 'SEARCH_TOOLS') ||
-              name.startsWith('mcp__') ||
-              ['browser', 'browser_run', 'bash', 'files', 'flights', 'read_source'].includes(name))
+            providesData &&
+            !notice &&
+            (!isToolResult(output) || output.exitCode === undefined || output.exitCode === 0)
           )
             fallbackSucceeded = true;
           if (name === 'computer') learnComputerApps(params, output);
@@ -922,13 +944,6 @@ export function createAgentRuntime(dependencies: {
               notSaved ? silentCompleted : completed,
             );
           }
-          const notice =
-            output === confirmationNotice ||
-            (name === 'browser_run' &&
-              typeof output === 'object' &&
-              output !== null &&
-              Object.keys(output).join() === 'steps,stopped,result' &&
-              (output as { result?: unknown }).result === confirmationNotice);
           if (
             !nested &&
             !notice &&
@@ -988,16 +1003,14 @@ export function createAgentRuntime(dependencies: {
               ? { failure: error instanceof MessageRejectedError ? error.reason : 'delivery' }
               : {}),
           });
-          if (
-            !signal.aborted &&
-            (error instanceof ScheduledAppReadError ||
-              (context.scheduledRun && (name === 'apps' || name.startsWith('mcp__'))))
-          ) {
-            scheduledAppFailure = failure;
+          if (!signal.aborted && error instanceof ScheduledAppFailure) {
+            const prior = scheduledAppFailures.get(error.scope);
+            if (!prior || prior.failure.recoverable)
+              scheduledAppFailures.set(error.scope, { failure: error, reason: failure });
+            hadAppFailure = true;
             fallbackSucceeded = false;
-            throw new Error(
-              `${failure}\nContinue with any available fallback. If you fulfill the schedule another way, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this failure still prevents completion, end without a final reply: Nod marks the run failed, tells the owner why, and does not retry it.`,
-            );
+            scheduleCompleted = false;
+            throw new Error(`${failure}\n${error.guidance}`);
           }
           if (
             !signal.aborted &&
@@ -1248,7 +1261,12 @@ export function createAgentRuntime(dependencies: {
                       }
                       return execute(params);
                     },
-                    { execution: turn.execution, nested: Boolean(options?.nested), tracker },
+                    {
+                      execution: turn.execution,
+                      nested: Boolean(options?.nested),
+                      tracker,
+                      providesData: tool.providesData,
+                    },
                   );
                 return admitted
                   ? admissions.run(admitted.gate, run).finally(admitted.settle)
@@ -1294,14 +1312,14 @@ export function createAgentRuntime(dependencies: {
                 requestPayment: (input: unknown) => context.requestPayment!(input, ownerGate()),
               }
             : {}),
-          integration: (
+          integration: async (
             action: string,
             args: Record<string, unknown>,
             callSignal?: AbortSignal,
             admit?: (asks: boolean, read?: boolean) => Promise<void>,
           ) => {
             const gate = admissions.getStore()?.admit;
-            return context.integration(
+            const result = await context.integration(
               action,
               args,
               callSignal,
@@ -1313,6 +1331,13 @@ export function createAgentRuntime(dependencies: {
                 : gate,
               nestedCalls.getStore(),
             );
+            if (result instanceof ScheduledAppReadResult) {
+              const prior = scheduledAppFailures.get(result.scope);
+              if (prior?.failure.recoverable) scheduledAppFailures.delete(result.scope);
+              fallbackSucceeded = true;
+              return result.value;
+            }
+            return result;
           },
           manage: async (action: string, args: Record<string, unknown>) => {
             const result = await context.manage(action, args, admissions.getStore()?.admit);
@@ -2017,8 +2042,8 @@ export function createAgentRuntime(dependencies: {
           : '';
       waitingForUser = status !== 'succeeded';
       completed = true;
-      if (status === 'succeeded' && scheduledAppFailure && !scheduleCompleted)
-        return { status: 'failed', error: scheduledAppFailure };
+      if (status === 'succeeded' && unresolvedAppFailure() && !scheduleCompleted)
+        return { status: 'failed', error: unresolvedAppFailure() };
       if (!compactedDuringTurn) preparedMemory?.commit();
       return {
         status,

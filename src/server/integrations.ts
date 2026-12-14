@@ -956,7 +956,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     }
     if (rows.length > 1)
       throw new IntegrationError(
-        'Choose an account using connectionId from the connection list.',
+        `More than one ${serviceInfo(slug).name} account is connected. Specify which account to use in the schedule or request.`,
         409,
       );
     if (!rows[0])
@@ -1906,6 +1906,16 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
             (!discovered?.accounts.length && (failed || !options.discovered)))
         )
           throw failed ?? new Error('No app tool catalog is available.');
+        const usable =
+          Object.keys(tools).length > 0 ||
+          discovered?.accounts.some(({ paths }) =>
+            paths.some(
+              (path) =>
+                path.kind !== 'mcp' ||
+                ('tools' in path && path.tools.length > 0) ||
+                ('toolCount' in path && (path.toolCount ?? 0) > 0),
+            ),
+          );
         if (discovered?.accounts.length) {
           Object.assign(tools, {
             CONNECTED_HTTP: {
@@ -1946,6 +1956,11 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
         const indexed = !exactMatch && selected.length > 6;
         return {
           ...search,
+          ...(!usable && !/^[A-Z][A-Z0-9_]+$/.test(query)
+            ? {
+                unavailable: `No usable app tools are available for search ${JSON.stringify(query)}.`,
+              }
+            : {}),
           ...(!exactMatch && /^[A-Z][A-Z0-9_]+$/.test(query)
             ? {
                 schemaError: `No tool named ${query} was returned. Choose a returned tool name and read its schema.`,
@@ -3059,6 +3074,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     watchable,
     watchState,
     assertOffered,
+    actionToolkit,
     execute,
     executeApproved,
     serviceWait,

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import test from 'node:test';
 import type { ScheduleRun } from '../src/shared/contracts.ts';
 import { startNod } from './e2e-harness.ts';
@@ -50,7 +51,10 @@ test(
   async (t) => {
     for (const outage of ['ambiguous', 'trust'] as const)
       await t.test(outage, async () => {
-        const nod = await startNod({ appOutage: outage, checker: true });
+        const nod = await startNod({
+          ...(outage === 'trust' ? { appOutage: outage } : {}),
+          checker: true,
+        });
         t.after(() => nod.close());
         if (outage === 'ambiguous')
           await nod.query(
@@ -77,7 +81,7 @@ test(
         assert.match(
           run!.error ?? '',
           outage === 'ambiguous'
-            ? /Choose an account.*connectionId/
+            ? /More than one Gmail account.*schedule/
             : /HTTP 503.*security service unavailable/,
         );
         assert.ok(!run!.error?.includes('synthetic-private-value'));
@@ -89,6 +93,229 @@ test(
           [run!.turnId],
         );
         assert.deepEqual(counts, { retry_count: 0, approvals: 0, actions: 0 });
+      });
+  },
+);
+
+test(
+  'scheduled trust failures and uncertain sends stay failed after a successful public fallback',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 },
+  async (t) => {
+    for (const outage of ['trust', 'uncertain'] as const)
+      await t.test(outage, async () => {
+        const nod = await startNod({ appOutage: outage, checker: true, nodeEnv: 'development' });
+        t.after(() => nod.close());
+        await nod.query(
+          `INSERT INTO app_connections(owner_id,slug,account_id,account_active,provider_id)
+           VALUES('local-development','gmail','synthetic-mailbox',true,'synthetic-apps')`,
+        );
+        const { id } = await nod.api<{ id: string }>('POST', '/api/schedules', {
+          title: 'Synthetic protected run',
+          prompt: `Check fixture Gmail. ${outage === 'trust' ? 'Read the fixture mailbox.' : 'Send the fixture notice.'} Use the fixture page if Gmail is unavailable.`,
+          kind: 'once',
+          runAt: new Date(Date.now() + 1_000).toISOString(),
+          timeZone: 'UTC',
+        });
+        const history = () =>
+          nod.api<{ runs: ScheduleRun[] }>('GET', `/api/schedule-runs?scheduleId=${id}`);
+        await nod.until(async () =>
+          (await history()).runs.some(
+            ({ status }) => status === 'failed' || status === 'succeeded',
+          ),
+        );
+        const [run] = (await history()).runs;
+        assert.equal(run!.status, 'failed');
+        assert.match(
+          run!.error ?? '',
+          outage === 'trust'
+            ? /trust check.*couldn't decide/
+            : /send connection lost after dispatch/,
+        );
+        const [counts] = await nod.query(
+          `SELECT retry_count,
+            (SELECT count(*)::int FROM app_actions WHERE turn_id=$1) AS actions,
+            (SELECT count(*)::int FROM approvals WHERE turn_id=$1) AS approvals,
+            EXISTS(SELECT 1 FROM turn_events WHERE turn_id=$1 AND type='tool_complete' AND summary='browser open') AS fallback
+           FROM turns WHERE id=$1`,
+          [run!.turnId],
+        );
+        assert.deepEqual(counts, { retry_count: 0, actions: 0, approvals: 0, fallback: true });
+      });
+  },
+);
+
+test(
+  'scheduled connected reads reject unsuccessful transport envelopes without reading payload flags',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 },
+  async (t) => {
+    let failing = false;
+    const calls = { http: 0, mcp: 0 };
+    const server = createServer(async (request, response) => {
+      response.setHeader('content-type', 'application/json');
+      if (request.url === '/records') {
+        calls.http++;
+        response.writeHead(failing ? 503 : 200);
+        response.end(
+          JSON.stringify(
+            failing
+              ? { reason: 'Synthetic transport unavailable' }
+              : { isError: true, status: 503, records: [] },
+          ),
+        );
+        return;
+      }
+      if (request.method !== 'POST') {
+        response.writeHead(405).end();
+        return;
+      }
+      let body = '';
+      for await (const chunk of request) body += chunk;
+      const message = JSON.parse(body);
+      if (message.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      let result: unknown;
+      if (message.method === 'initialize')
+        result = {
+          protocolVersion: '2025-03-26',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'Synthetic fixture', version: '1' },
+        };
+      if (message.method === 'tools/list')
+        result = {
+          tools: [
+            {
+              name: 'read_records',
+              inputSchema: { type: 'object' },
+              annotations: { readOnlyHint: true },
+            },
+          ],
+        };
+      if (message.method === 'tools/call') {
+        calls.mcp++;
+        result = {
+          isError: failing,
+          content: [
+            {
+              type: 'text',
+              text: failing
+                ? 'Synthetic transport unavailable'
+                : '{"isError":true,"status":503,"records":[]}',
+            },
+          ],
+        };
+      }
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: result ?? {} }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const port = (server.address() as { port: number }).port;
+    const nod = await startNod({ checker: true });
+    t.after(() => nod.close());
+    const proposal = await nod.api<{ id: string }>('POST', '/api/apps/mcp', {
+      name: 'Synthetic fixture',
+      endpoint: `http://127.0.0.1:${port}/mcp`,
+      auth: 'bearer',
+    });
+    await nod.api('POST', `/api/apps/discovery/${proposal.id}/complete`, {
+      token: 'synthetic-disposable-token',
+      accountName: 'Synthetic account',
+    });
+    const [saved] = await nod.query<{ id: string; paths: Array<{ id: string }> }>(
+      'SELECT id,paths FROM discovered_connections',
+    );
+    const httpPath = randomUUID();
+    await nod.query('UPDATE discovered_connections SET paths=paths || $1::jsonb WHERE id=$2', [
+      JSON.stringify([
+        {
+          id: httpPath,
+          kind: 'http',
+          endpoint: `http://127.0.0.1:${port}/`,
+          auth: 'bearer',
+          local: true,
+        },
+      ]),
+      saved!.id,
+    ]);
+    for (const action of ['CONNECTED_MCP_CALL', 'CONNECTED_HTTP'] as const)
+      for (const failure of [true, false]) {
+        failing = failure;
+        const before = { ...calls };
+        const { id } = await nod.api<{ id: string }>('POST', '/api/schedules', {
+          title: 'Synthetic connected read',
+          prompt: `Check fixture connection: ${action} ${saved!.id} ${action === 'CONNECTED_HTTP' ? httpPath : saved!.paths[0]!.id}`,
+          kind: 'once',
+          runAt: new Date(Date.now() + 1_000).toISOString(),
+          timeZone: 'UTC',
+        });
+        const history = () =>
+          nod.api<{ runs: ScheduleRun[] }>('GET', `/api/schedule-runs?scheduleId=${id}`);
+        await nod.until(async () =>
+          (await history()).runs.some(
+            ({ status }) => status === 'failed' || status === 'succeeded',
+          ),
+        );
+        const [run] = (await history()).runs;
+        assert.equal(run!.status, failure ? 'failed' : 'succeeded');
+        if (failure) assert.match(run!.error ?? '', /Synthetic transport unavailable/);
+        else assert.equal(run!.error, null);
+        assert.equal(
+          calls[action === 'CONNECTED_HTTP' ? 'http' : 'mcp'] -
+            before[action === 'CONNECTED_HTTP' ? 'http' : 'mcp'],
+          1,
+        );
+      }
+  },
+);
+
+test(
+  'scheduled reads distinguish an empty catalog from corrected arguments and quiet recovery',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 40_000 },
+  async (t) => {
+    for (const outage of ['empty', 'corrected', 'nested'] as const)
+      await t.test(outage, async () => {
+        const nod = await startNod({
+          appOutage: outage === 'nested' ? 'corrected' : outage,
+          checker: true,
+        });
+        t.after(() => nod.close());
+        if (outage !== 'empty')
+          await nod.query(
+            `INSERT INTO app_connections(owner_id,slug,account_id,account_active,provider_id)
+             VALUES('local-development','gmail','synthetic-mailbox',true,'synthetic-apps')`,
+          );
+        const { id } = await nod.api<{ id: string }>('POST', '/api/schedules', {
+          title: 'Synthetic corrected read',
+          prompt: `Check fixture Gmail. ${outage === 'empty' ? 'Find Outlook messages.' : outage === 'nested' ? 'Correct the nested fixture query.' : 'Correct the fixture query.'}`,
+          kind: 'once',
+          runAt: new Date(Date.now() + 1_000).toISOString(),
+          timeZone: 'UTC',
+        });
+        const history = () =>
+          nod.api<{ runs: ScheduleRun[] }>('GET', `/api/schedule-runs?scheduleId=${id}`);
+        await nod.until(async () =>
+          (await history()).runs.some(
+            ({ status }) => status === 'failed' || status === 'succeeded',
+          ),
+        );
+        const [run] = (await history()).runs;
+        assert.equal(run!.status, outage === 'empty' ? 'failed' : 'succeeded');
+        if (outage === 'empty')
+          assert.match(run!.error ?? '', /No usable app tools.*find Outlook messages/);
+        else {
+          assert.equal(run!.error, null);
+          assert.equal(run!.messageText, null);
+          const [counts] = await nod.query(
+            `SELECT (SELECT count(*)::int FROM turn_events WHERE turn_id=$1 AND type='tool_failed' AND summary='apps') AS failures,
+                    (SELECT count(*)::int FROM app_actions WHERE turn_id=$1) AS actions`,
+            [run!.turnId],
+          );
+          assert.deepEqual(counts, { failures: 1, actions: 1 });
+        }
       });
   },
 );

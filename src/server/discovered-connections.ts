@@ -1673,6 +1673,7 @@ export async function createDiscoveredConnections(
     });
     const { path } = call;
     let token: string | undefined;
+    let dispatched = false;
     const secrets: string[] = [];
     const hide = (value: unknown) =>
       secrets.reduce((result, secret) => redact(result, secret), value);
@@ -1702,7 +1703,8 @@ export async function createDiscoveredConnections(
                 : { [path.env[0]]: token };
           secrets.push(...Object.values(environment));
           let result: unknown;
-          if (call.kind === 'http')
+          if (call.kind === 'http') {
+            dispatched = true;
             result = await via(call.path).transport.http(
               call.url,
               headers(call.path, token),
@@ -1710,8 +1712,9 @@ export async function createDiscoveredConnections(
               call.method === 'GET' ? undefined : args.body,
               signal,
             );
-          else if (call.kind === 'cli') {
+          } else if (call.kind === 'cli') {
             if (!turn || !options.runCli) throw error('CLI connections are unavailable.', 503);
+            dispatched = true;
             result = await options.runCli(
               turn.threadId,
               { id: call.path.id, command: call.path.command, source: call.path.source },
@@ -1720,7 +1723,8 @@ export async function createDiscoveredConnections(
               call.timeoutSeconds,
               signal,
             );
-          } else
+          } else {
+            dispatched = true;
             result = await via(call.path).transport.callTool(
               call.path.endpoint,
               headers(call.path, token),
@@ -1728,6 +1732,37 @@ export async function createDiscoveredConnections(
               call.input,
               signal,
             );
+          }
+          if (!succeeded(result)) {
+            const value = result as {
+              status?: number;
+              body?: unknown;
+              content?: Array<{ type?: string; text?: string }>;
+              exitCode?: number;
+            };
+            const detail =
+              call.kind === 'http'
+                ? value.body
+                : call.kind === 'mcp'
+                  ? value.content
+                      ?.filter((part) => part.type === 'text')
+                      .map((part) => part.text)
+                      .join('\n')
+                  : `Exit code ${value.exitCode}.`;
+            const reason = String(
+              hide(
+                typeof detail === 'string'
+                  ? detail
+                  : JSON.stringify(detail ?? 'The service reported a failure.'),
+              ),
+            ).slice(0, 2000);
+            throw error(
+              call.kind === 'http'
+                ? `The connected API request failed: HTTP ${value.status}. ${reason}`
+                : `The connected ${call.kind === 'mcp' ? 'MCP request' : 'CLI command'} failed: ${reason}`,
+              call.kind === 'http' ? value.status : 502,
+            );
+          }
           if (call.kind === 'cli') {
             const { stdout: _stdout, stderr: _stderr, ...value } = result as ConnectedCliResult;
             return hide(value);
@@ -1739,18 +1774,24 @@ export async function createDiscoveredConnections(
       );
     } catch (cause) {
       signal?.throwIfAborted();
-      if (!token || cause instanceof DiscoveredConnectionError || cause instanceof z.ZodError)
-        throw cause;
       const message =
         path.kind === 'http'
           ? 'The connected API request failed'
           : path.kind === 'cli'
             ? 'The connected CLI command failed'
             : 'The connected MCP request failed';
-      throw error(
-        `${message}: ${String(hide(cause instanceof Error ? cause.message : String(cause)))}`,
-        502,
-      );
+      const failure =
+        !token || cause instanceof DiscoveredConnectionError || cause instanceof z.ZodError
+          ? cause
+          : error(
+              `${message}: ${String(hide(cause instanceof Error ? cause.message : String(cause)))}`,
+              502,
+            );
+      throw !dispatched || (cause as { notRun?: unknown })?.notRun === true
+        ? Object.assign(failure instanceof Error ? failure : new Error(String(failure)), {
+            notRun: true,
+          })
+        : failure;
     }
   }
   async function analyticsConnections(): Promise<AnalyticsConnection[]> {
