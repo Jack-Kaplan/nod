@@ -377,6 +377,56 @@ test(
 );
 
 test(
+  'scheduled catalog recovery preserves the selected account',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 },
+  async (t) => {
+    const nod = await startNod({ appOutage: 'corrected', checker: true });
+    t.after(() => nod.close());
+    const accounts = await nod.query<{ id: string }>(
+      `INSERT INTO app_connections(owner_id,slug,account_id,account_active,provider_id)
+       VALUES('local-development','gmail','synthetic-required-mailbox',true,'synthetic-apps'),
+             ('local-development','gmail','synthetic-other-mailbox',true,'synthetic-apps')
+       RETURNING id`,
+    );
+    for (const recovery of ['search', 'read'])
+      for (const same of [true, false])
+        await t.test(`${same ? 'same' : 'different'} account ${recovery}`, async () => {
+          const { id } = await nod.api<{ id: string }>('POST', '/api/schedules', {
+            title: 'Synthetic account-specific read',
+            prompt: `Check fixture Gmail. Recover the fixture catalog by account-${same ? 'same' : 'different'}-${recovery}. Catalog accounts: ${accounts[0]!.id} ${accounts[1]!.id}.`,
+            kind: 'once',
+            runAt: new Date(Date.now() + 1_000).toISOString(),
+            timeZone: 'UTC',
+          });
+          const history = () =>
+            nod.api<{ runs: ScheduleRun[] }>('GET', `/api/schedule-runs?scheduleId=${id}`);
+          await nod.until(async () =>
+            (await history()).runs.some(
+              ({ status }) => status === 'failed' || status === 'succeeded',
+            ),
+          );
+          const [run] = (await history()).runs;
+          assert.equal(run!.status, same ? 'succeeded' : 'failed');
+          if (same) {
+            assert.equal(run!.error, null);
+            assert.equal(run!.messageText, null);
+          } else assert.match(run!.error ?? '', /No usable app tools.*find Gmail messages/);
+          const [counts] = await nod.query(
+            `SELECT (SELECT count(*)::int FROM turn_events WHERE turn_id=$1 AND type='tool_failed' AND summary='apps') AS failures,
+                    (SELECT count(*)::int FROM app_actions WHERE turn_id=$1) AS actions,
+                    retry_count FROM turns WHERE id=$1`,
+            [run!.turnId],
+          );
+          assert.deepEqual(counts, {
+            failures: 1,
+            actions: recovery === 'search' ? 0 : 1,
+            retry_count: 0,
+          });
+        });
+  },
+);
+
+test(
   'a timed run reports a connection refusal unless it completes through a fallback',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 75_000 },
   async (t) => {

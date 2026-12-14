@@ -265,6 +265,8 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
     const appCalls = requestCalls.filter((part) => part.name === 'apps');
     const catalogRecovery = /Recover the fixture catalog by ([\w-]+)\./.exec(gmailCheck.text)?.[1];
     if (catalogRecovery) {
+      const accounts = /Catalog accounts: ([\w-]+) ([\w-]+)\./.exec(gmailCheck.text);
+      const recoveryAccount = accounts?.[catalogRecovery.includes('different') ? 2 : 1];
       if (!appCalls.length)
         return {
           call: {
@@ -272,11 +274,13 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
             arguments: {
               action: 'SEARCH_TOOLS',
               args: {
-                query: ['search', 'read'].includes(catalogRecovery)
-                  ? 'find Gmail messages'
-                  : catalogRecovery.startsWith('vague-') || catalogRecovery === 'same-query'
-                    ? 'find messages'
-                    : `find Outlook ${catalogRecovery === 'refusal-read' ? 'blocked' : catalogRecovery === 'busy-read' ? 'busy' : catalogRecovery === 'limited-read' ? 'limited' : 'messages'}`,
+                query:
+                  accounts || ['search', 'read'].includes(catalogRecovery)
+                    ? 'find Gmail messages'
+                    : catalogRecovery.startsWith('vague-') || catalogRecovery === 'same-query'
+                      ? 'find messages'
+                      : `find Outlook ${catalogRecovery === 'refusal-read' ? 'blocked' : catalogRecovery === 'busy-read' ? 'busy' : catalogRecovery === 'limited-read' ? 'limited' : 'messages'}`,
+                ...(accounts ? { connectionId: accounts[1] } : {}),
               },
             },
           },
@@ -285,27 +289,36 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
         return {
           call: {
             name: 'apps',
-            arguments: [
-              'search',
-              'unrelated-search',
-              'invalid-search',
-              'mismatched-search',
-              'same-query',
-            ].includes(catalogRecovery)
-              ? {
-                  action: 'SEARCH_TOOLS',
-                  args: {
-                    query:
-                      catalogRecovery === 'invalid-search'
-                        ? 7
-                        : catalogRecovery === 'mismatched-search'
-                          ? 'find Outlook items'
-                          : catalogRecovery === 'same-query'
-                            ? ' FIND   messages '
-                            : 'GMAIL_FETCH_EMAILS',
+            arguments:
+              (catalogRecovery.endsWith('-search') && accounts) ||
+              [
+                'search',
+                'unrelated-search',
+                'invalid-search',
+                'mismatched-search',
+                'same-query',
+              ].includes(catalogRecovery)
+                ? {
+                    action: 'SEARCH_TOOLS',
+                    args: {
+                      query:
+                        catalogRecovery === 'invalid-search'
+                          ? 7
+                          : catalogRecovery === 'mismatched-search'
+                            ? 'find Outlook items'
+                            : catalogRecovery === 'same-query'
+                              ? ' FIND   messages '
+                              : 'GMAIL_FETCH_EMAILS',
+                      ...(accounts ? { connectionId: recoveryAccount } : {}),
+                    },
+                  }
+                : {
+                    action: 'GMAIL_FETCH_EMAILS',
+                    args: {
+                      query: 'in:inbox',
+                      ...(accounts ? { connectionId: recoveryAccount } : {}),
+                    },
                   },
-                }
-              : { action: 'GMAIL_FETCH_EMAILS', args: { query: 'in:inbox' } },
           },
         };
       if (
@@ -323,9 +336,10 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
           },
         };
       return {
-        text: ['search', 'read', 'same-query', 'vague-fallback'].includes(catalogRecovery)
-          ? 'NO_REPLY'
-          : "I couldn't read your Outlook inbox.",
+        text:
+          accounts || ['search', 'read', 'same-query', 'vague-fallback'].includes(catalogRecovery)
+            ? 'NO_REPLY'
+            : "I couldn't read your Outlook inbox.",
       };
     }
     if (gmailCheck.text.includes('Correct the nested fixture query.')) {

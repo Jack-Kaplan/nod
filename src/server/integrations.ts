@@ -1580,10 +1580,9 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
     );
     const toolkit = named.length === 1 ? named[0] : undefined;
     const scope = `catalog:${
-      toolkit ??
-      (connectionId
+      connectionId
         ? `connection:${connectionId}`
-        : `query:${createHash('sha256').update(normalized).digest('hex')}`)
+        : (toolkit ?? `query:${createHash('sha256').update(normalized).digest('hex')}`)
     }`;
     return {
       scope,

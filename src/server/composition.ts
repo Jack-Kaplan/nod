@@ -3324,6 +3324,9 @@ async function initializeApplication(
         return new ScheduledAppReadResult(scope, result, [
           scope,
           `catalog:${scope}`,
+          ...(!scope.startsWith('connection:') && typeof prepared.connectionId === 'string'
+            ? [`catalog:connection:${prepared.connectionId}`]
+            : []),
           ...(recoveredService ? [`catalog:${recoveredService}`] : []),
         ]);
       },
