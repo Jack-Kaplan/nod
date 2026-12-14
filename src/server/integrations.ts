@@ -1906,16 +1906,7 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
             (!discovered?.accounts.length && (failed || !options.discovered)))
         )
           throw failed ?? new Error('No app tool catalog is available.');
-        const usable =
-          Object.keys(tools).length > 0 ||
-          discovered?.accounts.some(({ paths }) =>
-            paths.some(
-              (path) =>
-                path.kind !== 'mcp' ||
-                ('tools' in path && path.tools.length > 0) ||
-                ('toolCount' in path && (path.toolCount ?? 0) > 0),
-            ),
-          );
+        const usable = Object.keys(tools).length > 0 || discovered?.usable;
         if (discovered?.accounts.length) {
           Object.assign(tools, {
             CONNECTED_HTTP: {

@@ -1332,9 +1332,11 @@ export function createAgentRuntime(dependencies: {
               nestedCalls.getStore(),
             );
             if (result instanceof ScheduledAppReadResult) {
-              const prior = scheduledAppFailures.get(result.scope);
-              if (prior?.failure.recoverable) scheduledAppFailures.delete(result.scope);
-              fallbackSucceeded = true;
+              for (const scope of result.recoveryScopes) {
+                const prior = scheduledAppFailures.get(scope);
+                if (prior?.failure.recoverable) scheduledAppFailures.delete(scope);
+              }
+              if (result.providesData) fallbackSucceeded = true;
               return result.value;
             }
             return result;

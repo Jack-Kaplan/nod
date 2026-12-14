@@ -3222,7 +3222,9 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         const output = saved.images.length
           ? { content: [{ type: 'text', text: JSON.stringify(value) }, ...saved.images] }
           : value;
-        return read ? new ScheduledAppReadResult(read.scope, output) : output;
+        return read
+          ? new ScheduledAppReadResult(read.scope, output, read.recoveryScopes, read.providesData)
+          : output;
       }),
       manage: fenced((action, args, admit) =>
         dependencies.manage(ref, action, args, { sourceMessageId, signal, admit }),

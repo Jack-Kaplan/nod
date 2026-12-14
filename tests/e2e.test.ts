@@ -274,23 +274,46 @@ test(
 
 test(
   'scheduled reads distinguish an empty catalog from corrected arguments and quiet recovery',
-  { skip: !process.env.TEST_DATABASE_URL, timeout: 40_000 },
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 60_000 },
   async (t) => {
-    for (const outage of ['empty', 'corrected', 'nested'] as const)
+    for (const outage of [
+      'empty',
+      'unrelated',
+      'catalog-search',
+      'catalog-read',
+      'corrected',
+      'nested',
+    ] as const)
       await t.test(outage, async () => {
+        const empty = outage === 'empty' || outage === 'unrelated';
         const nod = await startNod({
-          appOutage: outage === 'nested' ? 'corrected' : outage,
+          appOutage: empty ? 'empty' : 'corrected',
           checker: true,
         });
         t.after(() => nod.close());
-        if (outage !== 'empty')
+        if (outage === 'unrelated')
+          await nod.query(
+            `INSERT INTO discovered_connections(id,owner_id,service,name,account_name,paths)
+             VALUES(gen_random_uuid(),'local-development','synthetic-weather','Synthetic weather','Synthetic weather account',$1::jsonb)`,
+            [
+              JSON.stringify([
+                {
+                  id: crypto.randomUUID(),
+                  kind: 'http',
+                  endpoint: 'https://weather.example.test/',
+                  auth: 'bearer',
+                },
+              ]),
+            ],
+          );
+        if (!empty)
           await nod.query(
             `INSERT INTO app_connections(owner_id,slug,account_id,account_active,provider_id)
              VALUES('local-development','gmail','synthetic-mailbox',true,'synthetic-apps')`,
           );
         const { id } = await nod.api<{ id: string }>('POST', '/api/schedules', {
           title: 'Synthetic corrected read',
-          prompt: `Check fixture Gmail. ${outage === 'empty' ? 'Find Outlook messages.' : outage === 'nested' ? 'Correct the nested fixture query.' : 'Correct the fixture query.'}`,
+          prompt: `Check fixture Gmail. ${empty ? 'Find Outlook messages.' : outage.startsWith('catalog-') ? `Recover the fixture catalog by ${outage.slice(8)}.` : outage === 'nested' ? 'Correct the nested fixture query.' : 'Correct the fixture query.'}`,
           kind: 'once',
           runAt: new Date(Date.now() + 1_000).toISOString(),
           timeZone: 'UTC',
@@ -303,9 +326,8 @@ test(
           ),
         );
         const [run] = (await history()).runs;
-        assert.equal(run!.status, outage === 'empty' ? 'failed' : 'succeeded');
-        if (outage === 'empty')
-          assert.match(run!.error ?? '', /No usable app tools.*find Outlook messages/);
+        assert.equal(run!.status, empty ? 'failed' : 'succeeded');
+        if (empty) assert.match(run!.error ?? '', /No usable app tools.*find Outlook messages/);
         else {
           assert.equal(run!.error, null);
           assert.equal(run!.messageText, null);
@@ -314,7 +336,7 @@ test(
                     (SELECT count(*)::int FROM app_actions WHERE turn_id=$1) AS actions`,
             [run!.turnId],
           );
-          assert.deepEqual(counts, { failures: 1, actions: 1 });
+          assert.deepEqual(counts, { failures: 1, actions: outage === 'catalog-search' ? 0 : 1 });
         }
       });
   },

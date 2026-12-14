@@ -263,6 +263,25 @@ for (const id of ids) await tools.nod({ action: 'schedule_pause', args: { id } }
       .filter((entry) => entry.role === 'assistant')
       .flatMap((entry) => (Array.isArray(entry.content) ? entry.content : []));
     const appCalls = requestCalls.filter((part) => part.name === 'apps');
+    if (gmailCheck.text.includes('Recover the fixture catalog by ')) {
+      if (!appCalls.length)
+        return {
+          call: {
+            name: 'apps',
+            arguments: { action: 'SEARCH_TOOLS', args: { query: 'find Outlook messages' } },
+          },
+        };
+      if (appCalls.length === 1)
+        return {
+          call: {
+            name: 'apps',
+            arguments: gmailCheck.text.includes('by search.')
+              ? { action: 'SEARCH_TOOLS', args: { query: 'GMAIL_FETCH_EMAILS' } }
+              : { action: 'GMAIL_FETCH_EMAILS', args: { query: 'in:inbox' } },
+          },
+        };
+      return { text: 'NO_REPLY' };
+    }
     if (gmailCheck.text.includes('Correct the nested fixture query.')) {
       if (!requestCalls.some((part) => part.name === 'codemode'))
         return {
@@ -523,18 +542,25 @@ async function serve() {
   }
   if (outage === 'empty' || outage === 'corrected') {
     const createSession = integration.provider.createSession.bind(integration.provider);
-    integration.provider.createSession = async (...args) => ({
-      ...(await createSession(...args)),
-      ...(outage === 'empty'
-        ? { search: async () => ({ tools: {}, suggestions: [] }) }
-        : {
-            execute: async (_action: string, input: Record<string, unknown>) => {
-              if (typeof input.query !== 'string')
-                throw new Error('The mailbox query fields are invalid.');
-              return { messages: [] };
-            },
-          }),
-    });
+    integration.provider.createSession = async (...args) => {
+      const session = await createSession(...args);
+      return {
+        ...session,
+        search: async (query: string, signal?: AbortSignal) =>
+          outage === 'empty' || query === 'find Outlook messages'
+            ? { tools: {}, suggestions: [] }
+            : session.search(query, signal),
+        ...(outage === 'empty'
+          ? {}
+          : {
+              execute: async (_action: string, input: Record<string, unknown>) => {
+                if (typeof input.query !== 'string')
+                  throw new Error('The mailbox query fields are invalid.');
+                return { messages: [] };
+              },
+            }),
+      };
+    };
   }
   const checker = {
     id: 'scripted-checker',

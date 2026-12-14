@@ -1458,11 +1458,14 @@ export async function createDiscoveredConnections(
         [owner, connectionId ?? null],
       )
     ).rows;
+    let usable = false;
     const accounts = await Promise.all(
       rows.map(async (row) => {
+        const accountMatch = score(row.service) || score(row.name) || score(row.display_name ?? '');
         const paths = await Promise.all(
           row.paths.map(async (path) => {
-            if (path.kind !== 'mcp')
+            if (path.kind !== 'mcp') {
+              if (connectionId || accountMatch) usable = true;
               return {
                 id: path.id,
                 kind: path.kind,
@@ -1479,10 +1482,9 @@ export async function createDiscoveredConnections(
                     ? { readCheck: { argv: path.testArgv } }
                     : {}),
               };
+            }
             try {
               const { tools: available, instructions } = await catalog(row, path, signal);
-              const accountMatch =
-                score(row.service) || score(row.name) || score(row.display_name ?? '');
               const matching = available
                 .map((tool) => ({ tool, score: score(`${tool.name} ${tool.description ?? ''}`) }))
                 .filter((entry) => entry.score)
@@ -1490,6 +1492,7 @@ export async function createDiscoveredConnections(
                 .map(({ tool }) => tool);
               const tools =
                 matching.length || !connectionId || !accountMatch ? matching : available;
+              if (tools.length || (accountMatch && available.length)) usable = true;
               return {
                 id: path.id,
                 kind: path.kind,
@@ -1524,7 +1527,7 @@ export async function createDiscoveredConnections(
         };
       }),
     );
-    return { accounts };
+    return { accounts, usable };
   }
   async function servers(): Promise<ConnectedMcpServer[]> {
     const rows = (

@@ -277,6 +277,8 @@ export class ScheduledAppReadResult {
   constructor(
     readonly scope: string,
     readonly value: unknown,
+    readonly recoveryScopes: string[] = [scope],
+    readonly providesData = true,
   ) {}
 }
 export const scheduledReadRetryDelayMinMs = 15_000;

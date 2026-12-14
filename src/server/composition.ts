@@ -3084,8 +3084,9 @@ async function initializeApplication(
         const origin = await turnOrigin(turn.turnId);
         const readWork = origin?.source === 'user' ? 'read' : 'background';
         const scheduled = origin?.source === 'schedule';
-        const scope =
-          action === 'SEARCH_TOOLS'
+        const scope = !scheduled
+          ? ''
+          : action === 'SEARCH_TOOLS'
             ? 'catalog'
             : isLocalFilesAction(action)
               ? 'local-files'
@@ -3186,7 +3187,9 @@ async function initializeApplication(
           const unavailable = (result as { unavailable?: string })?.unavailable;
           if (scheduled && unavailable)
             throw scheduledFailure(new Error(unavailable), scope, 'not_run');
-          return result;
+          return scheduled && !(result as { schemaError?: string })?.schemaError
+            ? new ScheduledAppReadResult(scope, result, [scope], false)
+            : result;
         }
         if (isLocalFilesAction(action) && localFiles.available && !(await localFiles.enabled())) {
           await localFiles.assertStartedByOwner(turn);
@@ -3310,7 +3313,7 @@ async function initializeApplication(
           prepareConfirmation: confirmationSession.prepareConfirmation,
         });
         return scheduled && !verdict.confirm && verdict.basis.kind === 'read'
-          ? new ScheduledAppReadResult(scope, result)
+          ? new ScheduledAppReadResult(scope, result, [scope, 'catalog'])
           : result;
       },
     });
