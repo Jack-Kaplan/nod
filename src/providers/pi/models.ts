@@ -1276,12 +1276,14 @@ export async function createPiModelRuntime(
     readAudio,
     reportCacheUsage,
     sharedSystemPrompt,
+    helperContext,
     automatic = false,
   }: {
     trace?: (call: PiModelCall) => void;
     readAudio?: AgentSessionOptions['readAudio'];
     reportCacheUsage?: (usage: ProviderUsageEvent) => void;
     sharedSystemPrompt?: string;
+    helperContext?: () => string | undefined;
     automatic?: boolean;
   } = {},
 ) {
@@ -1587,10 +1589,10 @@ export async function createPiModelRuntime(
           target.compat?.supportsExplicitPromptCacheMode &&
           Array.isArray(body.input)
         ) {
-          body.input = openAiCache(body.input, prefixes);
+          body.input = openAiCache(body.input, prefixes, helperContext?.());
         }
         if (caching && hasApi(target, 'anthropic-messages'))
-          anthropicCache(body, prefixes[0], sharedSystemPrompt);
+          anthropicCache(body, prefixes[0], sharedSystemPrompt, helperContext?.());
 
         const prepared = audio?.active
           ? await audio.payload(body, options?.signal ?? AbortSignal.timeout(120000))
@@ -1598,7 +1600,12 @@ export async function createPiModelRuntime(
         try {
           settleBudget = await access.reserve?.(() => {
             const prices = target.cost;
-            return boundedPrice(prices)
+            const free =
+              access.definition.choice.ownerPricing === 'free' &&
+              target.provider === 'compatible' &&
+              target.id === access.definition.choice.id &&
+              target.baseUrl === access.definition.spec.baseUrl;
+            return boundedPrice(prices, free)
               ? (Buffer.byteLength(JSON.stringify(prepared)) *
                   Math.max(prices.input * 2, prices.cacheWrite, prices.cacheRead) +
                   requestedOutput(prepared, output) * prices.output) /
