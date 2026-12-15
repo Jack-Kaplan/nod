@@ -4653,6 +4653,235 @@ test('scheduled app read failure and empty search tracking handle fallbacks, plu
       assert.match(otherApp.result.error ?? '', /Choose an account using connectionId/);
     },
   );
+
+  await t.test(
+    'a failed MCP tool call clears on retry and shares its key with CONNECTED_MCP_CALL',
+    async () => {
+      const linearConnectionId = randomUUID();
+      const linearPathId = randomUUID();
+      const notionConnectionId = randomUUID();
+      const notionPathId = randomUUID();
+      const mcpServers = [
+        {
+          connectionId: linearConnectionId,
+          pathId: linearPathId,
+          service: 'linear',
+          name: 'Linear',
+          accountName: 'Synthetic Linear',
+          tools: [
+            {
+              name: 'list_issues',
+              description: 'List synthetic issues.',
+              inputSchema: { type: 'object', properties: {} },
+            },
+          ],
+        },
+        {
+          connectionId: notionConnectionId,
+          pathId: notionPathId,
+          service: 'notion',
+          name: 'Notion',
+          accountName: 'Synthetic Notion',
+          tools: [
+            {
+              name: 'search',
+              description: 'Search synthetic pages.',
+              inputSchema: { type: 'object', properties: {} },
+            },
+          ],
+        },
+      ];
+
+      let linearAttempts = 0;
+      const retriedQuiet = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'mcp__linear__list_issues', {}),
+            /Transient Linear MCP error/,
+          );
+          await call(tools, 'mcp__linear__list_issues', {});
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          mcpServers,
+          integration: async () => {
+            linearAttempts++;
+            if (linearAttempts === 1)
+              throw new ScheduledAppReadError('Transient Linear MCP error.', 'unknown');
+            return { issues: [] };
+          },
+        },
+      );
+      assert.equal(linearAttempts, 2);
+      assert.equal(retriedQuiet.result.status, 'succeeded');
+      assert.deepEqual(retriedQuiet.replies, []);
+
+      let crossAttempts = 0;
+      const crossKeyRecovered = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'mcp__linear__list_issues', {}),
+            /Transient Linear MCP error/,
+          );
+          await call(tools, 'apps', {
+            action: 'CONNECTED_MCP_CALL',
+            args: {
+              connectionId: linearConnectionId,
+              pathId: linearPathId,
+              tool: 'list_issues',
+              input: {},
+            },
+          });
+          await call(tools, 'send_message', {
+            text: 'Linear watch: 1 issue ready.',
+            intent: 'final',
+          });
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          mcpServers,
+          integration: async () => {
+            crossAttempts++;
+            if (crossAttempts === 1)
+              throw new ScheduledAppReadError('Transient Linear MCP error.', 'unknown');
+            return { issues: [{ id: 'SYN-1' }] };
+          },
+        },
+      );
+      assert.equal(crossKeyRecovered.result.status, 'succeeded');
+      assert.deepEqual(crossKeyRecovered.replies, ['Linear watch: 1 issue ready.']);
+
+      const differentServer = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'mcp__linear__list_issues', {}),
+            /Linear MCP unavailable/,
+          );
+          await call(tools, 'mcp__notion__search', {});
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          mcpServers,
+          integration: async (_action, args) => {
+            if (args.connectionId === linearConnectionId)
+              throw new ScheduledAppReadError('Linear MCP unavailable.', 'unknown');
+            return { results: [] };
+          },
+        },
+      );
+      assert.equal(differentServer.result.status, 'failed');
+      assert.match(differentServer.result.error ?? '', /Linear MCP unavailable/);
+    },
+  );
+
+  await t.test(
+    'a failed SEARCH_TOOLS call clears when a later search or app read succeeds',
+    async () => {
+      let searchAttempts = 0;
+      const retriedSearchAndRead = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'apps', { action: 'SEARCH_TOOLS', args: { query: '' } }),
+            /Invalid search query/,
+          );
+          await call(tools, 'apps', { action: 'SEARCH_TOOLS', args: { query: 'gmail' } });
+          await call(tools, 'apps', { action: 'GMAIL_FETCH_EMAILS', args: {} });
+          await call(tools, 'send_message', {
+            text: 'Morning inbox: 2 messages.',
+            intent: 'final',
+          });
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          integration: async (action) => {
+            if (action === 'SEARCH_TOOLS') {
+              searchAttempts++;
+              if (searchAttempts === 1)
+                throw new ScheduledAppReadError('Invalid search query.', 'unknown');
+              return { tools: { GMAIL_FETCH_EMAILS: {} } };
+            }
+            return { messages: [{ id: 'm1' }, { id: 'm2' }] };
+          },
+        },
+      );
+      assert.equal(searchAttempts, 2);
+      assert.equal(retriedSearchAndRead.result.status, 'succeeded');
+      assert.deepEqual(retriedSearchAndRead.replies, ['Morning inbox: 2 messages.']);
+
+      const directReadRecovery = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'apps', { action: 'SEARCH_TOOLS', args: { query: 'gmail' } }),
+            /Transient search failure/,
+          );
+          await call(tools, 'apps', { action: 'GMAIL_FETCH_EMAILS', args: {} });
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          integration: async (action) => {
+            if (action === 'SEARCH_TOOLS')
+              throw new ScheduledAppReadError('Transient search failure.', 'connection_service');
+            return { messages: [] };
+          },
+        },
+      );
+      assert.equal(directReadRecovery.result.status, 'succeeded');
+      assert.deepEqual(directReadRecovery.replies, []);
+
+      const searchDoesNotClearAppFailure = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'apps', { action: 'GMAIL_FETCH_EMAILS', args: {} }),
+            /Upstream Gmail 500/,
+          );
+          await call(tools, 'apps', { action: 'SEARCH_TOOLS', args: { query: 'gmail' } });
+          await assert.rejects(
+            () =>
+              call(tools, 'send_message', {
+                text: 'Could not read Gmail.',
+                intent: 'final',
+                scheduleCompleted: true,
+              }),
+            /scheduleCompleted is only for a final result/,
+          );
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          integration: async (action) => {
+            if (action === 'GMAIL_FETCH_EMAILS')
+              throw new ScheduledAppReadError('Upstream Gmail 500.', 'unknown');
+            return { tools: { GMAIL_FETCH_EMAILS: {} } };
+          },
+        },
+      );
+      assert.equal(searchDoesNotClearAppFailure.result.status, 'failed');
+      assert.match(searchDoesNotClearAppFailure.result.error ?? '', /Upstream Gmail 500/);
+    },
+  );
 });
 
 describe('memory evidence resend', () => {

@@ -425,23 +425,44 @@ export function createAgentRuntime(dependencies: {
       'task',
       'bot',
     ]);
+    const mcpServers = new Map(
+      mcpNamespaces(context.mcpServers ?? []).map(({ server, namespace }) => [namespace, server]),
+    );
+    const mcpServersByPath = new Map(
+      (context.mcpServers ?? []).map((server) => [server.pathId, server]),
+    );
     const appAction = (name: string, params: unknown) =>
       name === 'apps' && typeof (params as { action?: unknown } | null)?.action === 'string'
         ? (params as { action: string }).action
         : undefined;
-    const scheduledAppKey = (name: string, params: unknown) => {
+    const scheduledAppKey = (name: string, params: unknown): string | undefined => {
+      if (name.startsWith('mcp__')) {
+        const namespace = name.split('__')[1] ?? '';
+        const connectionId = mcpServers.get(namespace)?.connectionId;
+        return connectionId
+          ? `connected:${connectionId}`
+          : namespace
+            ? `mcp:${namespace}`
+            : 'connected_mcp_call';
+      }
+      if (name === 'files') return 'local_files';
       const invoked = appAction(name, params);
-      if (!invoked) return '__other__';
+      if (!invoked) return undefined;
       if (invoked === 'SEARCH_TOOLS') return '__search__';
-      const args = (params as { args?: { connectionId?: unknown } } | null)?.args;
+      const args = (params as { args?: { connectionId?: unknown; pathId?: unknown } } | null)?.args;
       if (
         invoked === 'CONNECTED_HTTP' ||
         invoked === 'CONNECTED_MCP_CALL' ||
         invoked === 'CONNECTED_CLI'
-      )
-        return typeof args?.connectionId === 'string' && args.connectionId
-          ? `connected:${args.connectionId}`
-          : invoked.toLowerCase();
+      ) {
+        const connectionId =
+          typeof args?.connectionId === 'string' && args.connectionId
+            ? args.connectionId
+            : invoked === 'CONNECTED_MCP_CALL' && typeof args?.pathId === 'string'
+              ? mcpServersByPath.get(args.pathId)?.connectionId
+              : undefined;
+        return connectionId ? `connected:${connectionId}` : invoked.toLowerCase();
+      }
       if (invoked.startsWith('LOCAL_FILES_')) return 'local_files';
       const apps = context.connectedApps ?? [];
       const byConnection =
@@ -690,12 +711,6 @@ export function createAgentRuntime(dependencies: {
       if (stopped || status !== 'succeeded') throw new Error('This execution segment has stopped.');
       if (finalDelivered) throw new Error('The final answer is already delivered.');
     };
-    const servers = new Map(
-      mcpNamespaces(context.mcpServers ?? []).map(({ server, namespace }) => [
-        namespace,
-        server.name,
-      ]),
-    );
     const computerApps = new Map<string, string>();
     const refSnapshot = (ref: unknown) => /^@?([^:\s]+):/.exec(String(ref ?? ''))?.[1];
     const learnComputerApps = (params: unknown, output: unknown) => {
@@ -717,7 +732,7 @@ export function createAgentRuntime(dependencies: {
           computerApps.set(`ref:${snapshot}`, app);
     };
     const appName = (name: string, params: unknown) => {
-      if (name.startsWith('mcp__')) return servers.get(name.split('__')[1]);
+      if (name.startsWith('mcp__')) return mcpServers.get(name.split('__')[1] ?? '')?.name;
       if (name === 'files') return 'local files';
       if (name === 'computer') {
         const { pid, bundle, ref } = (params ?? {}) as Record<string, unknown>;
@@ -921,16 +936,19 @@ export function createAgentRuntime(dependencies: {
               : undefined;
           const invokedAppAction = appAction(name, params);
           if (typeof emptySearchReason === 'string') {
+            scheduledReadFailures.delete('__search__');
             scheduledEmptySearch ??= emptySearchReason;
             hadScheduledFailure = true;
-          } else if (
-            !notice &&
-            !nonFallbackTools.has(name) &&
-            invokedAppAction !== 'SEARCH_TOOLS'
-          ) {
-            if (name === 'apps') {
+          } else if (invokedAppAction === 'SEARCH_TOOLS') {
+            if (!notice) scheduledReadFailures.delete('__search__');
+          } else if (!notice && !nonFallbackTools.has(name)) {
+            const key = scheduledAppKey(name, params);
+            if (key) {
               scheduledAppReadSucceeded = true;
-              scheduledReadFailures.delete(scheduledAppKey(name, params));
+              scheduledReadFailures.delete(key);
+              scheduledReadFailures.delete('__search__');
+            } else {
+              scheduledReadFailures.delete(`tool:${name}`);
             }
             fallbackToolSucceeded = true;
             if (scheduledReadFailures.size > 0) fallbackAfterReadFailure = true;
@@ -1056,7 +1074,7 @@ export function createAgentRuntime(dependencies: {
               : {}),
           });
           if (!signal.aborted && error instanceof ScheduledAppReadError) {
-            scheduledReadFailures.set(scheduledAppKey(name, params), {
+            scheduledReadFailures.set(scheduledAppKey(name, params) ?? `tool:${name}`, {
               error: failure,
               failure: error.failure,
             });
