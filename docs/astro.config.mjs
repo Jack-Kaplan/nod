@@ -72,10 +72,24 @@ export default defineConfig({
       features: { smartPunctuation: false },
     }),
   },
-  vite: { server: { fs: { allow: ['.', '../public/fonts', '../public/logos', '../src/apps'] } } },
+  vite: {
+    server: {
+      fs: {
+        allow: [
+          '.',
+          '../public/fonts',
+          '../public/logos',
+          '../src/apps',
+          '../src/web/theme.css',
+          '../src/web/lib/clay',
+          '../src/web/components/icon-drawings.ts',
+        ],
+      },
+    },
+  },
   integrations: [
     sitemap({
-      filter: (page) => !/\/docs\/(next|open)\/$/.test(page),
+      filter: (page) => !/\/docs\/(next|open|previews)\/$/.test(page),
       customPages: [`${site}/`],
     }),
     mermaid({

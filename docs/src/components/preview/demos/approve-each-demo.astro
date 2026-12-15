@@ -1,0 +1,40 @@
+---
+import TeamDemo from './team-demo.astro';
+import type { PreviewScript } from '../script';
+
+const script: PreviewScript = {
+  loop: true,
+  restartAfter: 5000,
+  steps: [
+    { type: 'send', text: 'Send the first emails to the founders you found.' },
+    { type: 'work', step: 'Preparing 12 emails', chat: 'scout', sub: 'Preparing…' },
+    { type: 'pause', ms: 2600 },
+    {
+      type: 'reply',
+      text: 'The **12 emails** are ready. Each one goes from your Gmail.',
+      chat: 'scout',
+      sub: 'Waiting for your OK',
+      choices: { title: 'Send all 12 emails?', options: ['Send all 12', 'Not now'] },
+    },
+    { type: 'pause', ms: 1800 },
+    { type: 'choose', index: 0 },
+    { type: 'work', step: 'Sending emails', chat: 'scout', sub: 'Sending…' },
+    { type: 'pause', ms: 2600 },
+    {
+      type: 'reply',
+      text: 'Sent **12 emails**. I’ll tell you when someone replies.',
+      chat: 'scout',
+      sub: '12 emails sent',
+    },
+  ],
+};
+---
+
+<TeamDemo
+  chat="scout"
+  script={script}
+  focus={{ x: 330, y: -24, width: 880, height: 474, zoom: 1.4, rounded: true }}
+  class={Astro.props.class}
+  subs={{ quill: 'Waiting for your OK' }}
+  label="Scout's chat: Scout asks before sending 12 emails, and sends them when you approve. Quill's request in its own chat still waits for your OK."
+/>
