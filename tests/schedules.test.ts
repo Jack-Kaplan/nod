@@ -4133,6 +4133,12 @@ test(
         id uuid PRIMARY KEY, turn_id uuid NOT NULL REFERENCES turns(id), type text NOT NULL,
         summary text NOT NULL, detail text, created_at timestamptz NOT NULL DEFAULT now()
       );
+      CREATE TABLE approvals (
+        id uuid PRIMARY KEY, owner_id text NOT NULL, thread_id uuid NOT NULL REFERENCES threads(id),
+        turn_id uuid NOT NULL REFERENCES turns(id), action text NOT NULL, args jsonb NOT NULL DEFAULT '{}',
+        status text NOT NULL DEFAULT 'pending', execution_turn_id uuid REFERENCES turns(id),
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
       CREATE TABLE messages (
         id uuid PRIMARY KEY, owner_id text NOT NULL, thread_id uuid NOT NULL REFERENCES threads(id),
         turn_id uuid REFERENCES turns(id), reply_to_message_id uuid REFERENCES messages(id),
