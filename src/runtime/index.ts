@@ -59,7 +59,7 @@ import {
 import { untrustedBlock } from '../shared/untrusted.ts';
 import { shorten } from '../shared/text.ts';
 import { currentUserTime, localResultTimes } from './time-context.ts';
-import { connectedTools, mcpNamespaces, nodTools, normalizePresentationInput } from './tools.ts';
+import { connectedTools, mcpToolNames, nodTools, normalizePresentationInput } from './tools.ts';
 import type { ReplyDelivery, Turn } from './turn.ts';
 import type { ExecutionScope, WorkspaceCommandRecord } from '../shared/execution.ts';
 import type { MemoryBrief } from '../ports/memory-recall.ts';
@@ -425,8 +425,10 @@ export function createAgentRuntime(dependencies: {
       'task',
       'bot',
     ]);
-    const mcpServers = new Map(
-      mcpNamespaces(context.mcpServers ?? []).map(({ server, namespace }) => [namespace, server]),
+    const mcpServersByTool = new Map(
+      mcpToolNames(context.mcpServers ?? []).flatMap(({ server, tools }) =>
+        tools.map(({ name }) => [name, server] as const),
+      ),
     );
     const mcpServersByPath = new Map(
       (context.mcpServers ?? []).map((server) => [server.pathId, server]),
@@ -437,13 +439,8 @@ export function createAgentRuntime(dependencies: {
         : undefined;
     const scheduledAppKey = (name: string, params: unknown): string | undefined => {
       if (name.startsWith('mcp__')) {
-        const namespace = name.split('__')[1] ?? '';
-        const connectionId = mcpServers.get(namespace)?.connectionId;
-        return connectionId
-          ? `connected:${connectionId}`
-          : namespace
-            ? `mcp:${namespace}`
-            : 'connected_mcp_call';
+        const connectionId = mcpServersByTool.get(name)?.connectionId;
+        return connectionId ? `connected:${connectionId}` : `mcp:${name}`;
       }
       if (name === 'files') return 'local_files';
       const invoked = appAction(name, params);
@@ -732,7 +729,7 @@ export function createAgentRuntime(dependencies: {
           computerApps.set(`ref:${snapshot}`, app);
     };
     const appName = (name: string, params: unknown) => {
-      if (name.startsWith('mcp__')) return mcpServers.get(name.split('__')[1] ?? '')?.name;
+      if (name.startsWith('mcp__')) return mcpServersByTool.get(name)?.name;
       if (name === 'files') return 'local files';
       if (name === 'computer') {
         const { pid, bundle, ref } = (params ?? {}) as Record<string, unknown>;

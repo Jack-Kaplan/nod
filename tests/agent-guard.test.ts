@@ -4783,6 +4783,109 @@ test('scheduled app read failure and empty search tracking handle fallbacks, plu
       );
       assert.equal(differentServer.result.status, 'failed');
       assert.match(differentServer.result.error ?? '', /Linear MCP unavailable/);
+
+      const billingConnectionId = randomUUID();
+      const billingPathId = randomUUID();
+      const coreConnectionId = randomUUID();
+      const corePathId = randomUUID();
+      const billingServer = {
+        connectionId: billingConnectionId,
+        pathId: billingPathId,
+        service: 'Amazon Web Services Billing',
+        name: 'AWS Billing',
+        accountName: 'Synthetic AWS Billing',
+        tools: [
+          {
+            name: 'get_bill',
+            description: 'Get synthetic bill.',
+            inputSchema: { type: 'object', properties: {} },
+          },
+        ],
+      };
+      const coreServer = {
+        connectionId: coreConnectionId,
+        pathId: corePathId,
+        service: 'Amazon Web Services',
+        name: 'AWS Core',
+        accountName: 'Synthetic AWS Core',
+        tools: [
+          {
+            name: 'list_hosts',
+            description: 'List synthetic hosts.',
+            inputSchema: { type: 'object', properties: {} },
+          },
+        ],
+      };
+
+      const billingSites: Array<string | undefined> = [];
+      let billingAttempts = 0;
+      const trailingUnderscoreRecovered = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'mcp__amazon_web_services___get_bill', {}),
+            /Transient AWS Billing error/,
+          );
+          await call(tools, 'apps', {
+            action: 'CONNECTED_MCP_CALL',
+            args: {
+              connectionId: billingConnectionId,
+              pathId: billingPathId,
+              tool: 'get_bill',
+              input: {},
+            },
+          });
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          mcpServers: [billingServer],
+          emit: async (kind, _label, detail) => {
+            if (kind === 'tool_start') billingSites.push(detail?.site as string | undefined);
+          },
+          integration: async () => {
+            billingAttempts++;
+            if (billingAttempts === 1)
+              throw new ScheduledAppReadError('Transient AWS Billing error.', 'unknown');
+            return { total: 42 };
+          },
+        },
+      );
+      assert.equal(billingAttempts, 2);
+      assert.equal(trailingUnderscoreRecovered.result.status, 'succeeded');
+      assert.equal(billingSites[0], 'AWS Billing');
+
+      const collisionSites: Array<string | undefined> = [];
+      const trailingUnderscoreIsolated = await fixture(
+        async (tools, emit) => {
+          await assert.rejects(
+            () => call(tools, 'mcp__amazon_web_services___get_bill', {}),
+            /AWS Billing MCP unavailable/,
+          );
+          await call(tools, 'mcp__amazon_web_services__list_hosts', {});
+          emit({ type: 'message_start' });
+          emit({ type: 'final', text: '' });
+          emit({ type: 'message_end', status: 'succeeded' });
+        },
+        {
+          background: true,
+          scheduledRun: true,
+          mcpServers: [billingServer, coreServer],
+          emit: async (kind, _label, detail) => {
+            if (kind === 'tool_start') collisionSites.push(detail?.site as string | undefined);
+          },
+          integration: async (_action, args) => {
+            if (args.connectionId === billingConnectionId)
+              throw new ScheduledAppReadError('AWS Billing MCP unavailable.', 'unknown');
+            return { hosts: [] };
+          },
+        },
+      );
+      assert.equal(trailingUnderscoreIsolated.result.status, 'failed');
+      assert.match(trailingUnderscoreIsolated.result.error ?? '', /AWS Billing MCP unavailable/);
+      assert.deepEqual(collisionSites, ['AWS Billing', 'AWS Core']);
     },
   );
 
