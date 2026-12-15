@@ -65,7 +65,7 @@ const declinedQuietRunSql = `(u.status='succeeded' AND u.error IS NULL AND r.obs
     WHERE st.owner_id=r.owner_id AND (st.id=r.turn_id OR st.session_id=r.turn_id) AND sm.role='assistant'
       AND NOT EXISTS (
         SELECT 1 FROM approvals ca
-        WHERE ca.confirmation_message_id=sm.id AND ca.owner_id=sm.owner_id
+        WHERE ca.confirmation_message_id=sm.id AND ca.owner_id=sm.owner_id AND ca.status='declined'
       )
   ))`;
 const runColumns = `r.id,r.schedule_id AS "scheduleId",r.title,r.turn_id AS "turnId",

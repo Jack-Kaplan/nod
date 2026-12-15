@@ -2947,6 +2947,23 @@ test(
             assert.equal(declinedRun.error, 'Action declined by owner.');
             assert.equal(declinedRun.quiet, false);
 
+            const approvedMessageId = randomUUID();
+            await db.pool.query(
+              "INSERT INTO messages(id,owner_id,thread_id,turn_id,role,text) VALUES($1,'local-development',$2,$3,'assistant','Approve earlier synthetic CRM action?')",
+              [approvedMessageId, threadId, runTurnId],
+            );
+            await db.pool.query(
+              "INSERT INTO approvals(id,owner_id,thread_id,turn_id,action,args,status,confirmation_message_id) VALUES($1,'local-development',$2,$3,'CONNECTED_MCP_CALL','{}','approved',$4)",
+              [randomUUID(), threadId, runTurnId, approvedMessageId],
+            );
+            const approvedThenDeclinedRun = (await runs(schedule.id))[0];
+            assert.equal(approvedThenDeclinedRun.status, 'succeeded');
+            assert.equal(approvedThenDeclinedRun.error, null);
+
+            await db.pool.query('DELETE FROM approvals WHERE confirmation_message_id=$1', [
+              approvedMessageId,
+            ]);
+            await db.pool.query('DELETE FROM messages WHERE id=$1', [approvedMessageId]);
             await db.pool.query('UPDATE turns SET outside_action_at=$2 WHERE id=$1', [
               runTurnId,
               t1,
