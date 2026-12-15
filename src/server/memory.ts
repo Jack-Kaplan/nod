@@ -320,7 +320,7 @@ export function createMemoryService(options: {
       },
       { allowDisabled: true, chat, client },
     );
-    if (input.clear || input.enabled === false) await clearMaintenanceFailure(client);
+    if (input.enabled === false || (input.clear && !chat)) await clearMaintenanceFailure(client);
     captureSettingChanges(capture, 'agent', result.before, result.after, {
       enabled: 'memory_enabled',
     });

@@ -307,6 +307,7 @@ export function createMemoryLearning(options: {
       const { failed } = await reflectBatches();
       if (!failed) await options.memory.clearMaintenanceFailure();
     } catch (error) {
+      if (!(await options.memory.enabled())) return;
       logFailure('memory_maintenance_failed', error);
       await options.memory.recordMaintenanceFailure(error).catch((recordError) => {
         logFailure('memory_maintenance_record_failed', recordError);
