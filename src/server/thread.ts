@@ -172,6 +172,13 @@ async function cardMap(
 
 const running = new Map<string, AbortController>();
 const runningFences = new Map<string, { fenceToken: number; markLeaseLost: () => void }>();
+const streamedTurns = new Set<string>();
+export function turnStreamedReply(turnId: string): boolean {
+  return streamedTurns.has(turnId);
+}
+export function runningTurnFence(turnId: string): number | undefined {
+  return runningFences.get(turnId)?.fenceToken;
+}
 const inflight = new Set<Promise<void>>();
 let stopping = false;
 let nextStop = new AbortController();
@@ -216,11 +223,22 @@ function scheduleDelayedWake(threadId: string, startAfter: Date) {
 export type TurnSource = 'user' | 'schedule' | 'event' | 'resume' | 'task';
 export const ownerStarted = (turn = 'u') => `${turn}.source IN ('user','task','resume')`;
 export interface TurnRef {
+  scheduledRun?: boolean;
   threadId: string;
   turnId: string;
   browserId?: string;
   taskMessageId?: string;
   chat?: string | null;
+  workspaceDir?: string;
+}
+
+export function turnWorkspaceDir(
+  threadId: string,
+  botId?: string | null,
+  taskId?: string | null,
+): string {
+  const root = botId ? `/workspace/${threadId}/bots/${botId}` : `/workspace/${threadId}`;
+  return taskId ? `${root}/tasks/${taskId}` : root;
 }
 
 export async function turnChat(turnId?: string | null, database: Pool | PoolClient = pool) {
@@ -2274,7 +2292,7 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
       `WITH seen AS (SELECT max(started_at) AS at FROM turns
          WHERE owner_id=$1 AND thread_id=$2 AND session_id=$6 AND id<>$4),
        ${backgroundBoundarySql('$1', '$2', '$4')}
-       SELECT role,text,audio_caption AS "audioCaption",created_at AS "createdAt",reaction,attachments,presentation,answer_choices AS "answerChoices",unseen,turn_id AS "turnId" FROM (
+       SELECT id,role,text,audio_caption AS "audioCaption",created_at AS "createdAt",reaction,attachments,presentation,answer_choices AS "answerChoices",unseen,turn_id AS "turnId" FROM (
        SELECT m.role,m.text,m.audio_caption,m.created_at,m.id,m.reaction,m.attachments,m.presentation,m.answer_choices,m.turn_id,
        COALESCE(u.background AND m.created_at > COALESCE(seen.at,'-infinity'),false) AS unseen
        FROM messages m JOIN threads th ON th.id=m.thread_id CROSS JOIN seen CROSS JOIN boundary
@@ -2476,6 +2494,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       ? providerChannel
       : 'other') as 'web' | 'telegram' | 'whatsapp' | 'other',
     background: Boolean(turn.background),
+    chat: (turn.bot_id ? 'bot' : 'nod') as 'nod' | 'bot',
     ...model,
   };
   let outcome: Extract<AnalyticsEvent, { event: 'turn_completed' }>['properties']['outcome'] =
@@ -2795,6 +2814,12 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     await dependencies.startTurn?.(ref);
     const taskContext = await dependencies.taskContext?.(ref);
     if (taskContext?.messageId) ref.taskMessageId = taskContext.messageId;
+    const workspaceDir = turnWorkspaceDir(threadId, turn.bot_id, taskContext?.id);
+    ref.workspaceDir = workspaceDir;
+    const resolveWorkspacePath = (path: string) =>
+      path && !path.includes('\0') && !path.includes('\\')
+        ? posix.resolve(workspaceDir, path)
+        : path;
     const ownerTask = Boolean(taskContext) && ownerTaskSources.includes(turn.source);
     const tasks = await dependencies.taskLedger?.(threadId);
     const workspacePath = join(dataRoot, 'workspaces', threadId);
@@ -3123,7 +3148,8 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         });
       },
       delta: (text, streamId, done) => {
-        if (!signal.aborted && !turn.background && turn.channel === 'web')
+        if (!signal.aborted && !turn.background && turn.channel === 'web') {
+          if (text) streamedTurns.add(turnId);
           delta({
             ownerId,
             channel: turn.channel,
@@ -3134,6 +3160,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
             streamId,
             done,
           });
+        }
       },
       reactToMessage:
         reactToMessage &&
@@ -3149,24 +3176,20 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         dependencies.requestCredential(ref, input, admit),
       ),
       browserStep: fenced(
-        (request: BrowserStep, admit?: (asks: boolean, read?: boolean) => Promise<void>) =>
-          dependencies.browserStep(
+        (request: BrowserStep, admit?: (asks: boolean, read?: boolean) => Promise<void>) => {
+          if (request.step.action !== 'upload')
+            return dependencies.browserStep(ref, request, signal, admit);
+          const base = `/workspace/${threadId}`;
+          const targetPath = resolveWorkspacePath(request.step.path);
+          if (!targetPath.startsWith(base + '/'))
+            throw new Error(`Files must stay within the task workspace (${base}).`);
+          return dependencies.browserStep(
             ref,
-            request.step.action === 'upload' && taskContext
-              ? {
-                  ...request,
-                  step: {
-                    ...request.step,
-                    path: posix.resolve(
-                      `/workspace/${threadId}/tasks/${taskContext.id}`,
-                      request.step.path,
-                    ),
-                  },
-                }
-              : request,
+            { ...request, step: { ...request.step, path: posix.relative(base, targetPath) } },
             signal,
             admit,
-          ),
+          );
+        },
       ),
       ...(dependencies.requestPayment
         ? {
@@ -3244,7 +3267,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           const sourcePrompt =
             bound && burst.length > 1 && bound === burst.at(-1) ? initialPrompt : undefined;
           return dependencies.task!(
-            ref,
+            scheduledRun ? { ...ref, scheduledRun } : ref,
             input,
             bound,
             prior?.id,
@@ -3334,9 +3357,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       publish: async (path, name, target) => {
         const read = dependencies.readArtifact;
         if (!read) throw new Error('Workspace file delivery is unavailable.');
-        const targetPath = taskContext
-          ? posix.resolve(`/workspace/${threadId}/tasks/${taskContext.id}`, path)
-          : path;
+        const targetPath = resolveWorkspacePath(path);
         const resolved = artifacts.resolvePublication(threadId, targetPath, name, target);
         await ensureCurrent();
         const bytes = Buffer.from(
@@ -3358,27 +3379,19 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
             )
           );
         });
-        published.set(
-          posix.resolve(
-            `/workspace/${threadId}${taskContext ? `/tasks/${taskContext.id}` : ''}`,
-            path,
-          ),
-          artifact,
-        );
+        published.set(resolved.sourcePath, artifact);
         shared.push(artifact);
         return artifact;
       },
       readWorkspaceFile:
         dependencies.readArtifact &&
-        fenced((path, maxBytes) =>
-          dependencies.readArtifact!(
-            threadId,
-            taskContext
-              ? posix.resolve(`/workspace/${threadId}/tasks/${taskContext.id}`, path)
-              : path,
-            maxBytes,
-          ),
-        ),
+        fenced((path, maxBytes) => {
+          const base = `/workspace/${threadId}`;
+          const targetPath = resolveWorkspacePath(path);
+          if (!targetPath.startsWith(base + '/'))
+            throw new Error(`Files must stay within the task workspace (${base}).`);
+          return dependencies.readArtifact!(threadId, posix.relative(base, targetPath), maxBytes);
+        }),
       publishScreenshot: async (bytes, name) => {
         const fileName =
           name && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.png$/.test(name) ? name : 'screenshot.png';
@@ -3810,6 +3823,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       });
     running.delete(turnId);
     runningFences.delete(turnId);
+    streamedTurns.delete(turnId);
   }
 }
 

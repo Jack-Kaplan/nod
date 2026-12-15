@@ -224,10 +224,13 @@ import {
   reactToAssistantMessage,
   resumeAfterConnection,
   resumeAfterPayment,
+  runningTurnFence,
   startThreadWorkers,
   stopSignal,
   stopThreadWorkers,
   sweepTurns,
+  turnStreamedReply,
+  turnWorkspaceDir,
   withTurnLock,
   workOrigin,
   type TurnRef,
@@ -872,7 +875,7 @@ export function createDefaultAdapters(
   };
 }
 
-function appReadRefusal(error: unknown): { coded: boolean } | undefined {
+function appReadRefusal(error: unknown): { coded: boolean; status: 429 | 503 } | undefined {
   const refusal = z
     .object({
       upstreamStatus: z.number().optional(),
@@ -883,7 +886,7 @@ function appReadRefusal(error: unknown): { coded: boolean } | undefined {
   if (!refusal.success) return undefined;
   const status = refusal.data.upstreamStatus ?? refusal.data.status;
   if (status !== 429 && status !== 503) return undefined;
-  return { coded: connectionCode(refusal.data.code) !== undefined };
+  return { coded: connectionCode(refusal.data.code) !== undefined, status };
 }
 
 const devTools = developmentMode && !desktopMode;
@@ -1491,6 +1494,7 @@ async function initializeApplication(
   const bots = createBots({
     pool,
     ownerId,
+    analytics: captureAnalytics,
     offerThemes: (id) => {
       void admission.run(() => botThemes.offer(id));
     },
@@ -1679,8 +1683,30 @@ async function initializeApplication(
     admission,
     ownerId,
     provider: adapters.integrations,
-    readWorkspaceFile: (turn, path, maxBytes) =>
-      workspace.readArtifact(turn.threadId, path, maxBytes, 'attachment'),
+    readWorkspaceFile: async (turn, path, maxBytes) => {
+      if (!path || path.includes('\0') || path.includes('\\'))
+        return workspace.readArtifact(turn.threadId, path, maxBytes, 'attachment');
+      const root = `/workspace/${turn.threadId}`;
+      let base = turn.workspaceDir;
+      if (!base && !posix.isAbsolute(path)) {
+        const meta = (
+          await pool.query<{ bot_id: string | null; task_id: string | null }>(
+            'SELECT bot_id, task_id FROM turns WHERE id=$1 AND owner_id=$2',
+            [turn.turnId, ownerId],
+          )
+        ).rows[0];
+        base = turnWorkspaceDir(turn.threadId, meta?.bot_id, meta?.task_id);
+      }
+      const full = posix.resolve(base ?? root, path);
+      if (!full.startsWith(root + '/'))
+        throw new Error(`Files must stay within the task workspace (${root}).`);
+      return workspace.readArtifact(
+        turn.threadId,
+        posix.relative(root, full),
+        maxBytes,
+        'attachment',
+      );
+    },
     resumeConnection: resumeAfterConnection,
     writingStyle: {
       ...writingStyle,
@@ -1927,7 +1953,7 @@ async function initializeApplication(
             return withTurnLock(
               turnLock,
               async (locked) => {
-                await bots.remove(locked, thread.id, id);
+                await bots.remove(locked, thread.id, id, 'agent');
                 afterCommit(locked, refresh);
                 return { id, name: bot.name, deleted: true };
               },
@@ -1946,7 +1972,7 @@ async function initializeApplication(
                   turnLock,
                   async (locked) => {
                     if (action === 'NOD_bot_create') {
-                      const id = await bots.create(locked, botCreate.parse(args));
+                      const id = await bots.create(locked, botCreate.parse(args), 'chat');
                       afterCommit(locked, refresh);
                       return { id, name: (await bots.get(locked, id)).name };
                     }
@@ -2148,7 +2174,7 @@ async function initializeApplication(
       );
       return accounts.filter((account) => account !== undefined);
     },
-    search: async (account: AppAccount, query: string, signal: AbortSignal) => {
+    search: async (account: AppAccount, query: string, signal: AbortSignal, discovery = false) => {
       signal.throwIfAborted();
       if ((await integrations.binding(account.connectionId)) !== account.binding)
         throw new Error('This connected account changed.');
@@ -2160,6 +2186,7 @@ async function initializeApplication(
         signal,
         undefined,
         'background',
+        discovery,
       );
     },
     read: async (
@@ -2224,6 +2251,7 @@ async function initializeApplication(
           account,
           `${account.name} recent activity messages events tasks projects documents`,
           signal,
+          true,
         ),
     },
     telegram: async () =>
@@ -2386,7 +2414,20 @@ async function initializeApplication(
             : `\nReply with only JSON with one property, ${JSON.stringify(question.name)}. Its value must be one of: ${values}.`;
       }
       return trustCurator.configured
-        ? trustCurator.curate({ task: 'review', instructions, input, responseSchema }, signal)
+        ? trustCurator.curate(
+            {
+              task: 'review',
+              instructions,
+              input,
+              responseSchema,
+              varies: !question
+                ? 'action'
+                : question.name === 'readOnly'
+                  ? 'action.arguments'
+                  : undefined,
+            },
+            signal,
+          )
         : undefined;
     },
     ...(adapters.trustModel === 'decision' && adapters.trustDecisions
@@ -3083,18 +3124,23 @@ async function initializeApplication(
         const origin = await turnOrigin(turn.turnId);
         const readWork = origin?.source === 'user' ? 'read' : 'background';
         const scheduled = origin?.source === 'schedule';
-        const confirmScheduledReadRetryIsReadOnly = async (
+        const confirmReadRetryIsReadOnly = async (
           input: Record<string, unknown>,
           signal: AbortSignal,
+          requireSchema: boolean,
         ) => {
           if (action === 'SEARCH_TOOLS') return true;
+          const schema = integrations.toolSchema(action);
+          if (requireSchema && (!schema || Object.keys(schema).length === 0)) return false;
           try {
-            return await trust.readOnly(action, input, {}, signal);
+            return await trust.readOnly(action, input, schema ?? {}, signal);
           } catch (error) {
             if (signal.aborted) throw error;
             return false;
           }
         };
+        const turnAlreadyCommitted = async () =>
+          turnStreamedReply(turn.turnId) || (await turnStartedSideEffect(turn.turnId));
         const executeApp = async (
           input: Record<string, unknown>,
           binding: string | undefined,
@@ -3111,20 +3157,67 @@ async function initializeApplication(
               work,
             );
           } catch (error) {
+            const interactiveRefusal =
+              work === 'read' && action !== 'SEARCH_TOOLS' ? appReadRefusal(error) : undefined;
+            if (
+              interactiveRefusal &&
+              !interactiveRefusal.coded &&
+              !hasWorkspaceFiles(input) &&
+              !adapters.integrations.connectionBackoff?.() &&
+              !(await turnAlreadyCommitted()) &&
+              (await confirmReadRetryIsReadOnly(input, options.signal, true))
+            ) {
+              const retryMs = adapters.scheduledReadRetryDelayMs?.() ?? 350;
+              await awaitScheduledReadRetry(Math.min(retryMs, 2000), options.signal);
+              const fenceToken = runningTurnFence(turn.turnId);
+              if (fenceToken === undefined) throw error;
+              const verifyBeforeRetryDispatch = async () => {
+                if (adapters.integrations.connectionBackoff?.()) throw error;
+                await withTurnLock(
+                  { turnId: turn.turnId, signal: options.signal, fenceToken },
+                  async () => {
+                    if (await turnAlreadyCommitted()) throw error;
+                  },
+                );
+              };
+              await verifyBeforeRetryDispatch();
+              return integrations.execute(
+                ownerId,
+                action,
+                input,
+                turn,
+                options.signal,
+                binding,
+                work,
+                false,
+                verifyBeforeRetryDispatch,
+              );
+            }
             const refusal = scheduled && work === 'background' ? appReadRefusal(error) : undefined;
             if (!refusal) throw error;
             const unresolved = new ScheduledAppReadError(safeIntegrationFailure(error));
             if (
               !refusal.coded ||
-              (await turnStartedSideEffect(turn.turnId)) ||
-              !(await confirmScheduledReadRetryIsReadOnly(input, options.signal))
+              hasWorkspaceFiles(input) ||
+              (await turnAlreadyCommitted()) ||
+              !(await confirmReadRetryIsReadOnly(input, options.signal, false))
             )
               throw unresolved;
             await awaitScheduledReadRetry(
               adapters.scheduledReadRetryDelayMs?.() ?? randomScheduledReadRetryDelayMs(),
               options.signal,
             );
-            if (await turnStartedSideEffect(turn.turnId)) throw unresolved;
+            const scheduledFence = runningTurnFence(turn.turnId);
+            const verifyBeforeScheduledRetry = async () => {
+              if (scheduledFence === undefined) throw unresolved;
+              await withTurnLock(
+                { turnId: turn.turnId, signal: options.signal, fenceToken: scheduledFence },
+                async () => {
+                  if (await turnAlreadyCommitted()) throw unresolved;
+                },
+              );
+            };
+            await verifyBeforeScheduledRetry();
             try {
               return await integrations.execute(
                 ownerId,
@@ -3134,6 +3227,8 @@ async function initializeApplication(
                 options.signal,
                 binding,
                 'read',
+                false,
+                verifyBeforeScheduledRetry,
               );
             } catch (retried) {
               throw appReadRefusal(retried)
