@@ -2908,6 +2908,52 @@ test(
           );
         },
       );
+      await t.test(
+        'declined approval followed by a quiet resume turn reports cancelled unless an earlier outside action ran',
+        async () => {
+          const schedule = await create({ cron: '15 11 * * *' });
+          try {
+            const job = await jobFor(schedule.id);
+            await deliver([job]);
+            const runTurnId = (await runs(schedule.id))[0].turnId;
+            const threadRow = await db.pool.query('SELECT thread_id FROM turns WHERE id=$1', [
+              runTurnId,
+            ]);
+            const threadId = threadRow.rows[0].thread_id as string;
+            const t1 = new Date(Date.now() + 1_000);
+            const t2 = new Date(Date.now() + 2_000);
+            const resumeTurnId = randomUUID();
+            const approvalId = randomUUID();
+            await db.pool.query("UPDATE turns SET status='waiting',started_at=$2 WHERE id=$1", [
+              runTurnId,
+              t1,
+            ]);
+            await db.pool.query(
+              "INSERT INTO turns(id,owner_id,thread_id,session_id,parent_turn_id,source,prompt,status,background,created_at,started_at) VALUES($1,'local-development',$2,$3,$3,'resume','Declined; finish quietly.','succeeded',true,$4,$4)",
+              [resumeTurnId, threadId, runTurnId, t2],
+            );
+            await db.pool.query(
+              "INSERT INTO approvals(id,owner_id,thread_id,turn_id,action,args,status,execution_turn_id) VALUES($1,'local-development',$2,$3,'CONNECTED_MCP_CALL','{}','declined',$4)",
+              [approvalId, threadId, runTurnId, resumeTurnId],
+            );
+
+            const declinedRun = (await runs(schedule.id))[0];
+            assert.equal(declinedRun.status, 'cancelled');
+            assert.equal(declinedRun.error, 'Action declined by owner.');
+            assert.equal(declinedRun.quiet, false);
+
+            await db.pool.query('UPDATE turns SET outside_action_at=$2 WHERE id=$1', [
+              runTurnId,
+              t1,
+            ]);
+            const partialRun = (await runs(schedule.id))[0];
+            assert.equal(partialRun.status, 'succeeded');
+            assert.equal(partialRun.error, null);
+          } finally {
+            await request('DELETE', `/api/schedules/${schedule.id}`);
+          }
+        },
+      );
       await t.test('scheduled cache retention follows the actual recurring cadence', async () => {
         const before = clock;
         try {
