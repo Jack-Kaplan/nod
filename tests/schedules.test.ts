@@ -2924,17 +2924,22 @@ test(
             const t2 = new Date(Date.now() + 2_000);
             const resumeTurnId = randomUUID();
             const approvalId = randomUUID();
+            const questionMessageId = randomUUID();
             await db.pool.query("UPDATE turns SET status='waiting',started_at=$2 WHERE id=$1", [
               runTurnId,
               t1,
             ]);
             await db.pool.query(
+              "INSERT INTO messages(id,owner_id,thread_id,turn_id,role,text) VALUES($1,'local-development',$2,$3,'assistant','Approve synthetic CRM action?')",
+              [questionMessageId, threadId, runTurnId],
+            );
+            await db.pool.query(
               "INSERT INTO turns(id,owner_id,thread_id,session_id,parent_turn_id,source,prompt,status,background,created_at,started_at) VALUES($1,'local-development',$2,$3,$3,'resume','Declined; finish quietly.','succeeded',true,$4,$4)",
               [resumeTurnId, threadId, runTurnId, t2],
             );
             await db.pool.query(
-              "INSERT INTO approvals(id,owner_id,thread_id,turn_id,action,args,status,execution_turn_id) VALUES($1,'local-development',$2,$3,'CONNECTED_MCP_CALL','{}','declined',$4)",
-              [approvalId, threadId, runTurnId, resumeTurnId],
+              "INSERT INTO approvals(id,owner_id,thread_id,turn_id,action,args,status,confirmation_message_id,execution_turn_id) VALUES($1,'local-development',$2,$3,'CONNECTED_MCP_CALL','{}','declined',$4,$5)",
+              [approvalId, threadId, runTurnId, questionMessageId, resumeTurnId],
             );
 
             const declinedRun = (await runs(schedule.id))[0];
@@ -4136,7 +4141,8 @@ test(
       CREATE TABLE approvals (
         id uuid PRIMARY KEY, owner_id text NOT NULL, thread_id uuid NOT NULL REFERENCES threads(id),
         turn_id uuid NOT NULL REFERENCES turns(id), action text NOT NULL, args jsonb NOT NULL DEFAULT '{}',
-        status text NOT NULL DEFAULT 'pending', execution_turn_id uuid REFERENCES turns(id),
+        status text NOT NULL DEFAULT 'pending', confirmation_message_id uuid,
+        execution_turn_id uuid REFERENCES turns(id),
         created_at timestamptz NOT NULL DEFAULT now()
       );
       CREATE TABLE messages (
