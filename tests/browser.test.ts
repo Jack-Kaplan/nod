@@ -65,6 +65,7 @@ import {
 import { ownerBrowserCommand, stagedLoginBrowser } from './login-fixture.ts';
 import { fakeComputer, fakeWorkspace } from './runtime-fixtures.ts';
 import { accessCookie, accessKey } from '../src/server/access.ts';
+import { createDeviceSessions } from '../src/server/device-sessions.ts';
 import { withFailureLog } from '../src/ports/failure-log.ts';
 
 // Shared helpers
@@ -100,9 +101,11 @@ test(
     const { activeThread, initializeThreads, stopThreadWorkers } =
       await import('../src/server/thread.ts');
     const { dataRoot, ownerId, port, configuration } = await import('../src/server/config.ts');
+    const masterKey = await accessKey(dataRoot);
+    const deviceSessions = createDeviceSessions({ pool: db.pool, ownerId, masterKey });
     const headers = {
       host: `localhost:${port}`,
-      cookie: `${accessCookie(port)}=${await accessKey(dataRoot)}`,
+      cookie: `${accessCookie(port)}=${masterKey}`,
     };
     const capturedAt = '2026-09-25T12:00:00.000Z';
     let locked = false;
@@ -118,6 +121,7 @@ test(
     const typedLoginReads: Array<[string, number]> = [];
     const savedLogins: unknown[] = [];
     const app = await createApp({
+      deviceSessions,
       saveLogin: async (login) => {
         savedLogins.push(login);
       },
@@ -430,6 +434,62 @@ test(
         await reconnectViewClosed.promise;
         onView = undefined;
       }
+      await t.test('device revocation stops only its pending and active views', async (t) => {
+        const device = await deviceSessions.issue({});
+        const other = await deviceSessions.issue({});
+        const viewer = new AbortController();
+        const release = deferred();
+        t.after(() => {
+          release.resolve();
+          viewer.abort();
+          onView = undefined;
+        });
+        const open = (token: string) =>
+          app.inject({
+            url: `/api/browser-handoff/stream?turnId=${nextTurnId}&view=${randomUUID()}`,
+            headers: { host: headers.host, cookie: `${accessCookie(port)}=${token}` },
+            signal: viewer.signal,
+            payloadAsStream: true,
+          });
+        const expectDisconnect = () =>
+          assert.rejects(open(device.token), { code: 'LIGHT_ECONNRESET' });
+        const active = await open(device.token);
+        const unaffected = await open(other.token);
+        assert.equal(active.statusCode, 200);
+        assert.equal(unaffected.statusCode, 200);
+        const started = deferred<AbortSignal>();
+        onView = async function* (signal) {
+          started.resolve(signal);
+          await release.promise;
+          yield { image: Buffer.from('late-device-frame') };
+        };
+        const pending = expectDisconnect();
+        const viewing = await started.promise;
+        const verified = deferred();
+        const verify = deviceSessions.verify;
+        t.mock.method(deviceSessions, 'verify', async (token: string) => {
+          const session = await verify(token);
+          if (session?.id === device.id) {
+            verified.resolve();
+            await release.promise;
+          }
+          return session;
+        });
+        const authenticating = expectDisconnect();
+        await verified.promise;
+        const revoked = await app.inject({
+          method: 'DELETE',
+          url: `/api/devices/${device.id}`,
+          headers,
+        });
+        assert.equal(revoked.statusCode, 204);
+        assert.equal(viewing.aborted, true);
+        assert.equal(active.stream().destroyed, true);
+        assert.equal(unaffected.stream().destroyed, false);
+        release.resolve();
+        await Promise.all([pending, authenticating]);
+        assert.equal((await open(device.token)).statusCode, 401);
+      });
       const copyStarted = deferred();
       const copyRelease = deferred();
       onCopy = async () => {

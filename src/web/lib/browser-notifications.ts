@@ -66,7 +66,7 @@ export async function enableWebPush(ownerId: string, publicKey: string, showPrev
     method: 'PUT',
     body: JSON.stringify({
       ...serialized,
-      ...(showPreview !== undefined ? { showPreview } : {}),
+      ...(showPreview === false ? { showPreview } : {}),
     }),
   });
   try {

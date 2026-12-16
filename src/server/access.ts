@@ -7,6 +7,7 @@ import type { DeviceSessions } from './device-sessions.ts';
 declare module 'fastify' {
   interface FastifyRequest {
     deviceSessionId?: string;
+    remoteDesktop?: boolean;
   }
 }
 
@@ -56,6 +57,7 @@ export function registerLocalAccess(
 ) {
   if (!app.hasRequestDecorator('deviceSessionId'))
     app.decorateRequest('deviceSessionId', undefined);
+  if (!app.hasRequestDecorator('remoteDesktop')) app.decorateRequest('remoteDesktop', false);
   const desktop = access.desktop === true;
   const localHost = `127.0.0.1:${port}`;
   const localOrigin = `http://127.0.0.1:${port}`;
@@ -111,6 +113,7 @@ export function registerLocalAccess(
         const verified = await access.deviceSessions.verify(presented);
         if (!verified) return false;
         request.deviceSessionId = verified.id;
+        request.remoteDesktop = true;
         return true;
       }
       return matches(request.headers['x-nod-desktop-token']);

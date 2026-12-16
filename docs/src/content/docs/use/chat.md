@@ -245,7 +245,9 @@ Open the **Settings** page, then **Models** to choose the model Nod uses from yo
 
 On a wide screen, drag the sidebar's right edge to make it wider or narrower. Drag it all the way to the left to shrink it to a narrow rail of avatars and icons, and drag the rail's edge to the right to open it again. In the rail, rest the pointer on an avatar to see its name and latest message. Double-click the edge to return to the usual width. You can also Tab to the edge and use the arrow keys.
 
-On a phone or other narrow screen, select the sidebar button at the top left to slide the sidebar in over the chat. Going back also opens it: swipe right from the left edge on iPhone, or use Back on Android. A dot on the button means another chat has something new or needs you. Choose a chat or page to close the sidebar, or swipe it left, tap outside it or press Escape.
+On a phone or other narrow screen, select the sidebar button at the top left. You can also swipe right from the left edge on iPhone or use Back on Android. A dot on the button means another chat has something new or needs you.
+
+Select any chat or page to close the sidebar, including the current chat. When you tap a notification, Nod closes the sidebar and shows the message. To close the sidebar without a selection, swipe it left, tap outside it or press Escape.
 
 ## Desktop shortcuts
 

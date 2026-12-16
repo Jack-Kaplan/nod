@@ -666,8 +666,7 @@ export interface AssistantMessageNotice {
   botId: string | null;
   text: string;
   attachments?: Array<{ name?: string | null }>;
-  answerChoices?: unknown;
-  presentation?: { type?: string } | null;
+  answerChoices?: AnswerChoices;
   turnId?: string | null;
   streamId?: string | null;
 }
@@ -765,7 +764,6 @@ export async function insertAssistantMessage(
       text,
       attachments,
       answerChoices: choices,
-      presentation: visual ?? null,
       turnId: turn.turnId,
       streamId: streamId ?? null,
     });

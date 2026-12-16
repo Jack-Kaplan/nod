@@ -5,23 +5,11 @@ import type { WebPushResult, WebPushSender } from '../ports/web-push.ts';
 import type { PushConfigResponse, PushSubscriptionInput } from '../shared/devices.ts';
 import { assistantNotificationPreview, isQuietTime } from '../shared/notification-preview.mjs';
 import { logFailure } from './failure-log.ts';
+import { lockKey } from './locks.ts';
 import type { PresenceTracker } from './presence.ts';
-import { redactSecretText } from './redaction.ts';
+import type { AssistantMessageNotice } from './thread.ts';
 import { transaction } from './transaction.ts';
 import { openVaultValue, sealVaultValue } from './vault-crypto.ts';
-
-export interface AssistantPushEvent {
-  ownerId: string;
-  threadId: string;
-  messageId: string;
-  botId: string | null;
-  text: string;
-  attachments?: Array<{ name?: string | null }>;
-  answerChoices?: unknown;
-  presentation?: { type?: string } | null;
-  turnId?: string | null;
-  streamId?: string | null;
-}
 
 export interface WebPushService {
   config(deviceSessionId?: string): Promise<PushConfigResponse>;
@@ -32,7 +20,7 @@ export interface WebPushService {
   updateSubscription(deviceSessionId: string, input: { showPreview: boolean }): Promise<boolean>;
   deleteSubscription(deviceSessionId: string): Promise<void>;
   sendTest(deviceSessionId: string): Promise<WebPushResult>;
-  notifyAssistantMessage(event: AssistantPushEvent): Promise<void>;
+  notifyAssistantMessage(event: AssistantMessageNotice): Promise<void>;
 }
 
 function httpError(message: string, statusCode: number) {
@@ -94,9 +82,16 @@ function quietHoursActive(
   }
 }
 
+const activeDevice = `d.owner_id = $1 AND d.master_token_hash = $2
+  AND d.revoked_at IS NULL AND d.expires_at > $3`;
+const subscribedDevices = `FROM push_subscriptions p
+  JOIN device_sessions d ON d.id = p.device_session_id AND d.owner_id = p.owner_id
+  WHERE ${activeDevice}`;
+
 export function createWebPushService(options: {
   pool: Pool;
   ownerId: string;
+  masterTokenHash: string | undefined;
   publicOrigin: string;
   remoteOrigin?: string;
   desktopMode: boolean;
@@ -111,7 +106,8 @@ export function createWebPushService(options: {
   const subject = (pushOrigin ?? '').replace(/\/+$/, '');
 
   const supported = () =>
-    Boolean(pushOrigin?.startsWith('https://')) && options.keyStore.configured;
+    Boolean(options.masterTokenHash && pushOrigin?.startsWith('https://')) &&
+    options.keyStore.configured;
 
   const unsupportedReason = () =>
     options.desktopMode && !options.remoteOrigin
@@ -119,6 +115,20 @@ export function createWebPushService(options: {
       : !pushOrigin?.startsWith('https://')
         ? 'Web Push requires an HTTPS public address (NOD_PUBLIC_URL).'
         : 'Credential encryption key is not configured.';
+
+  async function subscriptions(deviceSessionId?: string) {
+    const result = await options.pool.query<{
+      id: string;
+      endpoint: string;
+      keys_ciphertext: string;
+      show_preview: boolean;
+    }>(
+      `SELECT p.id, p.endpoint, p.keys_ciphertext, p.show_preview
+       ${subscribedDevices} AND ($4::uuid IS NULL OR d.id = $4)`,
+      [options.ownerId, options.masterTokenHash, currentTime(), deviceSessionId ?? null],
+    );
+    return result.rows;
+  }
 
   async function ensureVapidKeys(existingKey?: Buffer) {
     const encryptionKey = existingKey ?? (await options.keyStore.getKey());
@@ -246,16 +256,7 @@ export function createWebPushService(options: {
         };
       }
       const { publicKey } = await ensureVapidKeys();
-      let row: { show_preview: boolean } | undefined;
-      if (deviceSessionId) {
-        const result = await options.pool.query<{ show_preview: boolean }>(
-          `SELECT show_preview
-           FROM push_subscriptions
-           WHERE owner_id = $1 AND device_session_id = $2`,
-          [options.ownerId, deviceSessionId],
-        );
-        row = result.rows[0];
-      }
+      const [row] = deviceSessionId ? await subscriptions(deviceSessionId) : [];
       return {
         supported: true,
         publicKey,
@@ -281,18 +282,24 @@ export function createWebPushService(options: {
       const authBytes = decodePushKey(input.keys?.auth);
       if (!authBytes || authBytes.length !== 16)
         throw httpError('Invalid push subscription auth key.', 400);
+      validatedUrl.hash = '';
       const encryptionKey = await options.keyStore.getKey();
-      const now = currentTime();
       const savedPreview = await transaction(async (client) => {
-        const existing = await client.query<{ id: string; show_preview: boolean }>(
-          `SELECT id, show_preview
-           FROM push_subscriptions
-           WHERE owner_id = $1 AND device_session_id = $2
-           FOR UPDATE`,
-          [options.ownerId, deviceSessionId],
+        await lockKey(client, `web-push:${options.ownerId}`);
+        const now = currentTime();
+        const device = await client.query(
+          `SELECT 1 FROM device_sessions d WHERE ${activeDevice} AND d.id = $4 FOR SHARE`,
+          [options.ownerId, options.masterTokenHash, now, deviceSessionId],
         );
-        const id = existing.rows[0]?.id ?? randomUUID();
-        const showPreview = input.showPreview ?? existing.rows[0]?.show_preview ?? true;
+        if (!device.rowCount) throw httpError('This device session is no longer active.', 401);
+        const existing = await client.query<{ show_preview: boolean }>(
+          `DELETE FROM push_subscriptions
+           WHERE owner_id = $1 AND (device_session_id = $2 OR endpoint = $3)
+           RETURNING show_preview`,
+          [options.ownerId, deviceSessionId, validatedUrl.href],
+        );
+        const id = randomUUID();
+        const showPreview = input.showPreview ?? existing.rows.every((row) => row.show_preview);
         const ciphertext = sealVaultValue(
           encryptionKey,
           ['web-push-subscription', options.ownerId, id],
@@ -300,16 +307,9 @@ export function createWebPushService(options: {
         );
         await client.query(
           `INSERT INTO push_subscriptions(
-             id, owner_id, device_session_id, endpoint, keys_ciphertext, show_preview, created_at, updated_at, last_error
+             id, owner_id, device_session_id, endpoint, keys_ciphertext, show_preview, created_at, updated_at
            )
-           VALUES($1, $2, $3, $4, $5, $6, $7, $7, NULL)
-           ON CONFLICT (owner_id, device_session_id) DO UPDATE SET
-             id = EXCLUDED.id,
-             endpoint = EXCLUDED.endpoint,
-             keys_ciphertext = EXCLUDED.keys_ciphertext,
-             show_preview = EXCLUDED.show_preview,
-             updated_at = EXCLUDED.updated_at,
-             last_error = NULL`,
+           VALUES($1, $2, $3, $4, $5, $6, $7, $7)`,
           [id, options.ownerId, deviceSessionId, validatedUrl.href, ciphertext, showPreview, now],
         );
         return showPreview;
@@ -319,10 +319,16 @@ export function createWebPushService(options: {
 
     async updateSubscription(deviceSessionId, input) {
       const result = await options.pool.query(
-        `UPDATE push_subscriptions
-         SET show_preview = $3, updated_at = $4
-         WHERE owner_id = $1 AND device_session_id = $2`,
-        [options.ownerId, deviceSessionId, input.showPreview, currentTime()],
+        `UPDATE push_subscriptions p SET show_preview = $5, updated_at = $3
+         FROM device_sessions d
+         WHERE ${activeDevice} AND d.id = $4 AND p.device_session_id = d.id AND p.owner_id = d.owner_id`,
+        [
+          options.ownerId,
+          options.masterTokenHash,
+          currentTime(),
+          deviceSessionId,
+          input.showPreview,
+        ],
       );
       return (result.rowCount ?? 0) > 0;
     },
@@ -337,20 +343,10 @@ export function createWebPushService(options: {
 
     async sendTest(deviceSessionId) {
       if (!supported()) throw httpError(unsupportedReason(), 400);
-      const result = await options.pool.query<{
-        id: string;
-        endpoint: string;
-        keys_ciphertext: string;
-      }>(
-        `SELECT id, endpoint, keys_ciphertext
-         FROM push_subscriptions
-         WHERE owner_id = $1 AND device_session_id = $2`,
-        [options.ownerId, deviceSessionId],
-      );
-      const sub = result.rows[0];
-      if (!sub) throw httpError('Push notifications are not enabled on this device.', 404);
       const encryptionKey = await options.keyStore.getKey();
       const vapid = await ensureVapidKeys(encryptionKey);
+      const [sub] = await subscriptions(deviceSessionId);
+      if (!sub) throw httpError('Push notifications are not enabled on this device.', 404);
       const keys = JSON.parse(
         openVaultValue(
           encryptionKey,
@@ -381,24 +377,14 @@ export function createWebPushService(options: {
 
     async notifyAssistantMessage(event) {
       if (!supported() || event.ownerId !== options.ownerId) return;
-      const now = currentTime();
-      const subscriptions = await options.pool.query<{
-        id: string;
-        endpoint: string;
-        keys_ciphertext: string;
-        show_preview: boolean;
-      }>(
-        `SELECT p.id, p.endpoint, p.keys_ciphertext, p.show_preview
-         FROM push_subscriptions p
-         JOIN device_sessions d
-           ON d.id = p.device_session_id AND d.owner_id = p.owner_id
-         WHERE p.owner_id = $1
-           AND d.revoked_at IS NULL
-           AND d.expires_at > $2`,
-        [options.ownerId, now],
-      );
-      if (subscriptions.rows.length === 0) return;
       if (options.presence.isChatFocused(options.ownerId, event.botId)) return;
+      const now = currentTime();
+      const active = await options.pool.query(`SELECT 1 ${subscribedDevices} LIMIT 1`, [
+        options.ownerId,
+        options.masterTokenHash,
+        now,
+      ]);
+      if (!active.rowCount) return;
 
       try {
         const preferences = await options.pool.query<{
@@ -434,31 +420,31 @@ export function createWebPushService(options: {
       }
 
       let pendingApproval = false;
+      let waitingForInput = false;
+      let unreadCount = 1;
       try {
-        const approval = await options.pool.query(
-          `SELECT 1
-           FROM approvals
-           WHERE owner_id = $1
-             AND status = 'pending'
-             AND (confirmation_message_id = $2 OR turn_id = $3)
-           LIMIT 1`,
-          [options.ownerId, event.messageId, event.turnId ?? null],
+        const attention = await options.pool.query<{
+          pending: number;
+          approval: boolean;
+          waiting: boolean;
+        }>(
+          `SELECT count(*)::int AS pending,
+             COALESCE(bool_or(confirmation_message_id = $2 OR turn_id = $3), false) AS approval,
+             EXISTS (SELECT 1 FROM turns
+               WHERE owner_id = $1 AND id = $3 AND thread_id = $4 AND status = 'waiting'
+                 AND (waiting_reason = 'credentials' OR (waiting_reason = 'question' AND handoff_browser_id IS NOT NULL))) AS waiting
+           FROM approvals WHERE owner_id = $1 AND status = 'pending'`,
+          [options.ownerId, event.messageId, event.turnId ?? null, event.threadId],
         );
-        pendingApproval = (approval.rowCount ?? 0) > 0;
+        pendingApproval = attention.rows[0].approval;
+        waitingForInput = attention.rows[0].waiting;
+        unreadCount = Math.max(1, attention.rows[0].pending);
       } catch (error) {
         if (!isUndefinedTable(error)) throw error;
       }
 
-      const hasAnswerChoices =
-        (Array.isArray(event.answerChoices) && event.answerChoices.length > 0) ||
-        (typeof event.answerChoices === 'object' &&
-          event.answerChoices !== null &&
-          Array.isArray((event.answerChoices as { options?: unknown }).options) &&
-          (event.answerChoices as { options: unknown[] }).options.length > 0);
       const needsReply =
-        pendingApproval ||
-        hasAnswerChoices ||
-        ['payment', 'sign-in'].includes(event.presentation?.type ?? '');
+        pendingApproval || waitingForInput || Boolean(event.answerChoices?.options.length);
       const urgency: 'normal' | 'high' = needsReply ? 'high' : 'normal';
       const genericLabel = needsReply
         ? pendingApproval
@@ -468,42 +454,21 @@ export function createWebPushService(options: {
           ? 'Task update'
           : 'New reply';
 
-      const scrubbedText = redactSecretText(options.redactText(event.text));
-      const scrubbedAttachments = (event.attachments ?? []).map((item) => ({
-        name:
-          typeof item.name === 'string'
-            ? redactSecretText(options.redactText(item.name))
-            : item.name,
-      }));
-      const preview = assistantNotificationPreview({
-        text: scrubbedText,
-        attachments: scrubbedAttachments,
-      });
-
       const route = event.botId
         ? `/bot/${encodeURIComponent(event.botId)}?message=${encodeURIComponent(event.messageId)}`
         : `/?message=${encodeURIComponent(event.messageId)}`;
       const tag = event.botId ? `nod-bot-${event.botId}` : 'nod-main';
       const topic = pushTopic(event.botId);
 
-      let unreadCount = 1;
-      try {
-        const countResult = await options.pool.query<{ count: number }>(
-          `SELECT COUNT(*)::int AS count
-           FROM approvals
-           WHERE owner_id = $1 AND status = 'pending'`,
-          [options.ownerId],
-        );
-        unreadCount = Math.max(1, Number(countResult.rows[0]?.count ?? 0));
-      } catch {
-        unreadCount = 1;
-      }
-
       const encryptionKey = await options.keyStore.getKey();
       const vapid = await ensureVapidKeys(encryptionKey);
+      const recipients = await subscriptions();
+      const preview = recipients.some((sub) => sub.show_preview)
+        ? assistantNotificationPreview(event, options.redactText)
+        : genericLabel;
 
       await Promise.allSettled(
-        subscriptions.rows.map(async (sub) => {
+        recipients.map(async (sub) => {
           try {
             const keys = JSON.parse(
               openVaultValue(

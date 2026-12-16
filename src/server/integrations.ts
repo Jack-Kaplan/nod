@@ -2831,6 +2831,8 @@ export async function createIntegrations(pool: Pool, options: IntegrationOptions
           );
         if (input.connectionId && input.newAccount)
           throw new IntegrationError('An additional account cannot replace a saved account.', 400);
+        if (request.remoteDesktop && provider.ownsConnectionUrl)
+          throw new IntegrationError('Open Nod on your desktop to connect this app.', 403);
         if (input.restartAttempt) {
           const hash = createHash('sha256').update(input.restartAttempt).digest('hex');
           const previous = (await connectionRows(configuredOwner)).find(

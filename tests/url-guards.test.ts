@@ -27,9 +27,10 @@ import {
   requestPublicPreview,
 } from '../src/providers/public-web/link-preview.ts';
 import { previewableUrl, publicMediaUrl } from '../src/shared/link-preview.ts';
+import { createIntegrationBrowser } from '../src/server/integration-browser.ts';
 import { MessageQuote, MessageText } from '../src/web/components/message.tsx';
 import { connectionUrl } from '../src/web/lib/connection-url.ts';
-import { messageSetupLinks } from '../src/web/lib/message-links.ts';
+import { messageSetupLinks, safeMessageLink } from '../src/web/lib/message-links.ts';
 import { ownerAddress, publicHttps } from '../src/providers/discovered/remote.ts';
 import { paymentExplanation, paymentInvitation } from '../src/runtime/communication.ts';
 import {
@@ -495,6 +496,25 @@ test('connection navigation permits secure providers and same-origin app consent
     assert.throws(() => connectionUrl(value, origin));
 });
 
+test('a desktop sign-in bridge opens only from a local Nod origin', async (t) => {
+  const browser = createIntegrationBrowser();
+  t.after(() => browser.close());
+  const bridge = await browser.open('a'.repeat(43), 'https://broker.example.test', async () =>
+    assert.fail('Navigation must not start the broker.'),
+  );
+  const remote = 'https://phone.example.test';
+  const desktop = 'http://127.0.0.1:4310';
+  assert.equal(connectionUrl(bridge, desktop), bridge);
+  assert.throws(() => connectionUrl(bridge, remote));
+  const message = `[Connect Gmail](${bridge})`;
+  assert.equal(messageSetupLinks(message, desktop)[0]?.href, bridge);
+  assert.equal(messageSetupLinks(message, remote).length, 0);
+  assert.ok(!safeMessageLink(bridge, remote));
+  const hosted = `${remote}/api/apps/connect/${'b'.repeat(43)}`;
+  assert.equal(connectionUrl(hosted, remote), hosted);
+  assert.equal(messageSetupLinks(`[Connect Gmail](${hosted})`, remote)[0]?.href, hosted);
+});
+
 test('an owner-entered address binds every request and consent page to that instance', async () => {
   const check = ownerAddress('http://127.0.0.1:5678');
   assert.equal(
@@ -524,14 +544,15 @@ test('an owner-entered address binds every request and consent page to that inst
     'https://100.100.1.2/oauth/token',
   ])
     await assert.rejects(signIn(value));
-  const origin = 'http://localhost:4320';
-  assert.equal(
-    connectionUrl('http://localhost:5678/mcp-oauth/authorize', origin, 'http://127.0.0.1:5678'),
-    'http://localhost:5678/mcp-oauth/authorize',
-  );
-  assert.throws(() =>
-    connectionUrl('http://localhost:5679/mcp-oauth/authorize', origin, 'http://127.0.0.1:5678'),
-  );
+  for (const origin of ['http://localhost:4320', 'https://phone.example.test']) {
+    assert.equal(
+      connectionUrl('http://localhost:5678/mcp-oauth/authorize', origin, 'http://127.0.0.1:5678'),
+      'http://localhost:5678/mcp-oauth/authorize',
+    );
+    assert.throws(() =>
+      connectionUrl('http://localhost:5679/mcp-oauth/authorize', origin, 'http://127.0.0.1:5678'),
+    );
+  }
 });
 
 test('chat HTML cannot run scripts, submit forms, load trackers or link to local internals', () => {

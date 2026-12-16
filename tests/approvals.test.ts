@@ -6559,43 +6559,8 @@ test(
 
     const { createDeviceSessions } = await import('../src/server/device-sessions.ts');
     const { formatAccessCookie, clearAccessCookie } = await import('../src/server/access.ts');
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS device_sessions (
-        id uuid PRIMARY KEY,
-        owner_id text NOT NULL,
-        token_hash text NOT NULL UNIQUE,
-        master_token_hash text NOT NULL,
-        label text NOT NULL,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        last_seen_at timestamptz NOT NULL DEFAULT now(),
-        expires_at timestamptz NOT NULL,
-        revoked_at timestamptz
-      );
-      CREATE TABLE IF NOT EXISTS pairing_codes (
-        id uuid PRIMARY KEY,
-        owner_id text NOT NULL,
-        qr_token_hash text NOT NULL UNIQUE,
-        short_code_hash text NOT NULL UNIQUE,
-        created_by_device_id uuid REFERENCES device_sessions(id) ON DELETE SET NULL,
-        failed_attempts integer NOT NULL DEFAULT 0,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        expires_at timestamptz NOT NULL,
-        consumed_at timestamptz
-      );
-      CREATE TABLE IF NOT EXISTS push_subscriptions (
-        id uuid PRIMARY KEY,
-        owner_id text NOT NULL,
-        device_session_id uuid NOT NULL REFERENCES device_sessions(id) ON DELETE CASCADE,
-        endpoint text NOT NULL,
-        keys_ciphertext text NOT NULL,
-        show_preview boolean NOT NULL DEFAULT true,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        updated_at timestamptz NOT NULL DEFAULT now(),
-        last_delivered_at timestamptz,
-        last_error text,
-        UNIQUE(owner_id, device_session_id)
-      );
-    `);
+    const { deviceTables } = await import('../src/server/db.ts');
+    await pool.query(deviceTables);
 
     const ownerId = 'owner-device-test';
     const masterKey = randomBytes(32).toString('base64url');
@@ -6774,6 +6739,34 @@ test(
     });
     assert.equal(qrAfterLockout.statusCode, 200);
 
+    const publicOrigin = baseHeaders.origin;
+    const assertInvalid = async (
+      service: typeof sessions,
+      pairing: { url: string; shortCode: string },
+    ) => {
+      const qrToken = new URL(pairing.url).hash.slice(1);
+      assert.ok(!(await service.redeemPairing({ qrToken })));
+      assert.ok(!(await service.redeemPairing({ shortCode: pairing.shortCode })));
+    };
+    await t.test('concurrent bearer requests leave only one usable pairing', async () => {
+      const create = async () => {
+        const response = await app.inject({
+          method: 'POST',
+          url: '/api/devices/pairing',
+          headers: { ...baseHeaders, authorization: `Bearer ${masterKey}` },
+        });
+        assert.equal(response.statusCode, 200);
+        return new URL(response.json().url).hash.slice(1);
+      };
+      const tokens = await Promise.all([create(), create()]);
+      const results = await Promise.all(
+        tokens.map((qrToken) => sessions.redeemPairing({ qrToken })),
+      );
+      assert.equal(results.filter(Boolean).length, 1);
+    });
+
+    const phoneIssuer = { publicOrigin, createdByDeviceId: phoneId };
+    const fromPhone = await sessions.createPairing(phoneIssuer);
     const revoke = await app.inject({
       method: 'DELETE',
       url: `/api/devices/${phoneId}`,
@@ -6792,6 +6785,13 @@ test(
     );
     assert.equal(subsLeft.rowCount, 0);
 
+    await t.test('revoking an issuer cancels and blocks its pairings', async () => {
+      await assertInvalid(sessions, fromPhone);
+      await assert.rejects(sessions.createPairing(phoneIssuer), { statusCode: 401 });
+      await sessions.pruneStale();
+      await assertInvalid(sessions, fromPhone);
+    });
+
     const rotatedKey = randomBytes(32).toString('base64url');
     const rotatedSessions = createDeviceSessions({
       pool,
@@ -6800,5 +6800,46 @@ test(
       now: () => now,
     });
     assert.equal(await rotatedSessions.verify(desktopToken), null);
+
+    await t.test('pairing and its issuer must belong to the current owner and key', async () => {
+      const issuer = { publicOrigin, createdByDeviceId: who.json().deviceId as string };
+      const pending = await sessions.createPairing(issuer);
+      const other = createDeviceSessions({
+        pool,
+        ownerId: 'other-owner',
+        masterKey,
+        now: () => now,
+      });
+      for (const service of [other, rotatedSessions]) {
+        await assertInvalid(service, pending);
+        await assert.rejects(service.createPairing(issuer), { statusCode: 401 });
+      }
+      const attempts = await Promise.all([
+        sessions.redeemPairing({ shortCode: pending.shortCode }),
+        sessions.redeemPairing({ qrToken: new URL(pending.url).hash.slice(1) }),
+      ]);
+      assert.equal(attempts.filter(Boolean).length, 1);
+    });
+
+    await t.test('key rotation also invalidates a pairing without an issuer', async () => {
+      const pending = await sessions.createPairing({ publicOrigin });
+      await assertInvalid(rotatedSessions, pending);
+      await rotatedSessions.pruneStale();
+      await assertInvalid(rotatedSessions, pending);
+      await assertInvalid(sessions, pending);
+      assert.equal((await rotatedSessions.list()).devices.length, 0);
+    });
+
+    await t.test('an expired or pruned issuer cannot authorize a pairing', async () => {
+      const device = await rotatedSessions.issue({});
+      now = new Date(Date.parse(device.expiresAt) - 1_000);
+      const issuer = { publicOrigin, createdByDeviceId: device.id };
+      const pending = await rotatedSessions.createPairing(issuer);
+      now = new Date(device.expiresAt);
+      await assertInvalid(rotatedSessions, pending);
+      await assert.rejects(rotatedSessions.createPairing(issuer), { statusCode: 401 });
+      await rotatedSessions.pruneStale();
+      await assertInvalid(rotatedSessions, pending);
+    });
   },
 );

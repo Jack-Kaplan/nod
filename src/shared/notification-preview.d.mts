@@ -6,7 +6,7 @@ export function assistantNotificationPreview(
       }
     | null
     | undefined,
-  secrets?: readonly string[],
+  secrets?: Iterable<string> | ((value: string) => string),
 ): string;
 
 export function isQuietTime(

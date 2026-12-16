@@ -13,6 +13,7 @@ import {
   type ClayHeadAccessory,
 } from '../../shared/clay-avatar';
 import { botNameLimit } from '../../shared/bots';
+import { isMobileViewport } from '../hooks/use-visual-viewport';
 import { clayColors, clayOptions, clayStyleOf, clayStyles } from '../lib/clay-avatar';
 import { ClayAvatar } from './clay-avatar';
 import { Pencil } from './icons';
@@ -75,7 +76,7 @@ export function ClayAvatarDialog({
   }>(bareAccessories);
 
   const wasOpen = useRef(false);
-  const nameInput = useRef<HTMLInputElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     if (open && !wasOpen.current) {
@@ -84,12 +85,6 @@ export function ClayAvatarDialog({
     }
     wasOpen.current = open;
   }, [open, avatar, fallbackAvatar, initialName]);
-
-  useEffect(() => {
-    if (!open || mode !== 'create') return;
-    const frame = requestAnimationFrame(() => nameInput.current?.select());
-    return () => cancelAnimationFrame(frame);
-  }, [open, mode, initialName]);
 
   const activeStyle = clayStyleOf(draft.character);
   const offeredStyles = useMemo(
@@ -161,11 +156,7 @@ export function ClayAvatarDialog({
         className="clay-dialog"
         aria-describedby={undefined}
         finalFocus={finalFocus}
-        initialFocus={
-          mode === 'create'
-            ? undefined
-            : () => document.querySelector<HTMLElement>('.dialog-content.clay-dialog')
-        }
+        initialFocus={() => (mode === 'create' && !isMobileViewport() ? true : headingRef.current)}
       >
         <form
           className="clay-dialog-form"
@@ -180,7 +171,9 @@ export function ClayAvatarDialog({
           }}
         >
           <div className="clay-dialog-head">
-            <DialogTitle>{heading}</DialogTitle>
+            <DialogTitle ref={headingRef} tabIndex={-1}>
+              {heading}
+            </DialogTitle>
           </div>
 
           <div className="clay-dialog-body">
@@ -197,7 +190,6 @@ export function ClayAvatarDialog({
                 <div className="clay-dialog-name-field">
                   <label className="clay-dialog-name-box">
                     <input
-                      ref={nameInput}
                       className="clay-dialog-name-input"
                       type="text"
                       value={name}
@@ -205,7 +197,6 @@ export function ClayAvatarDialog({
                       spellCheck={false}
                       maxLength={botNameLimit}
                       disabled={busy}
-                      autoFocus={mode === 'create'}
                       aria-label="Name"
                       aria-describedby={mode === 'create' ? 'clay-dialog-name-hint' : undefined}
                       onChange={(event) => {

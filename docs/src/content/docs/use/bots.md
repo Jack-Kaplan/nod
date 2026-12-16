@@ -13,7 +13,9 @@ If you finished setup before bots arrived, Nod shows a short **Meet your Nods** 
 
 ## Add a bot
 
-Select **+** at the top of the sidebar. Nod suggests a name, so keep it or type your own; you can rename the bot later. Pick an avatar and select **Create**. Its chat opens with a short hello from the bot, so you can tell it what to do. If [memory](/how-it-works/memory/) is on, the bot can also ask what it should help with most, offering up to three areas taken from your recent messages to Nod and its bots. Pick one to send it as your request, or type your own answer. The ideas skip areas your other bots already cover, and sensitive topics unless you allowed them in memory. They appear only until you first write to the new bot. A new bot starts on the same model as Nod until you pick another in its settings.
+Select **+** at the top of the sidebar. Keep the suggested name or type your own. On a phone, tap the name to open the keyboard. You can rename the bot later. Pick an avatar and select **Create**.
+
+The chat opens with a short hello from the bot, so you can tell it what to do. If [memory](/how-it-works/memory/) is on, the bot can also ask what it should help with most, offering up to three areas taken from your recent messages to Nod and its bots. Pick one to send it as your request, or type your own answer. The ideas skip areas your other bots already cover, and sensitive topics unless you allowed them in memory. They appear only until you first write to the new bot. A new bot starts on the same model as Nod until you pick another in its settings.
 
 You can also ask Nod or any bot in chat, for example "Make me a bot called Penny that tracks my bills and sends a weekly Monday 9am summary." When created from chat, the bot opens with a tailored hello reflecting its job, and any schedule you asked for is activated right away in that bot's chat.
 

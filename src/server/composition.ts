@@ -3267,6 +3267,7 @@ async function initializeApplication(
   const webPush = createWebPushService({
     pool,
     ownerId,
+    masterTokenHash: deviceSessions?.masterTokenHash,
     publicOrigin,
     remoteOrigin: desktopRemoteOrigin,
     desktopMode,

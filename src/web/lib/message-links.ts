@@ -7,7 +7,7 @@ import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import { SKIP, visit } from 'unist-util-visit';
 import { rehypeLocalLinks, remarkLinkDestinations } from './markdown';
-import { isConnectionBridge } from './connection-url';
+import { connectionBridge, desktopSignInMessage } from './connection-url';
 import { appPagePath } from '../../shared/app-links';
 
 export type SetupKind = 'vault' | 'app';
@@ -31,18 +31,10 @@ export function setupLink(
   link: SafeLink,
   text: string,
 ): { href: string; setup: SetupKind; label: string } | null {
-  const label = text.trim().replace(/\s+/g, ' ');
-  const app = {
-    href: link.href,
-    setup: 'app',
-    label: appLabel.test(label) ? label : 'Connect app',
-  } as const;
-  if (link.kind === 'external') {
-    const url = new URL(link.href);
-    return isConnectionBridge(url) ? app : null;
-  }
   if (link.kind !== 'setup') return null;
-  if (link.setup === 'app') return app;
+  const label = text.trim().replace(/\s+/g, ' ');
+  if (link.setup === 'app')
+    return { href: link.href, setup: 'app', label: appLabel.test(label) ? label : 'Connect app' };
   return {
     href: link.href,
     setup: link.setup,
@@ -51,6 +43,15 @@ export function setupLink(
 }
 
 export function safeMessageLink(link: string, origin: string): SafeLink | null {
+  const target = messageLinkTarget(link, origin);
+  return target?.kind === 'notice' ? null : target;
+}
+
+export function messageLinkTarget(
+  link: string,
+  origin: string,
+  text = '',
+): SafeLink | { kind: 'notice'; text: string } | null {
   const path = link.startsWith(`${origin}/`) ? link.slice(origin.length) : link;
   const value = renamedPaths.get(path) ?? link;
   if (!value || /[\u0000-\u0020\u007f<>"'\\]/.test(value)) return null;
@@ -80,7 +81,13 @@ export function safeMessageLink(link: string, origin: string): SafeLink | null {
       !url.hash
     )
       return { href: url.pathname, kind: 'navigation' };
-    if (isConnectionBridge(url)) return { href: url.href, kind: 'setup', setup: 'app' };
+    const bridge = connectionBridge(url, origin);
+    if (bridge === 'desktop-only')
+      return {
+        kind: 'notice',
+        text: appLabel.test(text) ? `${text} in Nod on your desktop.` : desktopSignInMessage,
+      };
+    if (bridge === 'available') return { href: url.href, kind: 'setup', setup: 'app' };
     if (!absolute || url.origin === base.origin) {
       if (url.pathname === '/vault' && (url.search || url.hash))
         return ['?add=login', '?add=card'].includes(url.search) && !url.hash

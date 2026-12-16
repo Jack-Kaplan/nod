@@ -11,7 +11,7 @@ function sameInstance(url: URL, instance?: string) {
   );
 }
 
-export function isConnectionBridge(url: URL) {
+function isConnectionBridge(url: URL) {
   return (
     ((url.protocol === 'http:' &&
       url.hostname === '127.0.0.1' &&
@@ -26,17 +26,28 @@ export function isConnectionBridge(url: URL) {
   );
 }
 
+export const desktopSignInMessage = 'Open Nod on your desktop to connect this app.';
+
+export function connectionBridge(url: URL, origin: string) {
+  if (!isConnectionBridge(url)) return;
+  return url.protocol === 'http:' && !loopback.has(new URL(origin).hostname)
+    ? 'desktop-only'
+    : 'available';
+}
+
 export function connectionUrl(value: string, origin: string, instance?: string) {
   const url = new URL(value, origin);
   if (
-    url.username ||
-    url.password ||
-    (url.protocol !== 'https:' &&
-      !(url.protocol === 'http:' && (url.origin === origin || sameInstance(url, instance))) &&
-      !isConnectionBridge(url))
+    !url.username &&
+    !url.password &&
+    (url.protocol === 'https:' ||
+      (url.protocol === 'http:' && (url.origin === origin || sameInstance(url, instance))))
   )
-    throw new Error('The sign-in address could not be verified.');
-  return url.href;
+    return url.href;
+  const bridge = connectionBridge(url, origin);
+  if (bridge === 'desktop-only') throw new Error(desktopSignInMessage);
+  if (bridge === 'available') return url.href;
+  throw new Error('The sign-in address could not be verified.');
 }
 
 export async function setupLinkHash(url: string) {

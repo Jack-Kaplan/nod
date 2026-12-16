@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { DeviceListResponse, PairedDevice, PairingCodeResponse } from '../shared/devices.ts';
 import { transaction } from './transaction.ts';
 
@@ -104,6 +104,18 @@ export function createDeviceSessions(options: {
   const currentTime = () => options.now?.() ?? new Date();
   const lastSeen = new Map<string, number>();
 
+  async function lockIssuer(client: PoolClient, deviceId?: string | null) {
+    if (deviceId == null) return true;
+    const result = await client.query<{ expires_at: Date }>(
+      `SELECT expires_at FROM device_sessions
+       WHERE owner_id = $1 AND id = $2 AND master_token_hash = $3 AND revoked_at IS NULL
+       FOR SHARE`,
+      [options.ownerId, deviceId, masterTokenHash],
+    );
+    const issuer = result.rows[0];
+    return issuer !== undefined && issuer.expires_at > currentTime();
+  }
+
   return {
     masterTokenHash,
 
@@ -157,40 +169,42 @@ export function createDeviceSessions(options: {
     },
 
     async createPairing(input) {
-      const now = currentTime();
-      const expiresAt = new Date(now.getTime() + pairingDurationMs);
-      const id = randomUUID();
-      const qrToken = randomBytes(32).toString('base64url');
-      const rawCode = generateShortCode();
-      const shortCode = `${rawCode.slice(0, 4)}-${rawCode.slice(4)}`;
-      await transaction(async (client) => {
-        await client.query(
-          `UPDATE pairing_codes
-           SET consumed_at = $2
-           WHERE owner_id = $1 AND consumed_at IS NULL`,
-          [options.ownerId, now],
-        );
+      return transaction(async (client) => {
+        if (!(await lockIssuer(client, input.createdByDeviceId)))
+          throw Object.assign(new Error('This device session is no longer active.'), {
+            statusCode: 401,
+          });
+        const now = currentTime();
+        const expiresAt = new Date(now.getTime() + pairingDurationMs);
+        const qrToken = randomBytes(32).toString('base64url');
+        const rawCode = generateShortCode();
         await client.query(
           `INSERT INTO pairing_codes(
-             id, owner_id, qr_token_hash, short_code_hash, created_by_device_id, created_at, expires_at
+             id, owner_id, master_token_hash, qr_token_hash, short_code_hash, created_by_device_id, created_at, expires_at
            )
-           VALUES($1, $2, $3, $4, $5, $6, $7)`,
+           VALUES($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (owner_id) WHERE consumed_at IS NULL DO UPDATE SET
+             id = EXCLUDED.id, master_token_hash = EXCLUDED.master_token_hash,
+             qr_token_hash = EXCLUDED.qr_token_hash, short_code_hash = EXCLUDED.short_code_hash,
+             created_by_device_id = EXCLUDED.created_by_device_id, failed_attempts = 0,
+             created_at = EXCLUDED.created_at, expires_at = EXCLUDED.expires_at`,
           [
-            id,
+            randomUUID(),
             options.ownerId,
+            masterTokenHash,
             hashToken(qrToken),
             hashToken(rawCode),
-            input.createdByDeviceId || null,
+            input.createdByDeviceId ?? null,
             now,
             expiresAt,
           ],
         );
+        return {
+          url: `${input.publicOrigin.replace(/\/+$/, '')}/pair#${qrToken}`,
+          shortCode: `${rawCode.slice(0, 4)}-${rawCode.slice(4)}`,
+          expiresAt: expiresAt.toISOString(),
+        };
       }, options.pool);
-      return {
-        url: `${input.publicOrigin.replace(/\/+$/, '')}/pair#${qrToken}`,
-        shortCode,
-        expiresAt: expiresAt.toISOString(),
-      };
     },
 
     async redeemPairing(input) {
@@ -199,46 +213,38 @@ export function createDeviceSessions(options: {
         typeof input.shortCode === 'string' ? normalizeShortCode(input.shortCode) : '';
       if (!qrToken && shortCode.length !== 8) return null;
       return transaction(async (client) => {
+        const pending = await client.query<{ id: string; created_by_device_id: string | null }>(
+          `SELECT id, created_by_device_id FROM pairing_codes
+           WHERE owner_id = $1 AND master_token_hash = $2 AND consumed_at IS NULL`,
+          [options.ownerId, masterTokenHash],
+        );
+        const pairing = pending.rows[0];
+        if (!pairing || !(await lockIssuer(client, pairing.created_by_device_id))) return null;
         const now = currentTime();
-        let matched = false;
-        if (qrToken) {
-          const consumed = await client.query<{ id: string }>(
-            `UPDATE pairing_codes
-             SET consumed_at = $3
-             WHERE owner_id = $1
-               AND qr_token_hash = $2
-               AND consumed_at IS NULL
-               AND expires_at > $3
-             RETURNING id`,
-            [options.ownerId, hashToken(qrToken), now],
-          );
-          matched = (consumed.rowCount ?? 0) > 0;
-        } else {
-          const consumed = await client.query<{ id: string }>(
-            `UPDATE pairing_codes
-             SET consumed_at = $3
-             WHERE owner_id = $1
-               AND short_code_hash = $2
-               AND consumed_at IS NULL
-               AND expires_at > $3
-               AND failed_attempts < $4
-             RETURNING id`,
-            [options.ownerId, hashToken(shortCode), now, maxPairingAttempts],
-          );
-          matched = (consumed.rowCount ?? 0) > 0;
-          if (!matched) {
+        const consumed = await client.query(
+          `UPDATE pairing_codes SET consumed_at = $3
+           WHERE owner_id = $1 AND id = $2 AND consumed_at IS NULL AND expires_at > $3
+             AND (qr_token_hash = $4 OR (short_code_hash = $5 AND failed_attempts < $6))`,
+          [
+            options.ownerId,
+            pairing.id,
+            now,
+            qrToken ? hashToken(qrToken) : null,
+            qrToken ? null : hashToken(shortCode),
+            maxPairingAttempts,
+          ],
+        );
+        if (!consumed.rowCount) {
+          if (!qrToken)
             await client.query(
               `UPDATE pairing_codes
                SET failed_attempts = failed_attempts + 1
-               WHERE owner_id = $1
-                 AND consumed_at IS NULL
-                 AND expires_at > $2`,
-              [options.ownerId, now],
+               WHERE owner_id = $1 AND id = $2 AND consumed_at IS NULL
+                 AND expires_at > $3 AND failed_attempts < $4`,
+              [options.ownerId, pairing.id, now, maxPairingAttempts],
             );
-            return null;
-          }
+          return null;
         }
-        if (!matched) return null;
         const id = randomUUID();
         const token = randomBytes(32).toString('base64url');
         const label = sanitizeLabel(input);
@@ -289,23 +295,13 @@ export function createDeviceSessions(options: {
     },
 
     async revoke(deviceId) {
-      const now = currentTime();
-      const revoked = await transaction(async (client) => {
-        const updated = await client.query(
-          `UPDATE device_sessions
-           SET revoked_at = $3
-           WHERE owner_id = $1 AND id = $2 AND revoked_at IS NULL`,
-          [options.ownerId, deviceId, now],
-        );
-        await client.query(
-          `DELETE FROM push_subscriptions
-           WHERE owner_id = $1 AND device_session_id = $2`,
-          [options.ownerId, deviceId],
-        );
-        return (updated.rowCount ?? 0) > 0;
-      }, options.pool);
+      const revoked = await options.pool.query(
+        `DELETE FROM device_sessions
+         WHERE owner_id = $1 AND id = $2 AND master_token_hash = $3 AND revoked_at IS NULL`,
+        [options.ownerId, deviceId, masterTokenHash],
+      );
       lastSeen.delete(deviceId);
-      return revoked;
+      return revoked.rowCount === 1;
     },
 
     async pruneStale() {
@@ -320,8 +316,8 @@ export function createDeviceSessions(options: {
       await options.pool.query(
         `DELETE FROM pairing_codes
          WHERE owner_id = $1
-           AND ((consumed_at IS NOT NULL AND consumed_at <= $2) OR expires_at <= $2)`,
-        [options.ownerId, pairingCutoff],
+           AND (master_token_hash <> $2 OR consumed_at <= $3 OR expires_at <= $3)`,
+        [options.ownerId, masterTokenHash, pairingCutoff],
       );
       const staleCutoff = now.getTime() - lastSeenThrottleMs;
       for (const [id, at] of lastSeen) {

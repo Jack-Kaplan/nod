@@ -74,7 +74,8 @@ import { createAgentRuntime } from '../src/runtime/index.ts';
 import { createDiscoveredOAuth } from '../src/providers/discovered/oauth.ts';
 import { createDiscoveredConnections } from '../src/server/discovered-connections.ts';
 import { transaction } from '../src/server/transaction.ts';
-import { registerLocalAccess } from '../src/server/access.ts';
+import { accessCookie, registerLocalAccess } from '../src/server/access.ts';
+import { createDeviceSessions } from '../src/server/device-sessions.ts';
 import { createIntegrations, initializeIntegrationSchema } from '../src/server/integrations.ts';
 import { cachedIcons } from '../src/server/link-previews.ts';
 import { createErrorRedactor } from '../src/server/redaction.ts';
@@ -7405,8 +7406,16 @@ test(
     const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).publicKey.export({
       format: 'jwk',
     });
-    const begin = async (service: IntegrationService) => {
-      const response = await f.app.inject({ method: 'POST', url: `/api/apps/${service}/connect` });
+    const begin = async (
+      service: IntegrationService,
+      app = f.app,
+      headers?: Record<string, string>,
+    ) => {
+      const response = await app.inject({
+        method: 'POST',
+        url: `/api/apps/${service}/connect`,
+        headers,
+      });
       assert.equal(response.statusCode, 200, response.body);
       const url = response.json().url as string;
       const callback = new URL(f.callbacks.at(-1)!);
@@ -7553,6 +7562,57 @@ test(
       const retry = await begin('github');
       assert.equal((await start(retry, { ...key, alg: 'ES256' })).startStatus, 200);
       await complete(retry);
+    });
+    await t.test('a paired phone cannot start or replace a desktop sign-in', async () => {
+      const { deviceTables } = await import('../src/server/db.ts');
+      await f.pool.query(deviceTables);
+      const masterKey = randomUUID();
+      const deviceSessions = createDeviceSessions({
+        pool: f.pool,
+        ownerId: 'local-development',
+        masterKey,
+      });
+      const phone = await deviceSessions.issue({});
+      const origin = 'https://phone.example.test';
+      const headers = {
+        host: new URL(origin).host,
+        origin,
+        cookie: `${accessCookie(4310)}=${phone.token}`,
+      };
+      const app = Fastify();
+      t.after(() => app.close());
+      registerLocalAccess(app, 4310, {
+        key: masterKey,
+        desktop: true,
+        remoteOrigin: origin,
+        deviceSessions,
+      });
+      f.service.registerRoutes(app);
+      const pending = await begin('gmail', app, {
+        host: '127.0.0.1:4310',
+        'x-nod-desktop-token': masterKey,
+      });
+      const status = await app.inject({
+        method: 'POST',
+        url: '/api/apps/setup-status',
+        headers,
+        payload: { hashes: [pending.hash] },
+      });
+      assert.equal(status.json().apps[0].available, true);
+      const state = new URL(f.callbacks.at(-1)!).searchParams.get('state');
+      const before = f.callbacks.length;
+      for (const restartAttempt of [undefined, state]) {
+        const response = await app.inject({
+          method: 'POST',
+          url: '/api/apps/gmail/connect',
+          headers,
+          payload: { returnTo: 'window', restartAttempt },
+        });
+        assert.equal(response.statusCode, 403);
+      }
+      assert.equal(f.callbacks.length, before);
+      assert.equal((await start(pending, key)).startStatus, 200);
+      await complete(pending);
     });
   },
 );

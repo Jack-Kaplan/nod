@@ -373,14 +373,38 @@ export async function createApp(dependencies: AppDependencies = {}) {
     trustProxy: false,
     forceCloseConnections: true,
   });
-  const streams = new Set<ServerResponse>();
-  const streamDevices = new WeakMap<ServerResponse, string>();
+  const eventsPath = '/api/events';
+  const browserStreamPath = '/api/browser-handoff/stream';
+  const authenticatingStreams = new Map<ServerResponse, Set<string>>();
+  const streams = new Map<ServerResponse, string | undefined>();
+  const writable = (stream: ServerResponse) => !stream.destroyed && !stream.writableEnded;
+  app.addHook('onRequest', (request, { raw }, done) => {
+    const path = request.routeOptions.url;
+    if ((path === eventsPath || path === browserStreamPath) && writable(raw)) {
+      authenticatingStreams.set(raw, new Set());
+      const cleanup = () => {
+        authenticatingStreams.delete(raw);
+        streams.delete(raw);
+      };
+      raw.once('close', cleanup);
+      raw.once('finish', cleanup);
+    }
+    done();
+  });
   const trackStream = (request: FastifyRequest, stream: ServerResponse) => {
-    streams.add(stream);
-    if (request.deviceSessionId) streamDevices.set(stream, request.deviceSessionId);
+    const revoked = authenticatingStreams.get(stream);
+    authenticatingStreams.delete(stream);
+    if (!writable(stream)) return false;
+    if (!revoked || (request.deviceSessionId && revoked.has(request.deviceSessionId))) {
+      stream.destroy();
+      return false;
+    }
+    streams.set(stream, request.deviceSessionId);
+    return true;
   };
   const closeDeviceStreams = (deviceId: string) => {
-    for (const stream of streams) if (streamDevices.get(stream) === deviceId) stream.destroy();
+    for (const revoked of authenticatingStreams.values()) revoked.add(deviceId);
+    for (const [stream, id] of streams) if (id === deviceId) stream.destroy();
   };
   const compressGzip = promisify(gzip);
   const compressBrotli = promisify(brotliCompress);
@@ -466,7 +490,11 @@ export async function createApp(dependencies: AppDependencies = {}) {
   let stopEventFanout = () => {};
   app.addHook('preClose', async () => {
     stopEventFanout();
-    for (const stream of streams) stream.end();
+    for (const stream of authenticatingStreams.keys()) stream.destroy();
+    for (const stream of streams.keys()) {
+      if (stream.headersSent) stream.end();
+      else stream.destroy();
+    }
   });
   const remoteOrigin = desktopAccess
     ? (dependencies.remoteOrigin ?? desktopRemoteOrigin)
@@ -1289,7 +1317,6 @@ export async function createApp(dependencies: AppDependencies = {}) {
   };
   const eventStreams = new Set<ServerResponse>();
   let keepalive: ReturnType<typeof setInterval> | undefined;
-  const writable = (stream: ServerResponse) => !stream.destroyed && !stream.writableEnded;
   const broadcast = (event: ServerEvent) => {
     if (!eventStreams.size) return;
     const frame = serializeEvent(event);
@@ -1307,15 +1334,14 @@ export async function createApp(dependencies: AppDependencies = {}) {
     eventStreams.clear();
   };
   const refreshFrame = 'data: {"type":"refresh"}\n\n';
-  app.get('/api/events', async (request, reply) => {
+  app.get(eventsPath, async (request, reply) => {
     reply.hijack();
-    if (!writable(reply.raw)) return;
+    if (!trackStream(request, reply.raw)) return;
     const cleanup = () => {
-      streams.delete(reply.raw);
       eventStreams.delete(reply.raw);
       if (!eventStreams.size) stopEventFanout();
     };
-    reply.raw.on('close', cleanup);
+    reply.raw.once('close', cleanup);
     if (!eventStreams.size) {
       events.on('event', broadcast);
       keepalive = setInterval(() => {
@@ -1325,7 +1351,6 @@ export async function createApp(dependencies: AppDependencies = {}) {
       }, 15000);
       keepalive.unref();
     }
-    trackStream(request, reply.raw);
     eventStreams.add(reply.raw);
     try {
       reply.raw.writeHead(200, {
@@ -1337,7 +1362,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       reply.raw.flushHeaders();
       if (writable(reply.raw)) reply.raw.write(refreshFrame);
     } catch (error) {
-      cleanup();
+      reply.raw.destroy();
       throw error;
     }
     if (!writable(reply.raw)) cleanup();
@@ -1521,16 +1546,18 @@ export async function createApp(dependencies: AppDependencies = {}) {
     return reply.type('image/png').send(screen);
   }
   app.get('/api/browser/screen', (_request, reply) => readBrowserScreen(reply));
-  app.get('/api/browser-handoff/stream', async (request, reply) => {
+  app.get(browserStreamPath, async (request, reply) => {
     const view = dependencies.computer?.view;
     if (!view) return reply.code(404).send({ error: 'The browser is unavailable.' });
     const { turnId, view: viewId } = z
       .object({ turnId: z.uuid(), view: z.string().min(1).max(120).optional() })
       .parse(request.query);
+    if (!trackStream(request, reply.raw)) return reply.hijack();
     const browserId = await handoffBrowser(turnId);
+    if (!writable(reply.raw)) return reply.hijack();
     if (!browserId) return reply.code(423).send({ error: handoffClosed });
     const controller = new AbortController();
-    reply.raw.on('close', () => controller.abort());
+    reply.raw.once('close', () => controller.abort());
     const open = () => view(browserId, controller.signal)[Symbol.asyncIterator]();
     let frames = open();
     let closed = false;
@@ -1569,6 +1596,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
     }
     try {
       let next = await firstFrame();
+      if (!writable(reply.raw)) return reply.hijack();
       if (closed) return reply.code(423).send({ error: handoffClosed });
       if (next.done)
         return reply.code(409).send({
@@ -1576,12 +1604,11 @@ export async function createApp(dependencies: AppDependencies = {}) {
             ? 'The browser view did not start. Try opening it again.'
             : "Nod's browser is not showing a page.",
         });
-      if ((await handoffBrowser(turnId)) !== browserId)
-        return reply.code(423).send({ error: handoffClosed });
+      const current = await handoffBrowser(turnId);
+      if (!writable(reply.raw)) return reply.hijack();
+      if (current !== browserId) return reply.code(423).send({ error: handoffClosed });
       if (controller.signal.aborted) return;
       reply.hijack();
-      trackStream(request, reply.raw);
-      reply.raw.on('close', () => streams.delete(reply.raw));
       reply.raw.writeHead(200, {
         'Content-Type': 'application/octet-stream',
         'Cache-Control': 'no-store, no-transform',
@@ -1589,7 +1616,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
         'X-Accel-Buffering': 'no',
       });
       reply.raw.flushHeaders();
-      while (!next.done && !controller.signal.aborted) {
+      while (!next.done && !controller.signal.aborted && writable(reply.raw)) {
         const length = Buffer.alloc(4);
         length.writeUInt32BE(next.value.image.length);
         let acknowledge: Promise<void> | undefined;
@@ -1640,12 +1667,15 @@ export async function createApp(dependencies: AppDependencies = {}) {
         }
       }
     } catch (error) {
-      if (!reply.raw.headersSent) throw error;
+      if (!reply.raw.headersSent) {
+        if (reply.sent) reply.raw.destroy();
+        throw error;
+      }
     } finally {
       clearInterval(check);
       controller.abort();
       void frames.return?.().catch(() => {});
-      if (reply.raw.headersSent) reply.raw.end();
+      if (reply.raw.headersSent && writable(reply.raw)) reply.raw.end();
     }
   });
   app.post('/api/browser-handoff/frame-ack', async (request, reply) => {

@@ -209,7 +209,7 @@ export function subscribeNavigation(listener: () => void) {
 }
 
 export function navigate(path: string) {
-  if (window.location.pathname + window.location.search + window.location.hash === path) return;
+  if (here() === path) return closeChatList();
   const proceed = () => {
     window.history.pushState({ nodNavigationIndex: navigationIndex() + 1 }, '', path);
     commit();

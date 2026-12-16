@@ -3,16 +3,22 @@ import { useEffect } from 'react';
 const MOBILE_VIEWPORT_QUERY = '(pointer: coarse), (max-width: 760px)';
 const KEYBOARD_THRESHOLD_PX = 120;
 
+export function isMobileViewport() {
+  return window.matchMedia(MOBILE_VIEWPORT_QUERY).matches;
+}
+
 export function useVisualViewport() {
   useEffect(() => {
     if (typeof window === 'undefined' || !window.visualViewport) return;
     const vv = window.visualViewport;
+    const root = document.documentElement;
     const media = window.matchMedia(MOBILE_VIEWPORT_QUERY);
     let listening = false;
 
     const clear = () => {
-      document.documentElement.style.removeProperty('--app-viewport-height');
-      delete document.documentElement.dataset.keyboardOpen;
+      root.style.removeProperty('--app-viewport-height');
+      root.style.removeProperty('--app-viewport-top');
+      delete root.dataset.keyboardOpen;
     };
 
     const update = () => {
@@ -20,11 +26,9 @@ export function useVisualViewport() {
         clear();
         return;
       }
-      document.documentElement.style.setProperty(
-        '--app-viewport-height',
-        `${Math.round(vv.height)}px`,
-      );
-      document.documentElement.dataset.keyboardOpen =
+      root.style.setProperty('--app-viewport-height', `${Math.round(vv.height)}px`);
+      root.style.setProperty('--app-viewport-top', `${Math.round(vv.offsetTop)}px`);
+      root.dataset.keyboardOpen =
         window.innerHeight - vv.height > KEYBOARD_THRESHOLD_PX ? 'true' : 'false';
     };
 

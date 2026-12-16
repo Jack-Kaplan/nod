@@ -63,7 +63,11 @@ Local mode can optionally accept paired phones and mobile browsers over a privat
 
 </Steps>
 
-Nod continues listening only on `127.0.0.1`. The desktop window keeps using its per-launch token on `127.0.0.1`, while the remote HTTPS address accepts only revocable paired-device sessions and blocks desktop-only endpoints (`/api/desktop/*`) and token sign-in (`/api/access`). Focusing chat in the desktop app suppresses duplicate Web Push alerts on your phone. To stop remote access, select **Turn off and restart** in **Settings → Devices**.
+For apps that use Composio, open **Apps** in Nod on your computer. Select **Connect** there. The sign-in page only works on that computer. After sign-in, you can use the connected account from your phone.
+
+Nod listens only on `127.0.0.1`. The desktop window uses a new token each time it starts. The remote HTTPS address accepts only paired devices and blocks desktop-only endpoints (`/api/desktop/*`) and token sign-in (`/api/access`). When you focus a chat on your computer, Nod suppresses push alerts for that chat on your phone.
+
+To stop remote access, select **Turn off and restart** in **Settings → Devices**.
 
 ## Setup state and desktop commands
 

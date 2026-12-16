@@ -43,6 +43,7 @@ import { Tabs } from './tabs';
 import { PanelWork, sortSchedules, sortWork, type WorkView } from './bot-work';
 import { usePageData } from '../hooks/use-page-data';
 import { useSwipe } from '../hooks/use-swipe';
+import { isMobileViewport } from '../hooks/use-visual-viewport';
 import { schedulesPath } from '../lib/schedule-reconciliation';
 import { readUiPreference, writeUiPreference } from '../lib/ui-preferences';
 
@@ -1074,7 +1075,7 @@ export function NewBotDialog({ bots, onCreated }: { bots: Bot[]; onCreated(bot: 
           <div className="new-bot-identity">
             <AvatarField name={name.trim() || 'A'} avatar={avatar} onPick={setAvatar} />
             <Input
-              autoFocus
+              autoFocus={open && !isMobileViewport()}
               aria-label="Name"
               placeholder="Name"
               value={name}

@@ -45,9 +45,9 @@ import {
   type AnalyticsProperties,
 } from '../lib/analytics';
 import {
+  messageLinkTarget,
   messageLinkText,
   messageSetupLinks,
-  safeMessageLink,
   setupLink,
 } from '../lib/message-links';
 import {
@@ -330,10 +330,11 @@ export const MessageText = memo(function MessageText({
               </CopyBlock>
             ),
             a: ({ href, children, node }) => {
-              const link = safeMessageLink(href ?? '', origin);
-              if (!link) return <span>{children}</span>;
-              if (href === telegramUrl) return <TelegramChatLink href={telegramUrl} />;
               const linkText = messageLinkText(node?.children ?? []);
+              const link = messageLinkTarget(href ?? '', origin, linkText);
+              if (!link) return <span>{children}</span>;
+              if (link.kind === 'notice') return <span>{link.text}</span>;
+              if (href === telegramUrl) return <TelegramChatLink href={telegramUrl} />;
               const setup = setupLink(link, linkText);
               if (setup && actions.some((action) => action.href === setup.href)) {
                 const phrase = linkText.trim().replace(/\s+/g, ' ');

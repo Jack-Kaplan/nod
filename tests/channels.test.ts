@@ -16,6 +16,7 @@ import { createCommunication } from '../src/server/communication.ts';
 import { locksTable } from '../src/server/locks.ts';
 import { createChatSdkTransport } from '../src/providers/chat-sdk/index.ts';
 import { MessagingAttachmentError, type MessagingTransport } from '../src/ports/messaging.ts';
+import type { WebPushMessage, WebPushResult, WebPushSender } from '../src/ports/web-push.ts';
 import { telegramAttachments, telegramMessage } from '../src/providers/chat-sdk/telegram.ts';
 import {
   createWhatsAppLinkedTransport,
@@ -6192,37 +6193,10 @@ test(
       await admin.end();
     });
 
+    const { deviceTables } = await import('../src/server/db.ts');
     await pool.query(`
-      CREATE TABLE IF NOT EXISTS device_sessions (
-        id uuid PRIMARY KEY,
-        owner_id text NOT NULL,
-        token_hash text NOT NULL UNIQUE,
-        master_token_hash text NOT NULL,
-        label text NOT NULL,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        last_seen_at timestamptz NOT NULL DEFAULT now(),
-        expires_at timestamptz NOT NULL,
-        revoked_at timestamptz
-      );
-      CREATE TABLE IF NOT EXISTS web_push_keys (
-        owner_id text PRIMARY KEY,
-        public_key text NOT NULL,
-        private_key_ciphertext text NOT NULL,
-        created_at timestamptz NOT NULL DEFAULT now()
-      );
-      CREATE TABLE IF NOT EXISTS push_subscriptions (
-        id uuid PRIMARY KEY,
-        owner_id text NOT NULL,
-        device_session_id uuid NOT NULL REFERENCES device_sessions(id) ON DELETE CASCADE,
-        endpoint text NOT NULL,
-        keys_ciphertext text NOT NULL,
-        show_preview boolean NOT NULL DEFAULT true,
-        created_at timestamptz NOT NULL DEFAULT now(),
-        updated_at timestamptz NOT NULL DEFAULT now(),
-        last_delivered_at timestamptz,
-        last_error text,
-        UNIQUE(owner_id, device_session_id)
-      );
+      ${locksTable};
+      ${deviceTables}
       CREATE TABLE IF NOT EXISTS preferences (
         owner_id text PRIMARY KEY,
         quiet_hours_enabled boolean NOT NULL DEFAULT false,
@@ -6245,6 +6219,14 @@ test(
       CREATE TABLE IF NOT EXISTS threads (
         id uuid PRIMARY KEY,
         owner_id text NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS turns (
+        id uuid PRIMARY KEY,
+        owner_id text NOT NULL,
+        thread_id uuid NOT NULL,
+        status text NOT NULL,
+        waiting_reason text,
+        handoff_browser_id text
       );
       CREATE TABLE IF NOT EXISTS messages (
         id uuid PRIMARY KEY,
@@ -6270,7 +6252,6 @@ test(
     const { createTextRedactor } = await import('../src/server/redaction.ts');
     const { insertAssistantMessage, onAssistantMessage } = await import('../src/server/thread.ts');
     const { transaction } = await import('../src/server/transaction.ts');
-    const typeWebPush = await import('../src/ports/web-push.ts');
 
     const encryptionKey = randomBytes(32);
     const keyStore = { id: 'test', configured: true, getKey: async () => encryptionKey };
@@ -6284,15 +6265,13 @@ test(
     const device = await sessions.issue({ userAgent: 'iPhone', standalone: true });
     const presence = createPresenceTracker({ now: () => now.getTime() });
 
-    const sent: Array<import('../src/ports/web-push.ts').WebPushMessage> = [];
-    let nextResult: import('../src/ports/web-push.ts').WebPushResult = {
+    const sent: WebPushMessage[] = [];
+    let nextResult: WebPushResult = {
       ok: true,
       status: 201,
       gone: false,
     };
-    const sender: typeof typeWebPush extends never
-      ? never
-      : import('../src/ports/web-push.ts').WebPushSender = {
+    const sender: WebPushSender = {
       async validateEndpoint(endpoint: string) {
         return new URL(endpoint);
       },
@@ -6303,9 +6282,10 @@ test(
     };
 
     const secretToken = 'synthetic-secret-value-99421';
-    const webPush = createWebPushService({
+    const pushOptions = {
       pool,
       ownerId,
+      masterTokenHash: sessions.masterTokenHash,
       publicOrigin: 'https://nod.tailnet.ts.net',
       desktopMode: false,
       keyStore,
@@ -6313,7 +6293,8 @@ test(
       presence,
       redactText: createTextRedactor([secretToken]),
       now: () => now,
-    });
+    };
+    const webPush = createWebPushService(pushOptions);
 
     const ecdh = createECDH('prime256v1');
     const p256dh = ecdh.generateKeys().toString('base64url');
@@ -6324,11 +6305,11 @@ test(
     assert.equal(configBefore.subscribed, false);
     assert.ok(configBefore.publicKey);
 
-    await webPush.saveSubscription(device.id, {
+    const subscription = {
       endpoint: 'https://web.push.apple.com/synthetic-endpoint',
       keys: { p256dh, auth },
-      showPreview: true,
-    });
+    };
+    await webPush.saveSubscription(device.id, subscription);
     assert.equal((await webPush.config(device.id)).subscribed, true);
 
     const threadId = randomUUID();
@@ -6396,6 +6377,7 @@ test(
     assert.equal(sent.length, 2);
     const hiddenPayload = JSON.parse(sent[1].payload);
     assert.equal(hiddenPayload.body, 'New reply');
+    assert.equal(sent[1].urgency, 'normal');
     assert.doesNotMatch(hiddenPayload.body, /Private personal/);
 
     const clientId = randomUUID();
@@ -6469,46 +6451,142 @@ test(
     );
     assert.equal(afterGone.rowCount, 0);
 
-    const desktopWithoutRemote = createWebPushService({
-      pool,
-      ownerId,
+    const desktopOptions = {
+      ...pushOptions,
       publicOrigin: 'http://127.0.0.1:4310',
       desktopMode: true,
-      keyStore,
-      sender,
-      presence,
-      redactText: createTextRedactor([secretToken]),
-      now: () => now,
-    });
+    };
+    const desktopWithoutRemote = createWebPushService(desktopOptions);
     assert.equal((await desktopWithoutRemote.config(device.id)).supported, false);
 
     const desktopWithRemote = createWebPushService({
-      pool,
-      ownerId,
-      publicOrigin: 'http://127.0.0.1:4310',
+      ...desktopOptions,
       remoteOrigin: 'https://mac.tailnet.ts.net:4310',
-      desktopMode: true,
-      keyStore,
-      sender,
-      presence,
-      redactText: createTextRedactor([secretToken]),
-      now: () => now,
     });
     assert.equal((await desktopWithRemote.config(device.id)).supported, true);
     nextResult = { ok: true, status: 201, gone: false };
-    await desktopWithRemote.saveSubscription(device.id, {
-      endpoint: 'https://web.push.apple.com/synthetic-desktop-endpoint',
-      keys: { p256dh, auth },
-      showPreview: true,
-    });
-    await desktopWithRemote.notifyAssistantMessage({
+    await desktopWithRemote.saveSubscription(device.id, subscription);
+    const notice = {
       ownerId,
       threadId,
       messageId: randomUUID(),
       botId: null,
       text: 'Desktop remote push message.',
-    });
+    };
+    await desktopWithRemote.notifyAssistantMessage(notice);
     assert.equal(sent.length, 6);
     assert.equal(sent[5].subject, 'https://mac.tailnet.ts.net:4310');
+
+    await t.test(
+      'formatted credentials stay out of previews, including at the length limit',
+      async () => {
+        const encoded = Array.from(secretToken, (c) => `&#${c.codePointAt(0)};`).join('');
+        for (const message of [
+          { text: `Result: ${encoded}` },
+          { text: '', attachments: [{ name: `${encoded}.csv` }] },
+          { text: `${'x'.repeat(218)} ${secretToken.replace('secret', '**secret**')}` },
+        ]) {
+          const before = sent.length;
+          await webPush.notifyAssistantMessage({ ...notice, ...message });
+          assert.equal(sent.length, before + 1);
+          const { body } = JSON.parse(sent[before].payload);
+          assert.doesNotMatch(body, /synthetic-secret/);
+          assert.match(body, /\[redacted\]/);
+        }
+      },
+    );
+
+    await t.test(
+      'pending payments and browser handoffs need a reply without disclosing previews',
+      async () => {
+        await webPush.updateSubscription(device.id, { showPreview: false });
+        const before = sent.length;
+        for (const reason of ['credentials', 'question']) {
+          const turnId = randomUUID();
+          await transaction(async (client) => {
+            await client.query(
+              `INSERT INTO turns(id,owner_id,thread_id,status,waiting_reason,handoff_browser_id)
+               VALUES($1,$2,$3,'waiting',$4,$5)`,
+              [turnId, ownerId, threadId, reason, reason === 'question' ? randomUUID() : null],
+            );
+            await insertAssistantMessage(client, { threadId, turnId, chat: null }, notice.text);
+          }, pool);
+          await flushDispatches();
+        }
+        assert.equal(sent.length, before + 2);
+        for (const message of sent.slice(before)) {
+          assert.equal(message.urgency, 'high');
+          assert.notEqual(JSON.parse(message.payload).body, hiddenPayload.body);
+          assert.doesNotMatch(message.payload, /Desktop remote push message/);
+        }
+      },
+    );
+
+    await t.test('rotation excludes old sessions before startup cleanup', async () => {
+      const rotated = createDeviceSessions({
+        pool,
+        ownerId,
+        masterKey: randomBytes(32).toString('base64url'),
+        now: () => now,
+      });
+      const restarted = createWebPushService({
+        ...pushOptions,
+        masterTokenHash: rotated.masterTokenHash,
+      });
+      const before = sent.length;
+      await restarted.notifyAssistantMessage(notice);
+      assert.equal(sent.length, before);
+      await assert.rejects(restarted.sendTest(device.id), { statusCode: 404 });
+      await assert.rejects(restarted.saveSubscription(device.id, subscription), {
+        statusCode: 401,
+      });
+    });
+
+    await t.test('a late 410 cannot unsubscribe a replacement', async () => {
+      const delayed = createWebPushService({
+        ...pushOptions,
+        sender: {
+          ...sender,
+          async send() {
+            await webPush.saveSubscription(device.id, {
+              ...subscription,
+              endpoint: `${subscription.endpoint}-new`,
+            });
+            return { ok: false, status: 410, gone: true };
+          },
+        },
+      });
+      await delayed.sendTest(device.id);
+      assert.equal((await webPush.config(device.id)).subscribed, true);
+    });
+
+    await t.test(
+      'one browser endpoint moves between sessions and stops on revocation',
+      async () => {
+        const other = await sessions.issue({ userAgent: 'iPhone' });
+        await Promise.all(
+          [device, other].map(({ id }) => webPush.saveSubscription(id, subscription)),
+        );
+        const { devices } = await sessions.list();
+        assert.equal(devices.filter((item) => item.pushEnabled).length, 1);
+        await webPush.saveSubscription(device.id, { ...subscription, showPreview: true });
+        await webPush.saveSubscription(other.id, {
+          ...subscription,
+          endpoint: `${subscription.endpoint}#ignored`,
+          showPreview: false,
+        });
+        assert.equal((await webPush.config(device.id)).subscribed, false);
+        assert.equal((await webPush.saveSubscription(device.id, subscription)).showPreview, false);
+        await webPush.saveSubscription(other.id, subscription);
+        const before = sent.length;
+        await webPush.notifyAssistantMessage(notice);
+        assert.equal(sent.length, before + 1);
+        assert.doesNotMatch(sent[before].payload, /Desktop remote push message/);
+        await sessions.revoke(other.id);
+        await webPush.notifyAssistantMessage(notice);
+        assert.equal(sent.length, before + 1);
+        await assert.rejects(webPush.saveSubscription(other.id, subscription), { statusCode: 401 });
+      },
+    );
   },
 );

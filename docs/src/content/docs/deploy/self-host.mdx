@@ -226,7 +226,7 @@ Model and app connections run on the server too. Use addresses the server can re
 
 Install Nod as a Progressive Web App (PWA) on iOS or Android over [public HTTPS](#add-public-https) or [Tailscale Serve](#private-https-with-tailscale-serve). You get all bots, tasks, approvals, private sign-ins, and background push notifications on your phone.
 
-To pair a phone from another signed-in device, open **Settings → Devices** and select **Pair a device**. Nod creates a one-time QR code and an 8-character pairing code. Each code expires in two minutes and works once.
+On a signed-in device, open **Settings → Devices**. Select **Pair a device**. You have two minutes to scan the QR code or enter the 8-character code. Both codes stop working as soon as you use one or select **New code**.
 
 <Tabs syncKey="mobile-platform">
 <TabItem label="iOS (Safari 16.4+)" icon="apple">
@@ -257,9 +257,9 @@ iOS requires adding Nod to your Home Screen before you sign in and turn on push 
 </TabItem>
 </Tabs>
 
-In **Settings → Notifications**, turn off **Show message preview on lock screen** to show only the sender and alert type, such as **Needs your approval**. Select **Send test notification** to check delivery.
+In **Settings → Notifications**, turn off **Show message preview on lock screen** to show only the sender and alert type. For example, a payment or browser sign-in request shows **Needs your reply**. Select **Send test notification** to check delivery.
 
-Manage paired devices in **Settings → Devices**. Select **Revoke** to sign out a device and remove its push subscription right away. Rotating `NOD_AUTH_TOKEN` in [Rotate access](/deploy/server-operations/#rotate-access) revokes every paired device immediately.
+In **Settings → Devices**, select **Revoke** to sign out a device. Nod stops push notifications for that session and cancels any unused pairing code it created. To sign out every device, [rotate access](/deploy/server-operations/#rotate-access).
 
 ## Connect apps on the server
 

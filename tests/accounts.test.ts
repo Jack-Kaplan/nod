@@ -7211,6 +7211,15 @@ describe('model connections', { skip: !process.env.TEST_DATABASE_URL }, () => {
   });
 });
 
+test('the web client accepts a 204 device revocation but rejects an empty 200 device list', async (t) => {
+  const { api } = await import('../src/web/lib/api.ts');
+  let status = 204;
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status }));
+  assert.equal(await api(`/api/devices/${randomUUID()}`, { method: 'DELETE' }), undefined);
+  status = 200;
+  await assert.rejects(api('/api/devices'), SyntaxError);
+});
+
 test('API errors keep the server reason or else the status, never a response body', async (t) => {
   const { responseError } = await import('../src/web/lib/api.ts');
   const { downloadExport } = await import('../src/web/lib/download.ts');

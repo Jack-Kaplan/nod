@@ -8,9 +8,10 @@ function redactPreview(value, secrets) {
 }
 
 export function assistantNotificationPreview(message, secrets = []) {
+  const redact = typeof secrets === 'function' ? secrets : (value) => redactPreview(value, secrets);
   function plain(value) {
     const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-    const source = redactPreview(value, secrets).slice(0, 16_384);
+    const source = redact(value).slice(0, 16_384);
     const text = source
       .replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi, (match, entity) => {
         if (!entity.startsWith('#')) return entities[entity.toLowerCase()] || match;
@@ -41,7 +42,7 @@ export function assistantNotificationPreview(message, secrets = []) {
         /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069]/g,
         '',
       );
-    return redactPreview(text, secrets).replace(/\s+/g, ' ').trim();
+    return redact(text.replace(/\s+/g, ' ').trim());
   }
   let text = plain(typeof message?.text === 'string' ? message.text : '');
   if (!text) {

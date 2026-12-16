@@ -162,7 +162,9 @@ Replace `NOD_AUTH_TOKEN` in `.env`, then recreate the server:
 docker compose up -d --wait server
 ```
 
-Reconnect web and desktop clients with the new token. The previous token no longer grants access. Channel credentials are separate.
+After the restart, the previous token, device cookies, and unused pairing codes no longer grant access. Nod stops push notifications to those sessions. Channel credentials are separate.
+
+Reconnect web and desktop clients with the new token. Then [pair your phone again](/deploy/self-host/#install-nod-on-your-phone).
 
 Don't replace `NOD_VAULT_KEY` to rotate access. It encrypts saved credentials; changing it without re-encrypting those records makes them unreadable.
 

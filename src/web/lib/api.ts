@@ -212,7 +212,7 @@ async function requireOk(response: Response, signal?: AbortSignal) {
 export function api<T>(path: string, options: RequestInit = {}): Promise<T> {
   return request(path, options, async (response, signal) => {
     await requireOk(response, signal);
-    return response.json() as Promise<T>;
+    return (response.status === 204 ? undefined : await response.json()) as T;
   });
 }
 

@@ -273,52 +273,7 @@ export async function initializeDatabase() {
     CREATE INDEX IF NOT EXISTS messages_turn_time ON messages(turn_id,created_at);
     CREATE INDEX IF NOT EXISTS messages_attachments ON messages USING gin (attachments jsonb_path_ops);
     CREATE INDEX IF NOT EXISTS messages_text_search ON messages USING gin (to_tsvector('english',text));
-    CREATE TABLE IF NOT EXISTS device_sessions (
-      id uuid PRIMARY KEY,
-      owner_id text NOT NULL,
-      token_hash text NOT NULL UNIQUE,
-      master_token_hash text NOT NULL,
-      label text NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      last_seen_at timestamptz NOT NULL DEFAULT now(),
-      expires_at timestamptz NOT NULL,
-      revoked_at timestamptz
-    );
-    CREATE INDEX IF NOT EXISTS device_sessions_owner_active ON device_sessions(owner_id,last_seen_at DESC)
-      WHERE revoked_at IS NULL;
-    CREATE TABLE IF NOT EXISTS pairing_codes (
-      id uuid PRIMARY KEY,
-      owner_id text NOT NULL,
-      qr_token_hash text NOT NULL UNIQUE,
-      short_code_hash text NOT NULL UNIQUE,
-      created_by_device_id uuid REFERENCES device_sessions(id) ON DELETE SET NULL,
-      failed_attempts integer NOT NULL DEFAULT 0,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      expires_at timestamptz NOT NULL,
-      consumed_at timestamptz
-    );
-    CREATE INDEX IF NOT EXISTS pairing_codes_owner_active ON pairing_codes(owner_id,expires_at)
-      WHERE consumed_at IS NULL;
-    CREATE TABLE IF NOT EXISTS web_push_keys (
-      owner_id text PRIMARY KEY,
-      public_key text NOT NULL,
-      private_key_ciphertext text NOT NULL,
-      created_at timestamptz NOT NULL DEFAULT now()
-    );
-    CREATE TABLE IF NOT EXISTS push_subscriptions (
-      id uuid PRIMARY KEY,
-      owner_id text NOT NULL,
-      device_session_id uuid NOT NULL REFERENCES device_sessions(id) ON DELETE CASCADE,
-      endpoint text NOT NULL,
-      keys_ciphertext text NOT NULL,
-      show_preview boolean NOT NULL DEFAULT true,
-      created_at timestamptz NOT NULL DEFAULT now(),
-      updated_at timestamptz NOT NULL DEFAULT now(),
-      last_delivered_at timestamptz,
-      last_error text,
-      UNIQUE(owner_id,device_session_id)
-    );
-    CREATE INDEX IF NOT EXISTS push_subscriptions_owner ON push_subscriptions(owner_id);
+    ${deviceTables}
   `);
   await pool.query(
     `UPDATE turns SET status='cancelled',finished_at=now()
@@ -355,3 +310,67 @@ export async function initializeDatabase() {
       );
   }, pool);
 }
+
+export const deviceTables = `
+    CREATE TABLE IF NOT EXISTS device_sessions (
+      id uuid PRIMARY KEY,
+      owner_id text NOT NULL,
+      token_hash text NOT NULL UNIQUE,
+      master_token_hash text NOT NULL,
+      label text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      last_seen_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL,
+      revoked_at timestamptz
+    );
+    CREATE INDEX IF NOT EXISTS device_sessions_owner_active ON device_sessions(owner_id,last_seen_at DESC)
+      WHERE revoked_at IS NULL;
+    CREATE TABLE IF NOT EXISTS pairing_codes (
+      id uuid PRIMARY KEY,
+      owner_id text NOT NULL,
+      master_token_hash text NOT NULL,
+      qr_token_hash text NOT NULL UNIQUE,
+      short_code_hash text NOT NULL UNIQUE,
+      created_by_device_id uuid REFERENCES device_sessions(id) ON DELETE CASCADE,
+      failed_attempts integer NOT NULL DEFAULT 0,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      expires_at timestamptz NOT NULL,
+      consumed_at timestamptz
+    );
+    DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='pairing_codes'::regclass
+        AND attname='master_token_hash' AND NOT attisdropped) THEN
+        DELETE FROM pairing_codes;
+        ALTER TABLE pairing_codes
+          ADD COLUMN master_token_hash text NOT NULL,
+          DROP CONSTRAINT pairing_codes_created_by_device_id_fkey,
+          ADD FOREIGN KEY (created_by_device_id) REFERENCES device_sessions(id) ON DELETE CASCADE;
+        DROP INDEX IF EXISTS pairing_codes_owner_active;
+      END IF;
+    END $$;
+    CREATE UNIQUE INDEX IF NOT EXISTS pairing_codes_one_pending ON pairing_codes(owner_id)
+      WHERE consumed_at IS NULL;
+    CREATE TABLE IF NOT EXISTS web_push_keys (
+      owner_id text PRIMARY KEY,
+      public_key text NOT NULL,
+      private_key_ciphertext text NOT NULL,
+      created_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id uuid PRIMARY KEY,
+      owner_id text NOT NULL,
+      device_session_id uuid NOT NULL REFERENCES device_sessions(id) ON DELETE CASCADE,
+      endpoint text NOT NULL,
+      keys_ciphertext text NOT NULL,
+      show_preview boolean NOT NULL DEFAULT true,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      last_delivered_at timestamptz,
+      last_error text,
+      UNIQUE(owner_id,device_session_id)
+    );
+    UPDATE push_subscriptions SET endpoint=split_part(endpoint,'#',1) WHERE strpos(endpoint,'#')>0;
+    DELETE FROM push_subscriptions p USING push_subscriptions other
+      WHERE p.owner_id=other.owner_id AND p.endpoint=other.endpoint AND p.id<>other.id;
+    CREATE UNIQUE INDEX IF NOT EXISTS push_subscriptions_owner_endpoint ON push_subscriptions(owner_id,endpoint);
+  `;

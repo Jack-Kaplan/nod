@@ -16,12 +16,13 @@ body:has(> .dialog-portal > .dialog-content[data-open]) {
   backdrop-filter: blur(3px);
 }
 .dialog-content {
+  --dialog-viewport-bottom: calc(var(--app-viewport-top, 0px) + var(--app-viewport-height, 100dvh));
   --dialog-viewport-height: calc(
     var(--app-viewport-height, 100dvh) - var(--desktop-titlebar-height, 0px)
   );
   position: fixed;
   z-index: 51;
-  top: calc(50% + var(--desktop-titlebar-height, 0px) / 2);
+  top: calc(var(--dialog-viewport-bottom) - var(--dialog-viewport-height) / 2);
   left: 50%;
   transform: translate(-50%, -50%);
   width: min(490px, calc(100vw - 32px));
@@ -61,7 +62,7 @@ body:has(> .dialog-portal > .dialog-content[data-open]) {
     --dialog-sheet-height: calc(
       var(--dialog-viewport-height) - env(safe-area-inset-top, 0px) - 24px
     );
-    top: var(--app-viewport-height, 100dvh);
+    top: var(--dialog-viewport-bottom);
     left: 0;
     width: 100%;
     max-width: none;
@@ -72,6 +73,9 @@ body:has(> .dialog-portal > .dialog-content[data-open]) {
     border-width: 1px 0 env(safe-area-inset-bottom, 0px);
     border-radius: var(--dialog-radius) var(--dialog-radius) 0 0;
     animation: dialog-sheet-in 280ms var(--ease-enter);
+  }
+  :root[data-keyboard-open='true'] .dialog-portal > .dialog-content {
+    border-bottom-width: 0;
   }
 }
 @media (max-width: 640px) and (prefers-reduced-motion: reduce) {
