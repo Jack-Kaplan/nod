@@ -88,6 +88,8 @@ export const computerRequestArgs = [
   'windowContextIncomplete',
 ];
 const systemKeys = new Set([
+  'cmd+q',
+  'cmd+shift+delete',
   'cmd+shift+esc',
   'cmd+shift+q',
   'cmd+opt+shift+q',
@@ -216,10 +218,11 @@ const blockedApps: Array<[RegExp, string]> = [
   ],
   [/ledger\.live|exodus|electrum|trezor|metamask|phantom|wallet/, 'a crypto wallet'],
 ];
-const viewOnlyApps: Array<[RegExp, string]> = [
+const viewOnlyApps: Array<[pattern: RegExp, why: string, usedInLive?: boolean]> = [
   [
     /^(com\.google\.chrome.*|com\.apple\.safari.*|company\.thebrowser\..*|org\.mozilla\.(?!thunderbird).*|com\.microsoft\.edge.*|com\.brave\.browser.*|com\.operasoftware\..*|com\.vivaldi\..*|app\.zen-browser\..*|com\.kagi\..*|ai\.perplexity\..*|com\.openai\.atlas.*|org\.chromium\..*|chrome|google-chrome(-stable|-beta)?|chromium(-browser)?|msedge|microsoft-edge(-stable)?|firefox(-esr)?|brave(-browser)?|opera|vivaldi(-stable)?|arc|librewolf|zen|org\.gnome\.epiphany|epiphany)$/,
     "a web browser; use Nod's own browser for websites",
+    true,
   ],
   [
     /^(com\.microsoft\.vscode.*|com\.visualstudio\.code.*|com\.todesktop\..*|com\.exafunction\..*|dev\.zed\..*|com\.jetbrains\..*|com\.apple\.dt\.xcode|com\.stablyai\.orca|code(-insiders)?|cursor|windsurf|zed|devenv|jetbrains-.*|idea64|pycharm64|webstorm64)$/,
@@ -271,20 +274,21 @@ export type ComputerPrepared = Record<string, unknown> & {
   };
 };
 type Refusal = IntegrationError & { notRun?: boolean };
+type Limits = { keptOut: string[]; inLive: boolean };
 
 export function isComputerAction(action: string): action is Action {
   return Object.hasOwn(schemas, action);
 }
 
-export function computerAppRule(bundleId: string, keptOut: string[] = []) {
+export function computerAppRule(bundleId: string, keptOut: string[] = [], inLive = false) {
   const names = [appKey(bundleId), leaf(bundleId)];
   const matches = (pattern: RegExp) => names.some((name) => pattern.test(name));
   if (keptOut.some((entry) => names.includes(appKey(entry))))
     return { kind: 'blocked' as const, why: 'an app the owner keeps Nod out of' };
   for (const [pattern, why] of blockedApps)
     if (matches(pattern)) return { kind: 'blocked' as const, why };
-  for (const [pattern, why] of viewOnlyApps)
-    if (matches(pattern)) return { kind: 'view' as const, why };
+  for (const [pattern, why, usedInLive] of viewOnlyApps)
+    if (matches(pattern) && !(inLive && usedInLive)) return { kind: 'view' as const, why };
   return { kind: 'use' as const };
 }
 
@@ -357,6 +361,7 @@ export function createComputerUse(
   const sameApp = (item: Identity, target: { bundle?: string }) =>
     Boolean(item.bundle) && appKey(item.bundle) === appKey(target.bundle ?? '');
   const isGranted = (root: string, app: Identity) =>
+    sessions.whole(root) ||
     [...(grants.get(root)?.values() ?? [])].some((ids) => ids.includes(identity(app)));
   const grants = new Map<string, Map<string, string[]>>();
   const controls = new Map<string, Map<string, Control>>();
@@ -389,9 +394,16 @@ export function createComputerUse(
     signal?.throwIfAborted();
     if (!desktop) throw unavailable();
     if (
-      !['apps', 'windows', 'locate', 'snapshot', 'inspect', 'screenshot', 'point'].includes(
-        String(request.op),
-      )
+      ![
+        'apps',
+        'windows',
+        'locate',
+        'snapshot',
+        'inspect',
+        'screenshot',
+        'point',
+        'foreground',
+      ].includes(String(request.op))
     )
       listing = undefined;
     try {
@@ -413,20 +425,20 @@ export function createComputerUse(
     return listing.apps;
   }
 
-  function ruleFor(app: Identity, keptOut: string[]) {
+  function ruleFor(app: Identity, { keptOut, inLive }: Limits) {
     if (!mac && !app.bundle && !app.program)
       return { kind: 'blocked' as const, why: 'an app Nod can’t identify' };
     const rules = [app.bundle, app.program]
       .filter((id): id is string => Boolean(id))
-      .map((id) => computerAppRule(id, keptOut));
+      .map((id) => computerAppRule(id, keptOut, inLive));
     return (
       rules.find((rule) => rule.kind === 'blocked') ??
       rules.find((rule) => rule.kind === 'view') ?? { kind: 'use' as const }
     );
   }
 
-  function allowed(app: Identity, keptOut: string[], acting: boolean) {
-    const rule = ruleFor(app, keptOut);
+  function allowed(app: Identity, limits: Limits, acting: boolean) {
+    const rule = ruleFor(app, limits);
     if (rule.kind === 'blocked')
       throw new IntegrationError(`${app.name} is ${rule.why}, so Nod never uses it.`, 403);
     if (acting && rule.kind === 'view')
@@ -521,12 +533,14 @@ export function createComputerUse(
     focus = false,
     menu = false,
     target?: { role: string; name: string },
+    drive = false,
   ) {
     const result = await ask(
       {
         op: 'inspect',
         app: app.name,
         bundle: app.bundle,
+        ...(drive ? { drive } : {}),
         ...(window ? { window } : {}),
         ...(focus ? { focus: true } : {}),
         ...(menu ? { menu: true } : {}),
@@ -595,11 +609,11 @@ export function createComputerUse(
     return found;
   }
 
-  function targetOf(root: string, refId: string, keptOut: string[], acting = true) {
+  function targetOf(root: string, refId: string, limits: Limits, acting = true) {
     const found = shown(root, refId);
     if (found.secure) throw new IntegrationError('Nod never uses password fields.', 403);
     const app = { bundle: found.bundle, program: found.program, pid: found.pid, name: found.app };
-    allowed(app, keptOut, acting);
+    allowed(app, limits, acting);
     granted(root, app);
     return found;
   }
@@ -607,7 +621,7 @@ export function createComputerUse(
   async function appFor(
     root: string,
     processId: number,
-    keptOut: string[],
+    limits: Limits,
     acting: boolean,
     signal?: AbortSignal,
   ) {
@@ -615,7 +629,7 @@ export function createComputerUse(
     const app = apps.find((item) => item.pid === processId);
     if (!app)
       throw new IntegrationError(`No running app has pid ${processId}. List apps again.`, 404);
-    allowed(app, keptOut, acting);
+    allowed(app, limits, acting);
     granted(root, app);
     unique(apps, app);
     return app;
@@ -656,7 +670,7 @@ export function createComputerUse(
     const apps = await running(signal);
     const app = apps.find((item) => item.pid === input.pid && item.bundle === input.bundle);
     if (!app) throw new IntegrationError('That app closed. Select an open app.', 409);
-    allowed(app, keptOut, acting);
+    allowed(app, { keptOut, inLive: true }, acting);
     unique(apps, app);
     const windows = (await windowsOf(app, signal)).windows?.filter((item) => !item.hidden) ?? [];
     if (input.window && !windows.some((item) => item.id === input.window))
@@ -687,25 +701,29 @@ export function createComputerUse(
     if (!live_id) {
       if (action === 'COMPUTER_POINT' || action === 'COMPUTER_WATCH')
         throw new IntegrationError('Start a live session first.', 403);
-      return { root, keptOut, signal };
+      return { root, limits: { keptOut, inLive: false }, signal };
     }
-    const session = sessions.get(live_id);
-    if (session.mode === 'talk')
+    const shared = sessions.get(live_id);
+    if (shared.mode === 'talk')
       throw new IntegrationError('This conversation has no window access.', 403);
+    const session = shared.mode === 'computer' ? undefined : shared;
+    const limits = { keptOut, inLive: true };
     const acting = !observing.has(action);
     if (
-      (acting && session.mode !== 'act') ||
+      (acting && shared.mode === 'guide') ||
       action === 'COMPUTER_FOCUS' ||
-      action === 'COMPUTER_OPEN' ||
       action === 'COMPUTER_APPS' ||
       action === 'COMPUTER_KEEP_OUT' ||
-      (action === 'COMPUTER_SCREENSHOT' && !session.pictures) ||
-      args.menu ||
-      (args.pid !== undefined && args.pid !== session.pid) ||
-      (args.window !== undefined && args.window !== session.window)
+      (action === 'COMPUTER_SCREENSHOT' && !shared.pictures) ||
+      (session
+        ? action === 'COMPUTER_OPEN' ||
+          args.menu ||
+          (args.pid !== undefined && args.pid !== session.pid) ||
+          (args.window !== undefined && args.window !== session.window)
+        : action === 'COMPUTER_WATCH')
     )
       throw new IntegrationError('This step is outside the selected window or live mode.', 403);
-    if (typeof args.ref === 'string') {
+    if (session && typeof args.ref === 'string') {
       const found = shown(root, args.ref);
       if (
         found.pid !== session.pid ||
@@ -716,18 +734,93 @@ export function createComputerUse(
         throw new IntegrationError('This control is outside the selected window.', 403);
     }
     signal = signal
-      ? AbortSignal.any([signal, session.controller.signal])
-      : session.controller.signal;
+      ? AbortSignal.any([signal, shared.controller.signal])
+      : shared.controller.signal;
     if (acting || action === 'COMPUTER_WATCH' || action === 'COMPUTER_POINT')
-      signal = AbortSignal.any([signal, session.input.signal]);
+      signal = AbortSignal.any([signal, shared.input.signal]);
+    if (!session) return { root: shared.id, limits, shared, signal };
     const apps = await running(signal);
     signal.throwIfAborted();
     const app = apps.find((item) => item.pid === session.pid && item.bundle === session.bundle);
     if (!app) throw new IntegrationError('The selected app closed. Stop this session.', 409);
-    allowed(app, keptOut, acting);
+    allowed(app, limits, acting);
     unique(apps, app);
     grant(root, app);
-    return { root, keptOut, session, signal };
+    return { root, limits, session, shared, signal };
+  }
+
+  async function front(
+    shared: { front?: { pid: number; window: string } },
+    limits: Limits,
+    signal?: AbortSignal,
+  ) {
+    const [listed, focused] = await Promise.all([
+      running(signal),
+      ask({ op: 'foreground' }, signal) as Promise<{
+        pid?: number;
+        window?: string;
+        own?: boolean;
+        open?: number[];
+      }>,
+    ]);
+    const apps = focused.open?.length
+      ? listed.filter((item) => focused.open!.includes(item.pid))
+      : listed;
+    const at = focused.own ? shared.front : focused;
+    const app = apps.find((item) => item.pid === at?.pid);
+    if (
+      !app ||
+      ruleFor(app, limits).kind === 'blocked' ||
+      apps.filter((item) => identity(item) === identity(app)).length > 1
+    )
+      return { apps };
+    const window = (await windowsOrReason(app, signal)).windows?.find(
+      (item) => item.id === at?.window && !item.hidden,
+    );
+    if (!window) return { apps };
+    shared.front = { pid: app.pid, window: window.id };
+    return { apps, app, window };
+  }
+
+  async function settled(
+    root: string,
+    limits: Limits,
+    at: { pid: number; window?: string },
+    session?: { lastView?: string },
+    signal?: AbortSignal,
+  ) {
+    try {
+      await delay(session ? 120 : 250, undefined, { signal });
+      listing = undefined;
+      const app = await appFor(root, at.pid, limits, false, signal);
+      const windows = (await windowsOf(app, signal)).windows?.filter((item) => !item.hidden) ?? [];
+      const window =
+        windows.find((item) => item.id === at.window) ?? (session ? undefined : windows[0]);
+      if (!window)
+        return session ? { view: { error: 'The selected window closed.' } } : { windows };
+      const read = () =>
+        snapshot(
+          root,
+          app,
+          { window: window.id, windowTitle: window.title },
+          signal,
+          session,
+          true,
+        );
+      let view = await read();
+      if (session && 'changed' in view && view.changed === false) {
+        await delay(220, undefined, { signal });
+        view = await read();
+      }
+      return session ? { view } : { view, windows };
+    } catch (error) {
+      if (signal?.aborted) return {};
+      return {
+        view: {
+          error: `The input ran. Nod could not read the result. ${error instanceof Error ? error.message : String(error)}`,
+        },
+      };
+    }
   }
 
   async function liveWindow(turn: OwnedTurn, signal: AbortSignal) {
@@ -744,13 +837,69 @@ export function createComputerUse(
     const {
       root,
       session,
-      keptOut,
+      shared,
+      limits,
       signal: active,
     } = await ready(turn, 'COMPUTER_SNAPSHOT', {}, signal, owner);
-    if (!session) throw new IntegrationError('This live session ended.', 409);
-    sessions.setStep(session.id, 'snapshot');
+    if (!shared) throw new IntegrationError('This live session ended.', 409);
+    sessions.setStep(shared.id, 'snapshot');
     try {
-      const app = await appFor(root, session.pid, keptOut, false, active);
+      if (!session) {
+        listing = undefined;
+        const {
+          apps,
+          app,
+          window,
+          unread,
+        }: Awaited<ReturnType<typeof front>> & { unread?: string } = await front(
+          shared,
+          limits,
+          active,
+        ).catch((error: unknown) => {
+          active.throwIfAborted();
+          return { apps: [], unread: error instanceof Error ? error.message : String(error) };
+        });
+        const view =
+          app &&
+          window &&
+          (await snapshot(
+            root,
+            app,
+            { window: window.id, windowTitle: window.title },
+            active,
+            undefined,
+            true,
+          ).catch((error: unknown) => {
+            active.throwIfAborted();
+            return {
+              window: redactSecretText(window.title),
+              error: error instanceof Error ? error.message : String(error),
+            };
+          }));
+        return {
+          mode: 'computer' as const,
+          pictures: shared.pictures,
+          interrupted,
+          apps: apps.flatMap((item) => {
+            const rule = ruleFor(item, limits);
+            return rule.kind === 'blocked'
+              ? []
+              : [
+                  {
+                    pid: item.pid,
+                    bundle: item.bundle,
+                    name: item.name,
+                    ...(rule.kind === 'view' ? { viewOnly: true } : {}),
+                  },
+                ];
+          }),
+          ...(app && view
+            ? { front: { pid: app.pid, bundle: app.bundle, name: app.name, ...view } }
+            : {}),
+          ...(unread ? { unread } : {}),
+        };
+      }
+      const app = await appFor(root, session.pid, limits, false, active);
       const win = (await windowsOf(app, active)).windows?.find(
         (item) => item.id === session.window && !item.hidden,
       );
@@ -764,7 +913,7 @@ export function createComputerUse(
       );
       return { mode: session.mode, pictures: session.pictures, view, interrupted };
     } finally {
-      sessions.setStep(session.id, undefined);
+      sessions.setStep(shared.id, undefined);
     }
   }
 
@@ -775,11 +924,20 @@ export function createComputerUse(
     signal?: AbortSignal,
   ): Promise<ComputerPrepared> {
     signal = signal ? AbortSignal.any([signal, access.signal]) : access.signal;
-    const { root, keptOut, session, signal: active } = await ready(turn, action, args, signal);
+    if (typeof args.ref === 'string' && !args.ref.startsWith('@'))
+      args = { ...args, ref: `@${args.ref}` };
+    const {
+      root,
+      limits,
+      session,
+      shared,
+      signal: active,
+    } = await ready(turn, action, args, signal);
     signal = active;
-    if (session) sessions.setStep(session.id, step(action));
+    const whole = Boolean(shared && !session);
+    if (shared) sessions.setStep(shared.id, step(action));
     try {
-      const revision = session && needsCheck(action) ? { liveRevision: session.revision } : {};
+      const revision = shared && needsCheck(action) ? { liveRevision: shared.revision } : {};
       const input = validate(
         action,
         session && !targeted.has(action)
@@ -791,8 +949,9 @@ export function createComputerUse(
         const app =
           (await running(signal)).find((item) => sameApp(item, { bundle: input.bundle })) ??
           ((await ask({ op: 'locate', bundle: input.bundle }, signal)) as Identity);
-        allowed(app, keptOut, false);
+        allowed(app, limits, false);
         return {
+          ...revision,
           app: {
             bundle: app.bundle,
             name: app.name,
@@ -801,12 +960,12 @@ export function createComputerUse(
         };
       }
       if (targeted.has(action)) {
-        const found = targetOf(root, input.ref!, keptOut, !observing.has(action));
+        const found = targetOf(root, input.ref!, limits, !observing.has(action));
         const node =
           action === 'COMPUTER_POINT'
             ? undefined
             : await live(found, input.ref!, signal, Boolean(session));
-        const app = await appFor(root, found.pid!, keptOut, !observing.has(action), signal);
+        const app = await appFor(root, found.pid!, limits, !observing.has(action), signal);
         const chosen = found.menu
           ? undefined
           : (found.windowId ?? shownWindow(await windowsOf(app, signal))?.id);
@@ -821,10 +980,15 @@ export function createComputerUse(
             ? { replacesText: replacesText(action, node, selectedByNod(root, found.bundle)) }
             : {}),
           ...(needsCheck(action)
-            ? await windowContext(app, chosen, signal, false, !chosen && found.menu, {
-                role: found.role,
-                name: found.name,
-              })
+            ? await windowContext(
+                app,
+                chosen,
+                signal,
+                false,
+                !chosen && found.menu,
+                { role: found.role, name: found.name },
+                whole,
+              )
             : {}),
         };
       }
@@ -833,7 +997,7 @@ export function createComputerUse(
           `${input.keys} is a system shortcut, so Nod never sends it. Use the app's own controls.`,
           403,
         );
-      const app = await appFor(root, input.pid!, keptOut, !observing.has(action), signal);
+      const app = await appFor(root, input.pid!, limits, !observing.has(action), signal);
       const base = { ...input, ...revision, app: { bundle: app.bundle, name: app.name } };
       if (input.ref) {
         const part = shown(root, input.ref);
@@ -864,10 +1028,12 @@ export function createComputerUse(
         menu: false,
         window: chosen.id,
         windowTitle: chosen.title,
-        ...(action === 'COMPUTER_KEY' ? await windowContext(app, chosen.id, signal, true) : {}),
+        ...(action === 'COMPUTER_KEY'
+          ? await windowContext(app, chosen.id, signal, true, false, undefined, whole)
+          : {}),
       };
     } catch (error) {
-      if (session) sessions.setStep(session.id, undefined);
+      if (shared) sessions.setStep(shared.id, undefined);
       throw error;
     }
   }
@@ -889,12 +1055,14 @@ export function createComputerUse(
     prepared: ComputerPrepared,
     signal?: AbortSignal,
     session?: { lastView?: string },
+    inLive = Boolean(session),
   ) {
-    const full = Boolean(session);
     const menu = Boolean(prepared.menu);
+    const full = inLive && Boolean(prepared.window) && !menu;
     const request = {
       op: 'snapshot',
-      ...(full ? { full: true, passive: true } : {}),
+      ...(full ? { full: true } : {}),
+      ...(session ? { passive: true } : inLive ? { drive: true } : {}),
       app: app.name,
       bundle: app.bundle,
       ...(prepared.window ? { window: prepared.window } : {}),
@@ -993,21 +1161,28 @@ export function createComputerUse(
     signal?: AbortSignal,
   ): Promise<() => Promise<unknown>> {
     signal?.throwIfAborted();
-    const { root, keptOut, session, signal: active } = await ready(turn, action, prepared, signal);
+    const {
+      root,
+      limits,
+      session,
+      shared,
+      signal: active,
+    } = await ready(turn, action, prepared, signal);
     signal = active;
-    if (session && needsCheck(action) && prepared.liveRevision !== session.revision)
+    if (shared && needsCheck(action) && prepared.liveRevision !== shared.revision)
       throw new IntegrationError('The owner changed the instruction. This step did not run.', 409);
+    const whole = shared && !session ? shared : undefined;
     if (action === 'COMPUTER_APPS') {
       const apps = await Promise.all(
         (await running(signal)).map((app) =>
-          ruleFor(app, keptOut).kind !== 'blocked' && isGranted(root, app)
+          ruleFor(app, limits).kind !== 'blocked' && isGranted(root, app)
             ? windowsOrReason(app, signal)
             : app,
         ),
       );
       return async () => ({
         apps: apps.map((app) => {
-          const rule = ruleFor(app, keptOut);
+          const rule = ruleFor(app, limits);
           return {
             pid: app.pid,
             bundle: app.bundle,
@@ -1031,7 +1206,7 @@ export function createComputerUse(
     }
     if (action === 'COMPUTER_OPEN') {
       const target = prepared.app!;
-      allowed(target, keptOut, false);
+      allowed(target, limits, false);
       return async () => {
         listing = undefined;
         const before = await running(signal);
@@ -1049,26 +1224,65 @@ export function createComputerUse(
             pid = (await running(signal)).find((item) => sameApp(item, target))?.pid;
             if (pid === undefined) throw error;
           }
-        listing = undefined;
-        const after = await running(signal);
-        const app =
-          after.find((item) => item.pid === pid) ?? after.find((item) => sameApp(item, target));
-        if (app) unique(after, app);
+        let app: App | undefined;
+        let read: App | undefined;
+        for (let attempt = 0; ; attempt++) {
+          listing = undefined;
+          const after = await running(signal);
+          app =
+            after.find((item) => item.pid === pid) ?? after.find((item) => sameApp(item, target));
+          if (app) unique(after, app);
+          read = app && (await windowsOrReason(app, signal));
+          if (
+            !whole ||
+            attempt === 12 ||
+            read?.windowsError ||
+            read?.windows?.some((item) => !item.hidden)
+          )
+            break;
+          await delay(300, undefined, { signal });
+        }
         grant(root, target, app);
+        const window = whole && read?.windows?.find((item) => !item.hidden);
         return {
           pid: app?.pid ?? pid,
           bundle: target.bundle,
           name: target.name,
-          ...(app
-            ? await windowsOrReason(app, signal).then((read) =>
-                read.windowsError ? { windowsError: read.windowsError } : { windows: read.windows },
-              )
+          ...(read
+            ? read.windowsError
+              ? { windowsError: read.windowsError }
+              : { windows: read.windows }
             : { windows: [] }),
+          ...(app && window
+            ? {
+                ...(await ask(
+                  { op: 'raise', app: app.name, bundle: app.bundle, window: window.id },
+                  signal,
+                ).then(
+                  () => ({ inFront: true }),
+                  (error: Error) => {
+                    signal?.throwIfAborted();
+                    return { inFront: false, notInFront: error.message };
+                  },
+                )),
+                view: await snapshot(
+                  root,
+                  app,
+                  { window: window.id, windowTitle: window.title },
+                  signal,
+                  undefined,
+                  true,
+                ).catch((error: Error) => {
+                  signal?.throwIfAborted();
+                  return { error: error.message };
+                }),
+              }
+            : {}),
         };
       };
     }
     if (targeted.has(action)) {
-      const found = targetOf(root, String(prepared.ref), keptOut, !observing.has(action));
+      const found = targetOf(root, String(prepared.ref), limits, !observing.has(action));
       if (
         found.role !== prepared.control?.role ||
         found.name !== prepared.control?.name ||
@@ -1085,6 +1299,7 @@ export function createComputerUse(
           ask(
             {
               op: 'point',
+              ...(whole ? { drive: true } : {}),
               ref: prepared.ref,
               ...(typeof prepared.label === 'string' ? { label: prepared.label } : {}),
               app: found.app,
@@ -1116,6 +1331,13 @@ export function createComputerUse(
           {
             op: step(action),
             ...(session ? { pace: session.pace, pid: session.pid, noSecureFocus: true } : {}),
+            ...(whole
+              ? {
+                  drive: true,
+                  noSecureFocus: true,
+                  ...(found.windowId ? { pace: whole.pace } : {}),
+                }
+              : {}),
             ref: prepared.ref,
             app: found.app,
             bundle: found.bundle,
@@ -1142,10 +1364,19 @@ export function createComputerUse(
         return {
           done: true,
           ...(result.disposition?.delivery ? { delivery: result.disposition.delivery } : {}),
+          ...(shared
+            ? await settled(
+                root,
+                limits,
+                { pid: found.pid!, window: found.windowId },
+                session,
+                signal,
+              )
+            : {}),
         };
       };
     }
-    const app = await appFor(root, Number(prepared.pid), keptOut, !observing.has(action), signal);
+    const app = await appFor(root, Number(prepared.pid), limits, !observing.has(action), signal);
     if (app.bundle !== prepared.app?.bundle)
       throw new IntegrationError('That app closed or changed since this step was checked.', 409);
     if (session && (action === 'COMPUTER_WATCH' || action === 'COMPUTER_SNAPSHOT') && !prepared.ref)
@@ -1162,7 +1393,8 @@ export function createComputerUse(
           await delay(350, undefined, { signal });
         }
       };
-    if (action === 'COMPUTER_SNAPSHOT') return () => snapshot(root, app, prepared, signal, session);
+    if (action === 'COMPUTER_SNAPSHOT')
+      return () => snapshot(root, app, prepared, signal, session, Boolean(shared));
     if (action === 'COMPUTER_FIND')
       return () => find(root, app, prepared, signal, session?.mode === 'guide');
     const scope = {
@@ -1170,6 +1402,7 @@ export function createComputerUse(
       bundle: app.bundle,
       window: prepared.window,
       ...(session ? { pace: session.pace, pid: session.pid } : {}),
+      ...(whole ? { drive: true } : {}),
     };
     if (action === 'COMPUTER_SCREENSHOT')
       return () =>
@@ -1195,7 +1428,18 @@ export function createComputerUse(
         },
         signal,
       ).then(...tracked(root, app.bundle, action));
-      return { done: true };
+      return {
+        done: true,
+        ...(shared
+          ? await settled(
+              root,
+              limits,
+              { pid: app.pid, window: prepared.window as string | undefined },
+              session,
+              signal,
+            )
+          : {}),
+      };
     };
   }
 
@@ -1274,31 +1518,43 @@ export function createComputerUse(
     sessions.registerRoutes(
       app,
       async (input) => {
-        if (input.mode === 'talk') {
-          if (!desktop) throw unavailable();
-          return;
-        }
-        await selected(input, input.mode === 'act');
+        if (!desktop) throw unavailable();
+        if (input.mode === 'talk') return;
+        if (input.mode !== 'computer') return void (await selected(input, input.mode === 'act'));
+        if (!(await settings()).enabled)
+          throw new IntegrationError('Turn on Computer use in Settings first.', 403);
       },
       stop,
       speech,
       options.continuous,
       async (target, signal) => {
         listing = undefined;
+        const picture = (app: App, window: string) =>
+          ask(
+            {
+              op: 'screenshot',
+              app: app.name,
+              bundle: app.bundle,
+              pid: app.pid,
+              window,
+              passive: true,
+              noSecureFocus: true,
+              liveFrame: true,
+            },
+            signal,
+          );
+        if (target.mode === 'computer') {
+          const { enabled, keptOut } = await settings();
+          if (!enabled) throw new IntegrationError('Turn on Computer use in Settings first.', 403);
+          const { app, window } = await front(target, { keptOut, inLive: true }, signal);
+          if (!app || !window) return;
+          const response = await picture(app, window.id).catch((error: Error) => {
+            if (signal.aborted || !/^(STALE_REF|POLICY_DENIED):/.test(error.message)) throw error;
+          });
+          return typeof response?.image === 'string' ? response.image : undefined;
+        }
         const { app } = await selected(target, target.mode === 'act', signal);
-        const response = await ask(
-          {
-            op: 'screenshot',
-            app: app.name,
-            bundle: app.bundle,
-            pid: app.pid,
-            window: target.window,
-            passive: true,
-            noSecureFocus: true,
-            liveFrame: true,
-          },
-          signal,
-        );
+        const response = await picture(app, target.window);
         if (typeof response.image !== 'string')
           throw new IntegrationError('The selected window has no image.', 409);
         return response.image;
@@ -1314,7 +1570,7 @@ export function createComputerUse(
       const apps = await running();
       const target = apps.find((item) => item.pid === focused.pid);
       if (!target) return { enabled };
-      const rule = ruleFor(target, keptOut);
+      const rule = ruleFor(target, { keptOut, inLive: true });
       if (rule.kind === 'blocked') return { enabled };
       unique(apps, target);
       const window = (await windowsOf(target)).windows?.find(
@@ -1330,7 +1586,7 @@ export function createComputerUse(
       if (!enabled) throw new IntegrationError('Turn on Computer use in Settings first.', 403);
       listing = undefined;
       return (await running()).flatMap((item) => {
-        const rule = ruleFor(item, keptOut);
+        const rule = ruleFor(item, { keptOut, inLive: true });
         return rule.kind === 'blocked'
           ? []
           : [

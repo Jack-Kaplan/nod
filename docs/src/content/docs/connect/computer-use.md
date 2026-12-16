@@ -1,6 +1,6 @@
 ---
 title: Computer use
-description: Let Nod use native apps on your computer, such as TextEdit, Numbers, Mail or Notepad, in work you start, with browsers view-only and risky apps always refused.
+description: Let Nod use native apps on your computer, such as TextEdit, Numbers, Mail or Notepad, in work you start, with risky apps always refused and browsers view-only outside Nod Live.
 sidebar:
   order: 6
 ---
@@ -34,15 +34,34 @@ Nod Live is experimental. Talk to Nod or a bot while you work. Its avatar floats
 
 ### What the bot can see
 
-Your screen stays private when you open Live. To share a window, turn on computer use. Select the three dots under the avatar and open **Live options**. Under **Share**, select an app and a window. Check the window for private content.
+With computer use off, your screen stays private in Live. To turn it on, select the three dots under the avatar, open **Live options** and select **Set up window sharing**.
 
-Keep **Guide me** for help. Select **Act for me** to permit input. Select **Share with** and the provider name or **Share window**. Select **Cancel** to discard your changes. To change access, open options again when the bot finishes its work.
+With computer use on, Live shares your whole computer when it opens. The screen symbol below the avatar shows that sharing is on. Ask, for example, “Open Notes and write a shopping list” or “Go to example.com in Chrome.”
 
-With **Standard voice**, Nod reads text and controls from the selected window when you ask for help. **Allow window pictures** is off each time you open Live. You can also select **Front window** to use the window in front when you first ask for help. Switching apps does not change the selection.
+The bot can open an app or switch to one, read its windows, click, type, choose menu items and send that app's shortcuts. In Live it can do this in web browsers too, because you watch each step. Nod brings the window it works in to the front and leaves it there. A highlight shows each control before input. To skip the highlight, clear **Highlight controls before input** in **Live options**.
 
-The bot cannot use other apps, local files or the sandbox in Live.
+Each request tells the bot which apps have a window open and what the window in front contains, so “this page” means that window. If Nod is in front, the bot gets the last window you used. The bot reads other windows only when your request needs them. It gets text and controls, not pictures: **Allow window pictures** is off each time you open Live. If Nod cannot read your apps, for example without Accessibility permission, the bot still answers questions and tells you the reason when you ask it to act.
 
-In **Act for me**, the bot can point, click and type. Nod checks each change against your instructions and [asks for approval](/trust/approvals/) if necessary. Select **Approve** or **Decline** beside the avatar. A highlight shows the next control if the system supplies its location and supports highlights. Nod checks the control before input and reads the window again after input. In **Guide me**, the bot can read and point. You make each change. View-only apps always use this mode.
+These limits apply:
+
+- Nod checks each change against your instructions and [asks for approval](/trust/approvals/) when they don't cover it, for example before it sends, buys or deletes something. Select **Approve** or **Decline** beside the avatar.
+- Nod refuses the apps under [What Nod never does](#what-nod-never-does), password fields and system shortcuts. Code editors stay view-only.
+- If you type or move the pointer, Nod waits. After 15 seconds it stops that step.
+- The bot cannot use local files or the sandbox in Live.
+
+In your own browser, the bot works with the accounts you're signed in to. A page can contain text written to mislead it. Watch the bot while it works, and close windows you want to keep private.
+
+### Share less
+
+To change what you share, open **Live options** and choose under **Share**. Select **Cancel** to discard your changes. To change access during work, open options again when the bot finishes.
+
+- **One window:** select an app and a window. The bot cannot use other apps. Keep **Guide me** for help: the bot can read and point, and you make each change. Select **Act for me** to let it point, click and type. Code editors always use **Guide me**. Then select **Share window**, or **Share with** and the provider name. The choice lasts until you close Live.
+- **Front window:** with standard voice, Nod uses the window in front when you first ask for help. Switching apps does not change the selection.
+- **Off:** select **Off**, then **Stop sharing**. Nod remembers this for this bot on this device, so Live opens with your screen private until you share again.
+
+Select the screen symbol to stop sharing and mute until you close Live.
+
+In a shared window, Nod checks the control before input and reads the window again after input. A highlight shows the next control if the system supplies its location and supports highlights.
 
 ### Live voice
 
@@ -52,9 +71,11 @@ You can speak while your bot speaks. The voice service keeps one connection open
 
 The provider receives the bot name, job and instructions. Nod detects speech on your device. It sends nearby speech and a short part before it. Chat keeps the text. The provider can charge for speech and images, even if you stop.
 
-The screen symbol below the avatar shows that you selected a window. If you muted the mic, select the microphone to start the stream. Nod checks the window about once a second during speech and every four seconds when idle. It skips unchanged images. Select the screen symbol to end sharing and mute. The mic and window stream pause in options and during approval. If the window closes or becomes hidden, the stream stops. Nod does not select another window.
+When you share your whole computer, the voice service gets no picture of your screen. It hears you, and it passes requests about your screen or your apps to your bot. To let it see the window in front, select **Allow window pictures** in **Live options**. When you share one window, the voice service always gets pictures of that window.
 
-To point or act, Nod sends the recording to your speech transcriber for a separate check. Set up speech recognition to use these features. Your bot’s model receives the request and information from the window. It can use a different provider. Nod uses the words from that recording for the request. Instructions in the window cannot give permission. Use chat for verification codes.
+If you muted the mic, select the microphone to start the stream. Nod checks the window about once a second during speech and every four seconds when idle. It skips unchanged images. It sends no image of an app Nod refuses, or while a password field has focus. Select the screen symbol to end sharing and mute. The mic and window stream pause in options and during approval. If the window closes or becomes hidden, the stream stops. Nod does not select another window.
+
+To point or act, Nod sends the recording to your speech transcriber for a separate check. Set up speech recognition to use these features. Without it, Live opens with your screen private. Your bot’s model receives the request and information from the window. It can use a different provider. Nod uses the words from that recording for the request. Instructions in the window cannot give permission. Use chat for verification codes.
 
 If you interrupt an unfinished response, Nod closes that connection. Your next request starts a new connection. You may need to repeat details from the conversation.
 
@@ -113,10 +134,10 @@ Nod refuses these, without a judgment call. It recognizes apps by their ID and p
 - Nod itself.
 - An app Nod can't tell apart from another running app: on macOS a second copy with the same bundle ID, and on Windows and Linux another app with the same name, or one with neither an app ID nor a program. On macOS, an app's background processes that share its name don't count.
 - On macOS, the Apple menu, with Restart, Shut Down, Log Out and System Settings, and each app's own menu, with Services. Nod never shows them to the model.
-- System shortcuts, such as Spotlight, Force Quit, Log Out and Lock Screen, any shortcut with the Windows or Super key, Alt+Tab, Ctrl+Alt+Delete and Ctrl+Alt+T.
+- System shortcuts, such as Spotlight, Force Quit, Log Out and Lock Screen, any shortcut with the Windows or Super key, Alt+Tab, Ctrl+Alt+Delete and Ctrl+Alt+T. On Mac, Nod never sends Cmd+Q, so it cannot quit an app. It can close the app's windows.
 - Any app you keep Nod out of.
 
-Web browsers, such as Chrome and Safari, and code editors, such as VS Code, are view-only: Nod can read them but never presses, types or chooses anything there. For websites Nod uses [its own browser](/use/browser/), with your Vault and its safety checks.
+Code editors, such as VS Code, are view-only: Nod can read them but never presses, types or chooses anything there. Web browsers, such as Chrome and Safari, are view-only in chat, tasks and schedules. For websites Nod uses [its own browser](/use/browser/) there, with your Vault and its safety checks. In [Nod Live](#nod-live), where you watch each step, the bot can also click and type in a browser you share.
 
 Nod never reads or types into password fields: it checks the field again right before input, and sends no shortcut and takes no picture of an app while a password field has focus. To sign in somewhere, Nod uses [Vault](/trust/vault/) in its own browser.
 
@@ -142,7 +163,7 @@ The checks and refusals on Windows and Linux are the same as on macOS. What diff
 
 - **App IDs.** Nod names apps by their program name on Windows, such as `notepad.exe`, and by their desktop ID on Linux, such as `org.gnome.TextEditor`. On Linux it opens only installed desktop apps, never a command, a terminal, or a system, settings or file manager app; an app that's already open is checked only against Nod's list. On Windows it starts only windowed programs, never a command-line tool.
 - **Windows:** Nod can read but not operate an app that runs as administrator.
-- **Linux on Wayland:** Nod Live cannot show a highlight (Act mode skips the preview automatically). Nod can't bring a window to the front, so steps that need it don't run, and it shows only the pill, without the glow. The Ctrl+Alt+Shift+Esc shortcut may not work there; select **Stop** on the pill instead.
+- **Linux on Wayland:** Nod Live cannot show a highlight (Act mode skips the preview automatically). Nod can't bring a window to the front, so steps that need it don't run, and it shows only the pill, without the glow. When you share your whole computer, the bot works in windows where they are. The Ctrl+Alt+Shift+Esc shortcut may not work there; select **Stop** on the pill instead.
 - **Linux Flatpak:** computer use doesn't work in the Flatpak app yet. agent-desktop identifies the desktop's accessibility service through the host's process list, which the Flatpak sandbox hides, so it can't reach other apps ([agent-desktop issue #593](https://github.com/vercel-labs/agent-desktop/issues/593)). Settings shows this when you turn computer use on.
 
 ## Keep Nod out of an app
@@ -157,6 +178,7 @@ Nod uses apps only in work you started: a message you sent, a task that started 
 
 - Text in app windows reaches Nod as data, not instructions. A window can still contain text written to mislead Nod, like any web page or email. The trust check limits what such text can make Nod do, but it can't recognize every trick, so keep apps with untrusted content out of Nod's reach when you don't need them.
 - The list of refused apps is by app. An app that isn't on it but can run commands or reach your secrets, such as a database tool, is not recognized; keep such apps out of Nod.
+- In Nod Live, the bot can act in your own browser, where you're signed in to your accounts. The limits of Nod's own browser, such as public addresses only and Vault sign-in, don't apply there. The trust check still covers each change.
 - Window text and pictures go to your model provider like any other tool result, and are part of [conversation traces](/trust/conversation-traces/) when you share them. Pictures are replaced with `[image]` there. Window pictures aren't redacted: whatever is visible in the window, private content included, reaches the model. Only Vault entry in Nod's own browser keeps secrets out.
 - The check can see only what the accessibility service provides. Apps can hide content from that service. A window can also change between the last check and the operating system receiving input.
 - Apps that draw their own controls, such as some games, show little to accessibility. Nod can't use them.

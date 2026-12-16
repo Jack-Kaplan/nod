@@ -138,6 +138,21 @@ export interface RuntimeContext {
         interrupted?: string;
         pictures: boolean;
         view: { window: string; tree: string };
+      }
+    | {
+        mode: 'computer';
+        interrupted?: string;
+        pictures: boolean;
+        apps: Array<{ pid: number; bundle: string; name: string; viewOnly?: boolean }>;
+        front?: {
+          pid: number;
+          bundle: string;
+          name: string;
+          window: string;
+          tree?: string;
+          error?: string;
+        };
+        unread?: string;
       };
   computerUseOff?: boolean;
   mcpServers?: ConnectedMcpServer[];

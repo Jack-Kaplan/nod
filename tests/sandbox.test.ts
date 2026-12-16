@@ -2440,6 +2440,7 @@ test('computer use refuses blocked apps, keeps browsers view-only and acts only 
     for (const keys of ['win+r', 'super+a', 'alt+tab', 'ctrl+esc', 'ctrl+alt+t', 'ctrl+alt+delete'])
       assert.equal(systemShortcut(keys, platform), true, `${platform} ${keys}`);
   assert.equal(systemShortcut('alt+tab', 'darwin'), false);
+  assert.equal(systemShortcut('cmd+q', 'darwin'), true);
   assert.equal(systemShortcut('ctrl+alt+shift+t', 'linux'), true);
   assert.equal(systemShortcut('alt+print+b', 'linux'), true);
   assert.equal(systemShortcut('ctrl+shift+t', 'linux'), false);
@@ -2949,10 +2950,11 @@ test('computer use refuses blocked apps, keeps browsers view-only and acts only 
   );
 });
 
-test('live computer use confines reads and input to one visible window and revokes old work on Stop', async (t) => {
+test('live computer use confines reads and input to the shared window or the apps Nod may use and revokes old work on Stop', async (t) => {
   const app = { pid: 11, name: 'Board', bundle: 'org.example.board' };
   const browser = { pid: 12, name: 'Chrome', bundle: 'com.google.Chrome' };
   const terminal = { pid: 13, name: 'Terminal', bundle: 'com.apple.Terminal' };
+  const editor = { pid: 14, name: 'Code', bundle: 'com.microsoft.VSCode' };
   const first = { id: 'w-1', title: 'Draft' };
   let liveId: string | undefined;
   let focused = { pid: terminal.pid, window: first.id };
@@ -2985,14 +2987,20 @@ test('live computer use confines reads and input to one visible window and revok
     enter = resolve;
   });
   let hold = false;
+  let everywhere = false;
+  let unreadable = false;
+  const driven: Array<Record<string, unknown>> = [];
   const pointLabels: unknown[] = [];
   const computer = createComputerUse(pool, 'owner', {
     platform: 'darwin',
     desktop: {
       request: async (input) => {
         calls.push(input.op);
-        if (input.op === 'foreground') return focused;
-        if (input.op === 'apps') return { apps: [app, browser, terminal] };
+        if (input.op === 'foreground') {
+          if (unreadable) throw new Error('PERM_DENIED: Accessibility is off.');
+          return focused;
+        }
+        if (input.op === 'apps') return { apps: [app, browser, terminal, editor] };
         if (input.op === 'windows')
           return {
             windows: [
@@ -3001,11 +3009,31 @@ test('live computer use confines reads and input to one visible window and revok
               { id: 'w-3', title: 'Hidden', hidden: true },
             ],
           };
+        if (input.op === 'raise') return {};
+        if (input.op === 'press') {
+          driven.push(input);
+          return { disposition: { delivery: 'delivered_verified' } };
+        }
         if (input.op === 'snapshot') {
           if (hold) {
             enter();
             await gate;
           }
+          if (everywhere && !input.ref)
+            return {
+              tree: {
+                role: 'window',
+                name: input.bundle,
+                children: [
+                  {
+                    role: 'button',
+                    name: 'Go',
+                    ref_id: `@s${[app, browser, terminal, editor].find((item) => item.bundle === input.bundle)?.pid}aaaaaa:e1`,
+                  },
+                ],
+              },
+            };
+          if (everywhere) return { tree: { role: 'button', name: 'Go', ref_id: input.ref } };
           assert.equal(input.window, first.id);
           if (input.ref) return { tree: control };
           return {
@@ -3097,7 +3125,7 @@ test('live computer use confines reads and input to one visible window and revok
   assert.equal((await start({ window: 'w-3' })).statusCode, 409);
   assert.equal((await start({ pid: terminal.pid, bundle: terminal.bundle })).statusCode, 403);
   assert.equal(
-    (await start({ pid: browser.pid, bundle: browser.bundle, mode: 'act' })).statusCode,
+    (await start({ pid: editor.pid, bundle: editor.bundle, mode: 'act' })).statusCode,
     403,
   );
   liveId = (await start()).json().id;
@@ -3187,6 +3215,84 @@ test('live computer use confines reads and input to one visible window and revok
   assert.equal(audio.headers['content-type'], 'audio/mpeg');
   assert.equal(audio.body, 'audio:Click Save.');
   assert.equal(spoken, 1);
+  await server.inject({
+    method: 'POST',
+    url: '/api/computer-use/live/stop',
+    payload: { panelId: config.panelId },
+  });
+  everywhere = true;
+  focused = { pid: browser.pid, window: first.id };
+  const whole = await start({
+    pid: undefined,
+    bundle: undefined,
+    window: undefined,
+    mode: 'computer',
+  });
+  assert.equal(whole.statusCode, 200);
+  liveId = whole.json().id;
+  const desk = await computer.liveWindow(turn, new AbortController().signal);
+  assert.ok(desk.mode === 'computer');
+  assert.deepEqual(
+    desk.apps.map((item) => [item.name, item.viewOnly ?? false]),
+    [
+      ['Board', false],
+      ['Chrome', false],
+      ['Code', true],
+    ],
+  );
+  assert.equal(desk.front?.bundle, browser.bundle);
+  unreadable = true;
+  const blind = await computer.liveWindow(turn, new AbortController().signal);
+  assert.ok(blind.mode === 'computer' && !blind.front);
+  assert.match(blind.unread ?? '', /Accessibility is off/);
+  unreadable = false;
+  const go = /@s\w+:e1/.exec(JSON.stringify(desk.front))![0];
+  const opened = (await computer.execute(
+    turn,
+    'COMPUTER_OPEN',
+    await computer.prepare(turn, 'COMPUTER_OPEN', { bundle: app.bundle }),
+  )) as { pid: number; inFront: boolean };
+  assert.deepEqual([opened.pid, opened.inFront], [app.pid, true]);
+  const pressed = (await computer.execute(
+    turn,
+    'COMPUTER_PRESS',
+    await computer.prepare(turn, 'COMPUTER_PRESS', { ref: go }),
+  )) as { done: boolean; view: { tree: string } };
+  assert.ok(pressed.done && pressed.view.tree.includes('Go'));
+  assert.deepEqual(
+    driven.map((input) => [input.bundle, input.drive, input.noSecureFocus]),
+    [[browser.bundle, true, true]],
+  );
+  const code = (await computer.execute(
+    turn,
+    'COMPUTER_SNAPSHOT',
+    await computer.prepare(turn, 'COMPUTER_SNAPSHOT', { pid: editor.pid }),
+  )) as { tree: string };
+  await assert.rejects(
+    computer.prepare(turn, 'COMPUTER_PRESS', { ref: code.tree.match(/@s\w+:e1/)![0] }),
+    /only look/,
+  );
+  for (const [action, args] of [
+    ['COMPUTER_SNAPSHOT', { pid: terminal.pid }],
+    ['COMPUTER_OPEN', { bundle: terminal.bundle }],
+    ['COMPUTER_KEY', { pid: browser.pid, keys: 'cmd+space' }],
+    ['COMPUTER_FOCUS', { ref: go }],
+    ['COMPUTER_SCREENSHOT', { pid: browser.pid }],
+  ] as const)
+    await assert.rejects(computer.prepare(turn, action, args));
+  await assert.rejects(computer.keepOut(turn, app.bundle, pool), /outside the live session/);
+  await server.inject({
+    method: 'POST',
+    url: '/api/computer-use/live/stop',
+    payload: { panelId: config.panelId },
+  });
+  await assert.rejects(computer.prepare(turn, 'COMPUTER_PRESS', { ref: go }), /ended/);
+  liveId = undefined;
+  await assert.rejects(
+    computer.prepare(turn, 'COMPUTER_SNAPSHOT', { pid: browser.pid }),
+    /hasn't opened/,
+  );
+  assert.equal(driven.length, 1);
 });
 
 test('turning computer use off cancels input waiting on a read, even if that read ignores cancellation', async () => {

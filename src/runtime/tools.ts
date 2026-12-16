@@ -9,7 +9,6 @@ import {
 } from '@sinclair/typebox';
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
 import { answerChoiceInputSchema, answerChoicesSchema } from '../shared/answer-choices.ts';
 import {
   flightItems,
@@ -1189,21 +1188,38 @@ export function connectedTools(
 }
 
 function liveComputer({ mode, pictures }: NonNullable<RuntimeContext['liveWindow']>) {
-  const actions = ['snapshot', 'find', 'point', 'watch'];
+  const whole = mode === 'computer';
+  const actions = whole
+    ? ['open', 'snapshot', 'find', 'point']
+    : ['snapshot', 'find', 'point', 'watch'];
   if (pictures) actions.push('screenshot');
-  if (mode === 'act') actions.push('press', 'type', 'set_value', 'select', 'key');
+  if (mode === 'act' || whole) actions.push('press', 'type', 'set_value', 'select', 'key');
   return defineTool(
     'computer',
     [
-      'Use the selected window only. Use a ref from the current view. point {ref, label?} highlights a control on screen with an optional short callout label (up to 80 chars), without input. snapshot {ref?} reads the window or a subtree. find {text?,role?} locates controls. watch {} waits up to five seconds for a change.',
-      pictures ? 'screenshot {} reads an image of this window.' : '',
-      mode === 'act'
-        ? 'press {ref} clicks. type {ref,text} enters text. set_value {ref,text} replaces text. select {ref,option} chooses an option. key {keys} sends a shortcut. Changes settle briefly and return a fresh view when available. Never repeat a change to get the view.'
+      whole
+        ? "Use the apps on the owner's computer. The request lists the open apps with their app IDs: a bundle ID such as com.apple.Safari on macOS, a program name such as notepad.exe on Windows, a desktop ID such as org.gnome.TextEditor on Linux. open {bundle} starts an app or switches to a running one by that ID, brings it to the front and returns its pid, windows and a view of its window. snapshot {pid, window?, ref?, menu?} reads a window or a subtree; menu:true reads the app's menu bar, on macOS only. find {pid, window?, text?, role?} locates controls. Use a ref from a view in this session; read the window again after it changes. point {ref, label?} highlights a control on screen with an optional short callout label (up to 80 chars), without input. Terminals, system settings, file managers, password managers and Nod are refused, and code editors are view-only."
+        : 'Use the selected window only. Use a ref from the current view. point {ref, label?} highlights a control on screen with an optional short callout label (up to 80 chars), without input. snapshot {ref?} reads the window or a subtree. find {text?,role?} locates controls. watch {} waits up to five seconds for a change.',
+      pictures
+        ? whole
+          ? 'screenshot {pid, window?} reads an image of one window.'
+          : 'screenshot {} reads an image of this window.'
+        : '',
+      mode === 'act' || whole
+        ? `press {ref} clicks. type {ref,text} enters text. set_value {ref,text} replaces text. select {ref,option} chooses an option. key {${whole ? 'pid, keys, window?' : 'keys'}} sends a shortcut${whole ? ' to that app only, such as cmd+t or return' : ''}. Changes settle briefly and return a fresh view when available. Never repeat a change to get the view.`
         : '',
     ].join(' '),
     Type.Object(
       {
         action: literals(actions),
+        ...(whole
+          ? {
+              bundle: Type.Optional(Type.String()),
+              pid: Type.Optional(Type.Integer()),
+              window: Type.Optional(Type.String()),
+              menu: Type.Optional(Type.Boolean()),
+            }
+          : {}),
         ref: Type.Optional(Type.String()),
         label: Type.Optional(Type.String()),
         text: Type.Optional(Type.String()),
@@ -1922,34 +1938,6 @@ export function nodTools(
                   ],
                   details: {},
                 };
-              if (
-                context.liveWindow &&
-                result &&
-                typeof result === 'object' &&
-                'done' in result &&
-                result.done === true
-              ) {
-                const view = await (async () => {
-                  await delay(120, undefined, { signal });
-                  const first = await context.integration('COMPUTER_SNAPSHOT', {}, signal);
-                  if (
-                    first &&
-                    typeof first === 'object' &&
-                    'changed' in first &&
-                    first.changed === false
-                  ) {
-                    await delay(220, undefined, { signal });
-                    return context.integration('COMPUTER_SNAPSHOT', {}, signal);
-                  }
-                  return first;
-                })().catch((error: unknown) => {
-                  signal.throwIfAborted();
-                  return {
-                    error: `The input ran. Nod could not read the result. ${error instanceof Error ? error.message : String(error)}`,
-                  };
-                });
-                return { ...result, view };
-              }
               return confirm(result);
             };
             return context.liveWindow

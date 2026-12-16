@@ -57,6 +57,7 @@ type SpeechInfo = {
 };
 const route = '/api/computer-use/live/';
 const steps: Record<string, string> = {
+  open: 'Opening an app',
   watch: 'Waiting for a change',
   snapshot: 'Reading the window',
   find: 'Finding a control',
@@ -73,6 +74,7 @@ type Access = {
   continuous?: Engine;
   realtime: boolean;
   target?: Target;
+  whole: boolean;
   windowId: string;
   mode: 'guide' | 'act';
   manual: boolean;
@@ -81,6 +83,7 @@ type Access = {
 };
 const privateAccess: Access = {
   realtime: false,
+  whole: false,
   windowId: '',
   mode: 'guide',
   manual: true,
@@ -94,10 +97,11 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const consentKey = 'nod.live.mic.' + key;
   const engineKey = 'nod.live.engine.' + key;
   const streamKey = 'nod.live.stream.' + key;
+  const shareKey = 'nod.live.share.' + key;
   const [access, setAccess] = useState<Access>(privateAccess);
   const [draft, setDraft] = useState<Access & { shortcut: boolean; speak?: boolean }>();
   const options = Boolean(draft);
-  const { continuous, realtime, target, mode, manual, pictures, fast, windowId } = access;
+  const { continuous, realtime, target, whole, mode, manual, pictures, fast, windowId } = access;
   const editing = draft ?? access;
   const [connected, setConnected] = useState(false);
   const [partial, setPartial] = useState('');
@@ -154,7 +158,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     !loading &&
     state?.configuration.llmReady &&
     (!botId || bot) &&
-    (!target || (windowId && (!continuous || pictures))),
+    (whole || !target || (windowId && (!continuous || pictures))),
   );
   const waiting = progress.status === 'waiting' && progress.waiting === 'approval';
   const working = progress.status === 'running' || progress.status === 'queued';
@@ -164,7 +168,9 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const active = locked || session || listening;
   const missingModel = !loading && state && !state.configuration.llmReady;
   const canSave =
-    !stopping && (!editing.target || windows.some((item) => item.id === editing.windowId));
+    !stopping &&
+    (!editing.target || windows.some((item) => item.id === editing.windowId)) &&
+    !(editing.whole && editing.continuous && !speech?.transcription);
 
   const speakByDefault =
     speech?.speechReply === 'always' || (speech?.speechReply !== 'never' && voiceRequest);
@@ -299,9 +305,10 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   async function saveOptions() {
     if (!draft || !canSave) return;
     const { shortcut: useShortcut, speak: readAloud, ...next } = draft;
-    if (next.continuous) next.pictures = Boolean(next.target);
+    if (next.continuous && !next.whole) next.pictures = Boolean(next.target);
     const changed =
       next.target !== target ||
+      next.whole !== whole ||
       next.windowId !== windowId ||
       next.mode !== mode ||
       next.manual !== manual ||
@@ -315,6 +322,8 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         localStorage.setItem(engineKey, next.continuous ?? 'standard');
       if (next.realtime) localStorage.setItem(streamKey, 'yes');
       else localStorage.removeItem(streamKey);
+      if (next.whole || next.target || !next.manual) localStorage.removeItem(shareKey);
+      else if (computer) localStorage.setItem(shareKey, 'off');
     } catch {}
     if (useShortcut !== shortcut) void arm(useShortcut);
     setSpeak(readAloud);
@@ -492,21 +501,30 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         return next;
       }),
       api<SpeechInfo>('/api/speech?live=1'),
+      api<Foreground>('/api/computer-use'),
     ])
-      .then(([next, audio]) => {
+      .then(([next, audio, { enabled }]) => {
         if (!current) return;
         setSpeech(audio);
+        setComputer(enabled);
         if (version !== generation.current) return;
         let saved: string | null = null;
         let mic: string | null = null;
         let streaming = false;
+        let share = enabled;
         try {
           saved = localStorage.getItem(engineKey);
           mic = localStorage.getItem(consentKey);
           streaming = Boolean(audio.streaming && localStorage.getItem(streamKey) === 'yes');
+          share &&= localStorage.getItem(shareKey) !== 'off';
         } catch {}
         const { engine, listening } = initialVoice(audio, saved, mic);
-        setAccess({ ...privateAccess, continuous: engine, realtime: streaming });
+        setAccess({
+          ...privateAccess,
+          continuous: engine,
+          realtime: streaming,
+          ...(share && (!engine || audio.transcription) ? { whole: true, mode: 'act' } : {}),
+        });
         setListening(next.configuration.llmReady && listening);
       })
       .catch((cause) => {
@@ -518,7 +536,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     return () => {
       current = false;
     };
-  }, [consentKey, engineKey, streamKey]);
+  }, [consentKey, engineKey, streamKey, shareKey]);
 
   useEffect(() => {
     if (!options || locked) return;
@@ -850,16 +868,18 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           continuous,
           threadId,
           botId,
-          ...(app
-            ? {
-                pid: app.pid,
-                bundle: app.bundle,
-                window: chosenWindow,
-                mode: access,
-                pictures,
-                pace: fast ? 'fast' : 'follow',
-              }
-            : { mode: 'talk' }),
+          ...(whole
+            ? { mode: 'computer', pictures, pace: fast ? 'fast' : 'follow' }
+            : app
+              ? {
+                  pid: app.pid,
+                  bundle: app.bundle,
+                  window: chosenWindow,
+                  mode: access,
+                  pictures,
+                  pace: fast ? 'fast' : 'follow',
+                }
+              : { mode: 'talk' }),
         })
       ).id;
       if (version !== generation.current) return;
@@ -949,17 +969,19 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     mute();
     void panel.showChat(botId, settings).catch((cause) => setError(errorMessage(cause)));
   };
-  const scope = target
-    ? [
-        target.name,
-        windows.find((win) => win.id === windowId)?.title,
-        mode === 'guide' ? 'Guide only' : '',
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : !manual && computer && !session
-      ? 'Bring an app to the front'
-      : 'Voice and text only';
+  const scope = whole
+    ? 'Whole computer'
+    : target
+      ? [
+          target.name,
+          windows.find((win) => win.id === windowId)?.title,
+          mode === 'guide' ? 'Guide only' : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : !manual && computer && !session
+        ? 'Bring an app to the front'
+        : 'Voice and text only';
 
   const reply = stream?.text || (!paused && progress.status !== 'cancelled' && progress.reply);
   const status = loading
@@ -1079,7 +1101,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           )}
         </div>
         <div className="live-pill">
-          {target && (
+          {(target || whole) && (
             <button
               className="live-share"
               title="Stop sharing and mute"
@@ -1189,6 +1211,8 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                       onChange={(e) => {
                         setDraft({
                           ...privateAccess,
+                          whole: draft.whole,
+                          mode: draft.whole ? 'act' : 'guide',
                           shortcut: draft.shortcut,
                           speak: draft.speak,
                           realtime: draft.realtime,
@@ -1215,16 +1239,22 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                   <label>
                     Share
                     <select
-                      value={draft.target?.pid ?? (draft.manual ? '' : 'front')}
+                      value={
+                        draft.whole
+                          ? 'computer'
+                          : (draft.target?.pid ?? (draft.manual ? '' : 'front'))
+                      }
                       onChange={(e) => {
                         const app = targets.find((t) => t.pid === Number(e.target.value));
+                        const whole = e.target.value === 'computer';
                         setDraft({
                           ...draft,
                           target: app,
+                          whole,
                           manual: e.target.value !== 'front',
                           windowId: '',
                           pictures: false,
-                          mode: 'guide',
+                          mode: whole ? 'act' : 'guide',
                           fast: false,
                         });
                         setWindows([]);
@@ -1233,6 +1263,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                     >
                       <option value="">Off</option>
                       {!draft.continuous && <option value="front">Front window</option>}
+                      <option value="computer">Whole computer</option>
                       {targets.map((t) => (
                         <option key={t.pid} value={t.pid}>
                           {t.name}
@@ -1245,49 +1276,53 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                     Set up window sharing
                   </button>
                 )}
-                {draft.target && (
+                {(draft.target || draft.whole) && (
                   <>
-                    <label>
-                      Window
-                      <select
-                        disabled={!windows.length}
-                        value={draft.windowId}
-                        onChange={(e) =>
-                          setDraft({
-                            ...draft,
-                            windowId: e.target.value,
-                            pictures: false,
-                            mode: 'guide',
-                          })
-                        }
-                      >
-                        <option value="">Choose a window</option>
-                        {windows.map((item, i) => (
-                          <option key={item.id} value={item.id}>
-                            {item.title || 'Window ' + (i + 1)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <div className="live-mode">
-                      <button
-                        aria-pressed={draft.mode === 'guide'}
-                        onClick={() => setDraft({ ...draft, mode: 'guide' })}
-                      >
-                        Guide me
-                      </button>
-                      <button
-                        aria-pressed={draft.mode === 'act'}
-                        disabled={
-                          draft.target.viewOnly ||
-                          Boolean(draft.continuous && !speech?.transcription)
-                        }
-                        onClick={() => setDraft({ ...draft, mode: 'act' })}
-                      >
-                        Act for me
-                      </button>
-                    </div>
-                    {!draft.continuous && (
+                    {draft.target && (
+                      <>
+                        <label>
+                          Window
+                          <select
+                            disabled={!windows.length}
+                            value={draft.windowId}
+                            onChange={(e) =>
+                              setDraft({
+                                ...draft,
+                                windowId: e.target.value,
+                                pictures: false,
+                                mode: 'guide',
+                              })
+                            }
+                          >
+                            <option value="">Choose a window</option>
+                            {windows.map((item, i) => (
+                              <option key={item.id} value={item.id}>
+                                {item.title || 'Window ' + (i + 1)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <div className="live-mode">
+                          <button
+                            aria-pressed={draft.mode === 'guide'}
+                            onClick={() => setDraft({ ...draft, mode: 'guide' })}
+                          >
+                            Guide me
+                          </button>
+                          <button
+                            aria-pressed={draft.mode === 'act'}
+                            disabled={
+                              draft.target.viewOnly ||
+                              Boolean(draft.continuous && !speech?.transcription)
+                            }
+                            onClick={() => setDraft({ ...draft, mode: 'act' })}
+                          >
+                            Act for me
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    {(!draft.continuous || draft.whole) && (
                       <label className="live-check">
                         <input
                           type="checkbox"
@@ -1419,11 +1454,13 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           {draft ? (
             <footer>
               <button className="live-start" disabled={!canSave} onClick={() => void saveOptions()}>
-                {draft.target
-                  ? draft.continuous
+                {draft.target || draft.whole
+                  ? draft.continuous && (draft.target || draft.pictures)
                     ? 'Share with ' + engines[draft.continuous]
-                    : 'Share window'
-                  : target
+                    : draft.whole
+                      ? 'Share computer'
+                      : 'Share window'
+                  : target || whole
                     ? 'Stop sharing'
                     : 'Done'}
               </button>

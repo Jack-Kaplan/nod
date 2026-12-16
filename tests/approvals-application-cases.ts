@@ -698,6 +698,7 @@ export const approvalCases = inParts(
               assert.equal(input.noSecureFocus, true);
               return { image };
             }
+            if (input.op === 'foreground') return { pid: app.pid, window: 'w-41' };
             if (input.op === 'permissions') return {};
             const tree = {
               role: 'window',
@@ -8008,8 +8009,25 @@ export const approvalCases = inParts(
           assert.match((await sharing.response).body, /closed or is hidden/);
           assert.deepEqual(pictures, ['first frame', 'second frame']);
           await live('stop', { panelId });
-          liveCall = undefined;
           hideWindow = false;
+          await connect({
+            threadId,
+            panelId,
+            botId: bot.id,
+            mode: 'computer',
+            pictures: false,
+            pace: 'fast',
+            continuous: 'google',
+          });
+          clipId = randomUUID();
+          assert.equal((await append(0)).statusCode, 200);
+          const unseen = await submit(pcm);
+          assert.equal(unseen.statusCode, 200, unseen.body);
+          await waitFor(unseen.json().turnId, 'succeeded');
+          assert.equal((await live('pulse', { id: liveId })).json().direct, false);
+          assert.deepEqual(pictures, ['first frame', 'second frame']);
+          await live('stop', { panelId });
+          liveCall = undefined;
           handoff = false;
           assert.deepEqual(desktopSteps, beforeTalk);
           await request('PATCH', '/api/computer-use', { enabled: false });

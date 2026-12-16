@@ -34,6 +34,7 @@ const activation = ['focused', 'hovered', 'disabled'];
 const pasteRoles = new Set(['scrollarea', 'webarea', 'group', 'document']);
 const appSteps = new Set([
   'open',
+  'raise',
   'point',
   'snapshot',
   'inspect',
@@ -46,6 +47,7 @@ const appSteps = new Set([
   'type',
   'key',
 ]);
+const driven = new Set(['point', 'press', 'select', 'set_value', 'type', 'key']);
 const chromiumFrameworks =
   /Electron Framework|Chromium|Chrome Framework|Edge Framework|Brave Browser Framework/i;
 const passedEnvironment = [
@@ -494,6 +496,12 @@ export function createComputerHelper({
     appArg(request),
     ...(request.window ? ['--window-id', check(request.window, windowId, 'window')] : []),
   ];
+  const place = (request) => ({
+    app: request.app,
+    bundle: request.bundle,
+    window: request.window,
+    ...(request.drive ? { stay: true } : {}),
+  });
   const inspectArgs = (request) => [
     'snapshot',
     ...scope(request),
@@ -715,8 +723,10 @@ export function createComputerHelper({
     return chromiumApps.get(pid);
   }
 
+  const listed = () => run(['list-windows']).catch(() => []);
+
   async function frontmost() {
-    return (await run(['list-windows']).catch(() => [])).find((item) => item.is_focused);
+    return (await listed()).find((item) => item.is_focused);
   }
 
   async function windowOf(target) {
@@ -852,6 +862,7 @@ export function createComputerHelper({
       }
       frame(target, window.bounds);
     }
+    if (target.stay) session.previous = undefined;
     try {
       return await work();
     } finally {
@@ -898,7 +909,7 @@ export function createComputerHelper({
     args,
     { input, found = windowOf(request), front = false, ready } = {},
   ) {
-    const target = { app: request.app, bundle: request.bundle, window: request.window };
+    const target = place(request);
     const window = await found;
     const inFront = window && (front || (await chromium(window.pid)));
     if (!inFront)
@@ -925,6 +936,17 @@ export function createComputerHelper({
         if (!needsFocus(error)) throw error;
         return headed();
       }
+    });
+  }
+
+  async function raise(request, required = false) {
+    const window = await windowOf(request);
+    if (!window) {
+      if (required) throw new Error('STALE_REF: That window is gone.');
+      return;
+    }
+    await focused(place(request), window, async () => {}).catch((error) => {
+      if (required || /^(OWNER_ACTIVE|STOPPED):/.test(error.message)) throw error;
     });
   }
 
@@ -963,7 +985,7 @@ export function createComputerHelper({
   }
 
   async function type(request) {
-    const target = { app: request.app, bundle: request.bundle, window: request.window };
+    const target = place(request);
     const window = await windowOf(request);
     if (window && (pasteRoles.has(request.role) || (await chromium(window.pid))))
       return paste(request, target, window);
@@ -1014,7 +1036,7 @@ export function createComputerHelper({
 
   async function observe(request, work) {
     if (request.passive) return work();
-    const target = { app: request.app, bundle: request.bundle, window: request.window };
+    const target = place(request);
     if (!stale.has(target.window))
       try {
         return await work();
@@ -1070,16 +1092,27 @@ export function createComputerHelper({
 
   const operations = {
     foreground: async () => {
-      const focused = await frontmost();
-      return focused &&
+      const windows = await listed();
+      const focused = windows.find((item) => item.is_focused);
+      return {
+        ...(focused &&
         focused.accessible !== false &&
         focused.visible !== false &&
         !focused.minimized
-        ? { pid: focused.pid, window: focused.id }
-        : {};
+          ? { pid: focused.pid, window: focused.id }
+          : {}),
+        ...(focused && focused.pid === presence.ownPid ? { own: true } : {}),
+        open: [
+          ...new Set(windows.filter((item) => item.accessible !== false).map((item) => item.pid)),
+        ],
+      };
     },
     permissions,
     point: (request) => point(request),
+    raise: async (request) => {
+      await raise({ ...request, drive: true }, true);
+      return {};
+    },
     request: async (request) => {
       if (platform === 'darwin' && requestPermission)
         await requestPermission(request.which === 'screen' ? 'screen' : 'accessibility');
@@ -1170,7 +1203,7 @@ export function createComputerHelper({
       if (!request.focus) return observe(request, read);
       const window = await windowOf(request);
       if (!window) throw new Error('STALE_REF: That window is gone.');
-      return focused(request, window, read);
+      return focused(place(request), window, read);
     },
     find: (request) =>
       observe(request, () =>
@@ -1315,6 +1348,7 @@ export function createComputerHelper({
     const operation = operations[request?.op];
     if (!operation) throw new Error(`Unknown computer use step ${String(request?.op)}.`);
     try {
+      if (request.drive && driven.has(request.op)) await raise(request);
       let previewed = false;
       if (request.pace && request.control) {
         const duration = request.pace === 'follow' ? 650 : 0;

@@ -604,9 +604,13 @@ export function firstInstruction(
           'Cancelled request for context only. Do not resume it or treat it as permission.',
           context.liveWindow.interrupted,
         );
-    return context.liveWindow.mode === 'talk'
-      ? data
-      : `${data}\n${untrustedBlock('selected window', JSON.stringify(context.liveWindow.view))}`;
+    if (context.liveWindow.mode === 'talk') return data;
+    if (context.liveWindow.mode !== 'computer')
+      return `${data}\n${untrustedBlock('selected window', JSON.stringify(context.liveWindow.view))}`;
+    const { apps, front, unread } = context.liveWindow;
+    if (unread)
+      return `${data}\n${untrustedBlock('computer', `Nod could not read the owner's apps: ${unread}`)}`;
+    return `${data}\n${untrustedBlock('open apps', JSON.stringify(apps))}\n${untrustedBlock('window in front', JSON.stringify(front ?? 'No window Nod can read is in front.'))}`;
   }
   const parts = requestParts(context, resumed, omittedImages, imageAnalysis);
   const format =

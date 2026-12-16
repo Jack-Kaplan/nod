@@ -37,6 +37,11 @@ const selection = z.union([
     pictures: z.boolean(),
     pace: z.enum(['follow', 'fast']),
   }),
+  chat.extend({
+    mode: z.literal('computer'),
+    pictures: z.boolean(),
+    pace: z.enum(['follow', 'fast']),
+  }),
 ]);
 
 type Selection = z.infer<typeof selection>;
@@ -53,6 +58,7 @@ type Session = Selection & {
   expires: number;
   step?: string;
   lastView?: string;
+  front?: { pid: number; window: string };
 };
 type Scope = { threadId?: string; botId?: string; clientMessageId?: string };
 const lifetime = 12_000;
@@ -89,6 +95,10 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
   function get(id: string) {
     if (!session || session.id !== id || Date.now() >= session.expires) throw closed();
     return session;
+  }
+
+  function whole(id: string) {
+    return session?.id === id && session.mode === 'computer' && Date.now() < session.expires;
   }
 
   function setStep(id: string, value: string | undefined) {
@@ -155,7 +165,10 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
     stop: typeof cancel,
     speech?: LiveSpeech,
     services?: LiveServices,
-    frame?: (target: Exclude<Selection, { mode: 'talk' }>, signal: AbortSignal) => Promise<string>,
+    frame?: (
+      target: Exclude<Session, { mode: 'talk' }>,
+      signal: AbortSignal,
+    ) => Promise<string | undefined>,
   ) {
     verifySpeech = speech?.transcribe;
     cancel = stop;
@@ -170,9 +183,9 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
           !services?.providers.some((p) => p.id === input.continuous && p.configured())
         )
           throw new IntegrationError('Select a connected live voice provider.', 409);
-        if (input.mode !== 'talk' && (!input.pictures || !frame))
-          throw new IntegrationError('Allow images from the selected window first.', 409);
-        if (input.mode === 'act' && !speech?.transcriptionConfigured)
+        if (input.mode !== 'talk' && input.mode !== 'computer' && (!input.pictures || !frame))
+          throw new IntegrationError('Allow window pictures first.', 409);
+        if ((input.mode === 'act' || input.mode === 'computer') && !speech?.transcriptionConfigured)
           throw new IntegrationError('Set up speech recognition for computer requests.', 409);
       }
       if (input.realtime && !speech?.streamingConfigured)
@@ -232,7 +245,10 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
         services,
         provider,
         persona,
-        current.mode !== 'talk' && frame ? (signal) => frame(current, signal) : undefined,
+        current.mode !== 'talk' && current.pictures && frame
+          ? (signal) => frame(current, signal)
+          : undefined,
+        current.mode === 'computer',
       );
       current.channel = link;
       reply.raw.once('close', () => {
@@ -450,5 +466,5 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
     });
   }
 
-  return { get, setStep, intake, end, registerRoutes };
+  return { get, whole, setStep, intake, end, registerRoutes };
 }
