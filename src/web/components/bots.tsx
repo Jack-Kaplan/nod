@@ -610,7 +610,11 @@ export function ChatTop({
     };
   }, [desktop, bot?.id]);
   const subject = bot?.name ?? 'Nod';
-  const label = live ? 'Stop Live' : current ? 'Switch Live to ' + subject : 'Talk to ' + subject;
+  const label = live
+    ? 'Stop Live'
+    : current
+      ? 'Switch Live to ' + subject
+      : 'Start Live with ' + subject;
   const summary = bot ? bot.job || 'No job yet' : 'Your main assistant';
   return (
     <header className="chat-top">
@@ -663,7 +667,7 @@ export function ChatTop({
             className="chat-live"
             aria-pressed={live}
             disabled={changing && !live}
-            aria-label={label}
+            aria-label={label + ' · Experimental'}
             title={label + ' · ' + (/Mac/.test(navigator.platform) ? '⌘⇧L' : 'Ctrl+Shift+L')}
             onClick={() => {
               setChanging(true);
@@ -680,6 +684,7 @@ export function ChatTop({
               <i />
             </span>
             {live ? 'Stop' : 'Live'}
+            <small>Experimental</small>
           </button>
         )}
       </div>

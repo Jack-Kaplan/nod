@@ -23,7 +23,7 @@ Turning computer use off stops it at once and forgets every app Nod opened.
 
 ## Nod Live
 
-Talk to Nod or a bot while you work. Its avatar floats over your desktop. Drag the avatar to move it. [Try a sample conversation](/live/).
+Nod Live is experimental. Talk to Nod or a bot while you work. Its avatar floats over your desktop. Drag the avatar to move it. [Try a sample conversation](/live/).
 
 1. Connect a model in the desktop app. Open the chat for the bot you want.
 2. Select **Live** beside the name at the top of the chat. The avatar moves onto your desktop. To start from another app, bring your work to the front and press Cmd+Shift+L on Mac or Ctrl+Shift+L on Windows or Linux.
