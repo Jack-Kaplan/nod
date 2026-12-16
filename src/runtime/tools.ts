@@ -9,6 +9,7 @@ import {
 } from '@sinclair/typebox';
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { answerChoiceInputSchema, answerChoicesSchema } from '../shared/answer-choices.ts';
 import {
   flightItems,
@@ -1194,16 +1195,17 @@ function liveComputer({ mode, pictures }: NonNullable<RuntimeContext['liveWindow
   return defineTool(
     'computer',
     [
-      'Use the selected window only. Use a ref from the current view. point {ref} highlights a control without input. snapshot {ref?} reads the window or a subtree. find {text?,role?} locates controls. watch {} waits up to five seconds for a change.',
+      'Use the selected window only. Use a ref from the current view. point {ref, label?} highlights a control on screen with an optional short callout label (up to 80 chars), without input. snapshot {ref?} reads the window or a subtree. find {text?,role?} locates controls. watch {} waits up to five seconds for a change.',
       pictures ? 'screenshot {} reads an image of this window.' : '',
       mode === 'act'
-        ? 'press {ref} clicks. type {ref,text} enters text. set_value {ref,text} replaces text. select {ref,option} chooses an option. key {keys} sends a shortcut. Changes return a fresh view when available. Never repeat a change to get the view.'
+        ? 'press {ref} clicks. type {ref,text} enters text. set_value {ref,text} replaces text. select {ref,option} chooses an option. key {keys} sends a shortcut. Changes settle briefly and return a fresh view when available. Never repeat a change to get the view.'
         : '',
     ].join(' '),
     Type.Object(
       {
         action: literals(actions),
         ref: Type.Optional(Type.String()),
+        label: Type.Optional(Type.String()),
         text: Type.Optional(Type.String()),
         role: Type.Optional(Type.String()),
         keys: Type.Optional(Type.String()),
@@ -1897,9 +1899,8 @@ export function nodTools(
       : []),
     ...(context.computerUse && !turn.execution.parentRunId
       ? [
-          bind(
-            context.liveWindow ? liveComputer(context.liveWindow) : toolDefinitions.computer,
-            async ({ action, ...args }) => {
+          (() => {
+            const run = async ({ action, ...args }: { action: string; [key: string]: unknown }) => {
               const result = await context.integration(
                 `COMPUTER_${action.toUpperCase()}`,
                 args,
@@ -1914,7 +1915,7 @@ export function nodTools(
                 return {
                   content: [
                     {
-                      type: 'image',
+                      type: 'image' as const,
                       data: (result as { image: string }).image,
                       mimeType: 'image/png',
                     },
@@ -1928,19 +1929,33 @@ export function nodTools(
                 'done' in result &&
                 result.done === true
               ) {
-                const view = await context
-                  .integration('COMPUTER_SNAPSHOT', {}, signal)
-                  .catch((error: unknown) => {
-                    signal.throwIfAborted();
-                    return {
-                      error: `The input ran. Nod could not read the result. ${error instanceof Error ? error.message : String(error)}`,
-                    };
-                  });
+                const view = await (async () => {
+                  await delay(120, undefined, { signal });
+                  const first = await context.integration('COMPUTER_SNAPSHOT', {}, signal);
+                  if (
+                    first &&
+                    typeof first === 'object' &&
+                    'changed' in first &&
+                    first.changed === false
+                  ) {
+                    await delay(220, undefined, { signal });
+                    return context.integration('COMPUTER_SNAPSHOT', {}, signal);
+                  }
+                  return first;
+                })().catch((error: unknown) => {
+                  signal.throwIfAborted();
+                  return {
+                    error: `The input ran. Nod could not read the result. ${error instanceof Error ? error.message : String(error)}`,
+                  };
+                });
                 return { ...result, view };
               }
               return confirm(result);
-            },
-          ),
+            };
+            return context.liveWindow
+              ? bind(liveComputer(context.liveWindow), run)
+              : bind(toolDefinitions.computer, run);
+          })(),
         ]
       : []),
     bind(toolDefinitions.apps, async (p) => {

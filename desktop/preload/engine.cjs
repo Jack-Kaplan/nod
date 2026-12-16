@@ -97,6 +97,17 @@ contextBridge.exposeInMainWorld('nodDesktop', {
                   ipcRenderer.on('nod:live:record', receive);
                   return () => ipcRenderer.removeListener('nod:live:record', receive);
                 },
+                onStopped: (listener) => {
+                  const receive = () => listener();
+                  ipcRenderer.on('nod:live:stopped', receive);
+                  return () => ipcRenderer.removeListener('nod:live:stopped', receive);
+                },
+                onBot: (listener) => {
+                  const receive = (_event, value) =>
+                    listener(typeof value === 'string' && uuid.test(value) ? value : undefined);
+                  ipcRenderer.on('nod:live:bot', receive);
+                  return () => ipcRenderer.removeListener('nod:live:bot', receive);
+                },
               },
             }
           : {}),

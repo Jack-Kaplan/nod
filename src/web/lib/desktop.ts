@@ -104,6 +104,8 @@ type DesktopWindow = Window & {
       showChat(botId?: string, settings?: 'models' | 'voice' | 'computer-use'): Promise<void>;
       voiceShortcut(enabled: boolean): Promise<boolean>;
       onRecord(listener: () => void): () => void;
+      onStopped?(listener: () => void): () => void;
+      onBot?(listener: (botId: string | undefined) => void): () => void;
     };
     mode?: 'local' | 'remote';
     localRuntime?: LocalRuntime;

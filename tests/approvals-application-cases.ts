@@ -7585,7 +7585,11 @@ export const approvalCases = inParts(
           await waitFor(action.turnId, 'waiting');
           const [approval] = await approvalsFor(action.turnId);
           assert.equal(approval.status, 'pending');
-          assert.equal((await live('pulse', { id: liveId })).json().waiting, 'approval');
+          const waitingPulse = (await live('pulse', { id: liveId })).json();
+          assert.equal(waitingPulse.waiting, 'approval');
+          assert.equal(waitingPulse.approval?.id, approval.id);
+          assert.equal(waitingPulse.approval?.messageId, approval.confirmation_message_id);
+          assert.ok(waitingPulse.approval?.question);
           assert.deepEqual(desktopSteps, ['point']);
           const accept = () =>
             request('POST', '/api/messages', {
@@ -7654,9 +7658,23 @@ export const approvalCases = inParts(
             ).rows,
             [{ text: spokenEdit, attachments: [] }],
           );
+          const replyPulse = (await live('pulse', { id: liveId })).json();
+          assert.equal(replyPulse.reply, 'The title has changed.');
+          assert.ok(replyPulse.replyId);
+          assert.equal(replyPulse.step, undefined);
+          assert.ok(
+            replyPulse.messages.some(
+              (item: { role: string; text: string }) =>
+                item.role === 'assistant' && item.text === 'The title has changed.',
+            ),
+          );
           assert.equal(
-            (await live('pulse', { id: liveId })).json().reply,
-            'The title has changed.',
+            (await live('speak', { id: liveId, messageId: replyPulse.replyId })).statusCode,
+            409,
+          );
+          assert.equal(
+            (await live('speak', { id: liveId, messageId: randomUUID() })).statusCode,
+            409,
           );
           assert.equal(
             (await send(spokenEdit, { clientMessageId, liveId: undefined })).statusCode,

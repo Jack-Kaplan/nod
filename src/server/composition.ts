@@ -3481,7 +3481,7 @@ async function initializeApplication(
   adapters.integrationBrowser?.registerRoutes(app);
   integrations.registerRoutes(app);
   localFiles.registerRoutes(app);
-  computerUse.registerRoutes(app, (scope) => stopThread(captureAnalytics, scope));
+  computerUse.registerRoutes(app, (scope) => stopThread(captureAnalytics, scope), speech);
   personal.registerRoutes(app);
   scheduleIdeas.registerRoutes(app);
   phoneOffer.registerRoutes(app);

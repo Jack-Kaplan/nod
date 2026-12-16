@@ -3364,6 +3364,9 @@ test('only the live panel can start voice control and closing it ends access', a
     talk();
     assert.ok(panel.sent.some(([key]) => key === 'nod:live:record'));
     assert.ok(!chat.sent.some(([key]) => key === 'nod:live:record'));
+    const nextBot = randomUUID();
+    await open(frame(chat), nextBot);
+    assert.ok(panel.sent.some(([key, value]) => key === 'nod:live:bot' && value === nextBot));
     panel.destroy();
     assert.equal(f.shortcuts.has('CommandOrControl+Shift+Space'), false);
     assert.throws(() => voice(frame(panel), true), /unavailable/);
@@ -11644,15 +11647,25 @@ test('live highlights use verified bounds without clicking and a stopped preview
       { ok: true, data: { live: true, value: { x: 700, y: 20, width: 120, height: 36 } } },
       { ok: true, data: { live: false, value: { x: 15, y: 20, width: 120, height: 36 } } },
       { ok: true, data: { live: true, value: { x: 15, y: 20, width: 120, height: 36 } } },
+      { ok: true, data: { live: true, value: { x: 15, y: 20, width: 120, height: 36 } } },
     ],
-    snapshot: { ok: true, data: { window: { id: 'wrong' }, tree: { role: 'window' } } },
+    snapshot: [
+      { ok: true, data: { window: { id: 'wrong' }, tree: { role: 'window' } } },
+      {
+        ok: true,
+        data: { complete: true, window: { id: 'w-1' }, tree: { role: 'button', name: 'Save' } },
+      },
+    ],
+    click: { ok: true, data: { disposition: { delivery: 'delivered_verified' } } },
   });
   const points = [];
   const target = { app: 'Mail', pid: process.pid, window: 'w-1', ref: '@ssample1:e1' };
-  desktop.presence.point = (rect) => points.push(rect);
-  const point = () => desktop.helper.request({ ...target, op: 'point' });
-  await point();
-  assert.deepEqual(points, [{ x: 10, y: 20, width: 110, height: 36 }]);
+  desktop.presence.point = (rect, _duration, label) => points.push({ rect, label });
+  const point = (extra = {}) => desktop.helper.request({ ...target, op: 'point', ...extra });
+  await point({ label: 'Click Save' });
+  assert.deepEqual(points, [
+    { rect: { x: 10, y: 20, width: 110, height: 36 }, label: 'Click Save' },
+  ]);
   await assert.rejects(point(), /STALE_REF/);
   await assert.rejects(point(), /STALE_REF/);
   await assert.rejects(
@@ -11661,6 +11674,7 @@ test('live highlights use verified bounds without clicking and a stopped preview
   );
   const shown = Promise.withResolvers();
   desktop.presence.point = () => shown.resolve();
+  const startedAt = Date.now();
   const pending = desktop.helper.request({
     ...target,
     op: 'press',
@@ -11671,7 +11685,18 @@ test('live highlights use verified bounds without clicking and a stopped preview
   await shown.promise;
   await desktop.helper.cancel('preview');
   await assert.rejects(pending, /STOPPED/);
+  assert.ok(Date.now() - startedAt < 400);
   assert.ok(!(await desktop.calls()).some((call) => call.startsWith('click')));
+  desktop.presence.point = async () => {
+    throw new Error('ACTION_NOT_SUPPORTED: Wayland cannot place a highlight.');
+  };
+  await desktop.helper.request({
+    ...target,
+    op: 'press',
+    pace: 'follow',
+    control: { role: 'button', name: 'Save' },
+  });
+  assert.ok((await desktop.calls()).some((call) => call.startsWith('click')));
 });
 
 test('computer use binds current window content and hides password content', async (t) => {

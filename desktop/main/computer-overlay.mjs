@@ -75,6 +75,26 @@ function overlayWindow(options) {
   return window;
 }
 
+const markerPage = `<!doctype html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;width:100%;height:100%;background:transparent;overflow:hidden;font:600 12px/1.2 -apple-system,BlinkMacSystemFont,system-ui,'Segoe UI',sans-serif}
+.ring{position:fixed;box-sizing:border-box;border:3px solid #ec266a;border-radius:12px;box-shadow:0 0 0 2px rgba(255,255,255,.95),inset 0 0 0 1px rgba(255,255,255,.85),0 0 14px rgba(218,39,95,.55);background:rgba(255,69,129,.09);animation:nod-pulse 1.5s ease-in-out infinite}
+.ring:after{content:"";position:absolute;right:-5px;top:-5px;width:9px;height:9px;border-radius:50%;background:#ec266a;border:2px solid #fff}
+.badge{position:fixed;max-width:260px;padding:5px 10px;border-radius:999px;background:#1a1a1a;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 4px 14px rgba(0,0,0,.28),0 0 0 1px rgba(255,145,172,.85)}
+.badge[hidden]{display:none}
+@keyframes nod-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.72;transform:scale(1.015)}}
+@media (prefers-reduced-motion:reduce){.ring{animation:none}}
+@media (prefers-color-scheme:light){.badge{background:#18181b;color:#fff}}
+</style></head><body><div class="ring" id="ring"></div><div class="badge" id="badge" hidden></div>
+<script>
+window.renderPoint=(box,badge,label)=>{
+  const r=document.getElementById('ring');
+  r.style.left=box.x+'px';r.style.top=box.y+'px';r.style.width=box.width+'px';r.style.height=box.height+'px';
+  const b=document.getElementById('badge');
+  if(label){b.textContent=label;b.hidden=false;b.style.left=badge.x+'px';b.style.top=badge.y+'px';}
+  else{b.textContent='';b.hidden=true;}
+};
+</script></body></html>`;
+
 export function createComputerOverlay({ onStop, focusSelf }) {
   let marker;
   let markerReady;
@@ -83,36 +103,73 @@ export function createComputerOverlay({ onStop, focusSelf }) {
   function clearPoint() {
     markerVersion++;
     clearTimeout(markerTimer);
-    marker?.hide();
+    if (marker && !marker.isDestroyed()) marker.hide();
   }
-  async function point(rect, duration) {
+  async function point(rect, duration, label) {
     if (wayland)
       throw new Error('ACTION_NOT_SUPPORTED: This Wayland desktop cannot place a highlight.');
     clearPoint();
     const version = markerVersion;
-    if (!marker) {
+    if (!marker || marker.isDestroyed()) {
       marker = overlayWindow({ width: 100, height: 100 });
       marker.setIgnoreMouseEvents(true);
-      markerReady = marker.loadURL(
-        page(`<!doctype html><style>
-      html{background:transparent;overflow:hidden}
-      body{position:fixed;inset:5px;margin:0;border:3px solid #ec266a;border-radius:12px;
-      box-shadow:0 0 0 2px white,inset 0 0 0 1px white,0 0 8px #da275f88;background:#ff458114}
-      body:after{content:"";position:absolute;right:-5px;top:-5px;width:9px;height:9px;border-radius:50%;background:#ec266a;border:2px solid white}
-      </style><body></body>`),
-      );
+      markerReady = marker.loadURL(page(markerPage)).catch((error) => {
+        marker?.destroy();
+        marker = undefined;
+        markerReady = undefined;
+        throw error;
+      });
     }
     await markerReady;
-    if (version !== markerVersion) return;
+    if (version !== markerVersion || !marker || marker.isDestroyed()) return;
     const rounded = {
       x: Math.round(rect.x),
       y: Math.round(rect.y),
-      width: Math.ceil(rect.width),
-      height: Math.ceil(rect.height),
+      width: Math.max(1, Math.ceil(rect.width)),
+      height: Math.max(1, Math.ceil(rect.height)),
     };
-    const { x, y, width, height } =
-      process.platform === 'win32' ? screen.screenToDipRect(null, rounded) : rounded;
-    marker.setBounds({ x: x - 10, y: y - 10, width: width + 20, height: height + 20 });
+    const target = process.platform === 'win32' ? screen.screenToDipRect(null, rounded) : rounded;
+    const display = screen.getDisplayMatching(target).bounds;
+    const text = typeof label === 'string' ? label.trim().slice(0, 80) : '';
+    const pad = 10;
+    const badgeHeight = text ? 32 : 0;
+    const badgeWidth = text ? Math.min(264, Math.max(88, text.length * 7 + 26)) : 0;
+    const above = text ? target.y - pad - badgeHeight >= display.y : false;
+    const left = Math.max(display.x, target.x - pad);
+    const right = Math.min(
+      display.x + display.width,
+      Math.max(target.x + target.width + pad, left + badgeWidth + 8),
+    );
+    const top = Math.max(display.y, target.y - pad - (above ? badgeHeight : 0));
+    const bottom = Math.min(
+      display.y + display.height,
+      target.y + target.height + pad + (text && !above ? badgeHeight : 0),
+    );
+    const win = {
+      x: Math.round(left),
+      y: Math.round(top),
+      width: Math.max(24, Math.round(right - left)),
+      height: Math.max(24, Math.round(bottom - top)),
+    };
+    const box = {
+      x: Math.max(4, target.x - win.x - 5),
+      y: Math.max(4, target.y - win.y - 5),
+      width: Math.max(12, target.width + 10),
+      height: Math.max(12, target.height + 10),
+    };
+    const badge = {
+      x: Math.max(4, Math.min(box.x, win.width - badgeWidth - 4)),
+      y: above
+        ? Math.max(2, box.y - badgeHeight + 2)
+        : Math.min(win.height - 28, box.y + box.height + 6),
+    };
+    marker.setBounds(win);
+    await marker.webContents
+      .executeJavaScript(
+        `renderPoint(${JSON.stringify(box)},${JSON.stringify(badge)},${JSON.stringify(text)})`,
+      )
+      .catch(() => {});
+    if (version !== markerVersion || !marker || marker.isDestroyed()) return;
     marker.showInactive();
     markerTimer = setTimeout(clearPoint, duration);
   }

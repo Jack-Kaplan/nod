@@ -1,9 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
+import { parseClayAvatar } from '../../shared/clay-avatar';
 import type { AppState, SubmitMessageResponse } from '../../shared/contracts';
 import { useVoiceRecorder } from '../hooks/use-voice-recorder';
-import { api, errorMessage, post } from '../lib/api';
+import { api, apiResponse, errorMessage, post } from '../lib/api';
+import { subscribeAppEvents } from '../lib/app-events';
 import type { liveDesktop } from '../lib/desktop';
-import { ArrowUp, Mic, Square, X, RotateCcw } from '../components/common-icons';
+import {
+  ArrowUp,
+  Check,
+  Mic,
+  Pause,
+  RotateCcw,
+  ShieldCheck,
+  Square,
+  X,
+} from '../components/common-icons';
 import { BotAvatar, NodAvatar } from '../components/bot-avatar';
 import '../components/bots.css';
 import './live.css';
@@ -11,7 +22,29 @@ import './live.css';
 type Panel = NonNullable<NonNullable<ReturnType<typeof liveDesktop>>['livePanel']>;
 type Target = { pid: number; name: string; bundle: string; viewOnly: boolean };
 type Choice = { id: string; title: string };
-type Progress = { status?: string; step?: string; reply?: string; waiting?: string };
+type LiveApproval = {
+  id: string;
+  messageId: string;
+  question: string;
+  action: string | null;
+  decline: string | null;
+};
+type LiveMessage = { id: string; role: 'user' | 'assistant'; text: string };
+type Progress = {
+  turnId?: string | null;
+  status?: string | null;
+  step?: string;
+  reply?: string | null;
+  replyId?: string | null;
+  waiting?: string | null;
+  approval?: LiveApproval | null;
+  messages?: LiveMessage[];
+};
+type SpeechInfo = {
+  transcription: boolean;
+  synthesis?: boolean;
+  transcriptionFormat?: 'wav';
+};
 const route = '/api/computer-use/live/';
 const steps: Record<string, string> = {
   watch: 'Waiting for a change',
@@ -36,29 +69,36 @@ export default function LivePanel({ panel }: { panel: Panel }) {
   const [mode, setMode] = useState<'guide' | 'act'>('guide');
   const [pictures, setPictures] = useState(false);
   const [fast, setFast] = useState(false);
+  const [speak, setSpeak] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
   const [error, setError] = useState('');
   const [text, setText] = useState('');
   const [last, setLast] = useState('');
   const [session, setSession] = useState('');
   const [progress, setProgress] = useState<Progress>({});
+  const [stream, setStream] = useState<{ id: string; turnId: string; text: string } | null>(null);
   const [pending, setPending] = useState(false);
+  const [answering, setAnswering] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [paused, setPaused] = useState(false);
   const [refreshPulse, setRefreshPulse] = useState(0);
   const [shortcut, setShortcut] = useState(false);
-  const mic = useRef<HTMLButtonElement>(null);
-  useEffect(() => panel.onRecord(() => mic.current?.click()), [panel]);
-  async function arm(enabled: boolean) {
-    try {
-      setShortcut(await panel.voiceShortcut(enabled));
-    } catch (cause) {
-      setError(errorMessage(cause));
-    }
-  }
   const [refresh, setRefresh] = useState(0);
-  const [speech, setSpeech] = useState<{ transcription: boolean; transcriptionFormat?: 'wav' }>();
+  const [speech, setSpeech] = useState<SpeechInfo>();
   const [loading, setLoading] = useState(true);
+  const mic = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const feed = useRef<HTMLDivElement>(null);
   const generation = useRef(0);
+  const liveTurns = useRef(new Set<string>());
+  const preparedFormat = useRef<Promise<'wav' | undefined> | null>(null);
+  const speechAbort = useRef<AbortController | null>(null);
+  const audioPlayer = useRef<{ audio: HTMLAudioElement; url: string } | null>(null);
+  const spokenId = useRef<string | null>(null);
+  const lockedRef = useRef(false);
+  const sessionRef = useRef('');
+  const pendingRef = useRef(false);
+  const pausedRef = useRef(false);
   const recorder = useVoiceRecorder(panel.panelId, speech?.transcriptionFormat);
   const bot = state?.bots?.find((item) => item.id === botId);
   const name = bot?.name ?? 'Nod';
@@ -70,10 +110,94 @@ export default function LivePanel({ panel }: { panel: Panel }) {
   );
   const waiting = progress.status === 'waiting' && progress.waiting === 'approval';
   const working = progress.status === 'running' || progress.status === 'queued';
-  const input = useRef<HTMLTextAreaElement>(null);
+  lockedRef.current = locked;
+  sessionRef.current = session;
+  pendingRef.current = pending;
+  pausedRef.current = paused;
+
+  function stopSpeech() {
+    speechAbort.current?.abort();
+    speechAbort.current = null;
+    if (audioPlayer.current) {
+      audioPlayer.current.audio.pause();
+      audioPlayer.current.audio.src = '';
+      URL.revokeObjectURL(audioPlayer.current.url);
+      audioPlayer.current = null;
+    }
+    setSpeaking(false);
+  }
+
+  async function arm(enabled: boolean) {
+    try {
+      setShortcut(await panel.voiceShortcut(enabled));
+    } catch (cause) {
+      setError(errorMessage(cause));
+    }
+  }
+
+  function prepareAudio(): Promise<'wav' | undefined> {
+    if (preparedFormat.current) return preparedFormat.current;
+    const work = api<{ transcription?: boolean; transcriptionFormat?: 'wav' }>(
+      '/api/speech/prepare',
+      {
+        method: 'POST',
+        body: JSON.stringify({ inputOnly: true, locale: navigator.language }),
+      },
+    )
+      .then((result) => {
+        setSpeech((prev) =>
+          prev
+            ? {
+                ...prev,
+                transcription: result.transcription ?? prev.transcription,
+                transcriptionFormat: result.transcriptionFormat,
+              }
+            : prev,
+        );
+        return result.transcriptionFormat;
+      })
+      .catch(() => {
+        preparedFormat.current = null;
+        return speech?.transcriptionFormat;
+      });
+    preparedFormat.current = work;
+    return work;
+  }
+
+  useEffect(() => panel.onRecord(() => mic.current?.click()), [panel]);
+
+  useEffect(
+    () =>
+      panel.onStopped?.(() => {
+        generation.current++;
+        stopSpeech();
+        recorder.discard();
+        setPending(false);
+        setAnswering(false);
+        setStopping(false);
+        setPaused(false);
+        setSession('');
+        setStream(null);
+        setShortcut(false);
+        liveTurns.current.clear();
+        setProgress((prev) => ({ ...prev, status: 'cancelled', approval: null, step: undefined }));
+      }),
+    [panel],
+  );
+
+  useEffect(
+    () =>
+      panel.onBot?.((nextBot) => {
+        if (!lockedRef.current) setBotId(nextBot);
+      }),
+    [panel],
+  );
+
+  useEffect(() => () => stopSpeech(), []);
 
   useEffect(() => {
     let active = true;
+    preparedFormat.current = null;
     setLoading(true);
     setError('');
     setTarget(undefined);
@@ -81,14 +205,14 @@ export default function LivePanel({ panel }: { panel: Panel }) {
     void Promise.all([
       api<AppState>('/api/state'),
       api<Target[]>(route + 'apps'),
-      api<NonNullable<typeof speech>>('/api/speech'),
+      api<SpeechInfo>('/api/speech'),
     ])
-      .then(([state, apps, audio]) => {
+      .then(([nextState, apps, audio]) => {
         if (!active) return;
-        setState(state);
+        setState(nextState);
         setSpeech(audio);
         setTargets(apps.sort((a, b) => a.name.localeCompare(b.name)));
-        if (!state.configuration.llmReady) setError('Connect a model in Settings first.');
+        if (!nextState.configuration.llmReady) setError('Connect a model in Settings first.');
         else if (!apps.length) setError('Open an app and refresh the list.');
       })
       .catch((cause) => {
@@ -128,17 +252,23 @@ export default function LivePanel({ panel }: { panel: Panel }) {
 
   async function stop(pause = false) {
     const version = ++generation.current;
+    stopSpeech();
     setPaused(pause);
     recorder.discard();
     setPending(false);
+    setAnswering(false);
     setSession('');
+    setStream(null);
     setProgress({});
+    liveTurns.current.clear();
     if (!pause) {
       setLast('');
       setPictures(false);
       setMode('guide');
       setFast(false);
-      void arm(false);
+      setSpeak(false);
+      spokenId.current = null;
+      if (shortcut) void arm(false);
     }
     setStopping(true);
     try {
@@ -164,10 +294,12 @@ export default function LivePanel({ panel }: { panel: Panel }) {
           signal: AbortSignal.timeout(5000),
         });
         if (!active) return;
+        if (next.turnId) liveTurns.current.add(next.turnId);
         setProgress(next);
+        if (next.status !== 'running') setStream(null);
         timer = window.setTimeout(
           pulse,
-          next.status === 'running' || next.status === 'queued' ? 600 : 1400,
+          next.status === 'running' || next.status === 'queued' ? 650 : 3500,
         );
       } catch (cause) {
         if (!active) return;
@@ -183,29 +315,171 @@ export default function LivePanel({ panel }: { panel: Panel }) {
   }, [session, refreshPulse]);
 
   useEffect(() => {
+    if (!session || !state) return;
+    let refreshTimer: number | undefined;
+    const triggerRefresh = () => {
+      if (refreshTimer !== undefined) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        setRefreshPulse((value) => value + 1);
+      }, 60);
+    };
+    const unsubscribe = subscribeAppEvents(undefined, {
+      open: () => triggerRefresh(),
+      error: () => {},
+      message: (event) => {
+        let data: {
+          type?: string;
+          threadId?: string;
+          turnId?: string;
+          botId?: string;
+          text?: string;
+          streamId?: string;
+          done?: boolean;
+        };
+        try {
+          data = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (data.type === 'refresh') {
+          triggerRefresh();
+          return;
+        }
+        if (
+          data.type === 'delta' &&
+          data.threadId === state.threadId &&
+          (data.botId ?? undefined) === botId &&
+          data.turnId &&
+          liveTurns.current.has(data.turnId)
+        ) {
+          const id = data.streamId || `turn:${data.turnId}`;
+          if (data.done) {
+            setStream((prev) => (prev?.id === id ? null : prev));
+            triggerRefresh();
+            return;
+          }
+          if (!data.text) return;
+          setStream((prev) =>
+            prev && prev.id === id
+              ? { ...prev, text: prev.text + data.text }
+              : { id, turnId: data.turnId!, text: data.text! },
+          );
+        }
+      },
+    });
+    return () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
+      unsubscribe();
+    };
+  }, [session, state?.threadId, botId]);
+
+  useEffect(() => {
+    if (!speak || !session || working || waiting || !progress.replyId) return;
+    if (spokenId.current === progress.replyId) return;
+    spokenId.current = progress.replyId;
+    stopSpeech();
+    const controller = new AbortController();
+    speechAbort.current = controller;
+    setSpeaking(true);
+    void apiResponse(route + 'speak', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: session, messageId: progress.replyId }),
+      signal: controller.signal,
+    })
+      .then((response) => response.blob())
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audioPlayer.current = { audio, url };
+        const clear = () => {
+          if (audioPlayer.current?.url === url) {
+            URL.revokeObjectURL(url);
+            audioPlayer.current = null;
+          }
+          setSpeaking(false);
+        };
+        audio.onended = clear;
+        audio.onerror = clear;
+        return audio.play().catch(clear);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSpeaking(false);
+      });
+  }, [speak, session, working, waiting, progress.replyId]);
+
+  useEffect(() => {
+    const element = feed.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [progress.messages?.length, progress.approval?.id, stream?.text, last, working]);
+
+  useEffect(() => {
     let previous = 0;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat) return;
-      if (Date.now() - previous < 600) window.close();
-      previous = Date.now();
+      stopSpeech();
+      if (recorder.phase !== 'idle') {
+        recorder.discard();
+        return;
+      }
+      const now = Date.now();
+      if (now - previous < 600) {
+        previous = 0;
+        if (sessionRef.current || pendingRef.current || pausedRef.current) void stop();
+        else window.close();
+        return;
+      }
+      previous = now;
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, []);
+  }, [recorder.phase]);
 
   async function record() {
+    stopSpeech();
     if (session && working && !(await stop(true))) return;
+    void prepareAudio();
     await recorder.start();
+  }
+
+  async function answerApproval(approved: boolean) {
+    const approval = progress.approval;
+    if (!state || !approval || answering || stopping) return;
+    setAnswering(true);
+    setError('');
+    stopSpeech();
+    try {
+      const result = await post<SubmitMessageResponse>('/api/messages', {
+        threadId: state.threadId,
+        botId,
+        chatClearedAt: state.chatClearedAt,
+        clientMessageId: crypto.randomUUID(),
+        text: approved ? 'Yes' : 'No',
+        replyToMessageId: approval.messageId,
+        approvalAnswer: { approvalId: approval.id, approved },
+      });
+      if (result.turnId) liveTurns.current.add(result.turnId);
+      setProgress((prev) => ({ ...prev, status: 'queued', waiting: null, approval: null }));
+      setRefreshPulse((value) => value + 1);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setAnswering(false);
+    }
   }
 
   async function send() {
     if (!state || !target || !ready || pending || stopping || waiting || (!holding && !text.trim()))
       return;
     const version = ++generation.current;
+    stopSpeech();
     setPending(true);
     setError('');
     try {
-      const file = holding ? await recorder.finish() : null;
+      const format = holding ? await prepareAudio() : undefined;
+      const file = holding ? await recorder.finish(format) : null;
       if (version !== generation.current || (holding && !file)) return;
       const { threadId, chatClearedAt } = state;
       const { pid, bundle } = target;
@@ -246,10 +520,12 @@ export default function LivePanel({ panel }: { panel: Panel }) {
         });
       } else result = await post<SubmitMessageResponse>('/api/messages', message);
       if (version !== generation.current) return;
+      if (result.turnId) liveTurns.current.add(result.turnId);
       recorder.discard();
+      setStream(null);
       setLast(result.messageText || message.text);
       setText('');
-      setProgress({ status: 'queued' });
+      setProgress((prev) => ({ ...prev, status: 'queued', waiting: null, approval: null }));
       setRefreshPulse((value) => value + 1);
       window.requestAnimationFrame(() => input.current?.focus());
     } catch (cause) {
@@ -259,6 +535,11 @@ export default function LivePanel({ panel }: { panel: Panel }) {
     }
   }
 
+  const visibleMessages = (progress.messages ?? []).filter(
+    (item) => item.id !== progress.approval?.messageId,
+  );
+  const showOptimistic =
+    Boolean(last) && !visibleMessages.some((item) => item.role === 'user' && item.text === last);
   const status = recording
     ? 'Listening…'
     : recorder.phase === 'requesting'
@@ -270,7 +551,7 @@ export default function LivePanel({ panel }: { panel: Panel }) {
           : paused
             ? 'Paused'
             : waiting
-              ? 'Review in chat'
+              ? 'Waiting for your OK'
               : progress.status === 'failed'
                 ? 'Step failed'
                 : progress.status === 'cancelled'
@@ -278,12 +559,19 @@ export default function LivePanel({ panel }: { panel: Panel }) {
                   : progress.status === 'queued'
                     ? 'Waiting for the bot'
                     : working
-                      ? (steps[progress.step ?? ''] ?? 'Working')
-                      : session
-                        ? 'Ready for your next step'
-                        : 'Nod Live';
+                      ? (steps[progress.step ?? ''] ?? (stream?.text ? 'Responding…' : 'Thinking…'))
+                      : speaking
+                        ? 'Speaking…'
+                        : session
+                          ? 'Ready for your next step'
+                          : 'Nod Live';
+
   return (
-    <main className="live-panel" data-analytics-private>
+    <main
+      className="live-panel bot-tone"
+      data-tone={bot ? parseClayAvatar(bot.avatar)?.color : undefined}
+      data-analytics-private
+    >
       <header>
         {bot ? (
           <BotAvatar
@@ -306,7 +594,7 @@ export default function LivePanel({ panel }: { panel: Panel }) {
           <X size={18} />
         </button>
       </header>
-      <div className="live-body">
+      <div className="live-body" ref={feed}>
         {!locked && !loading && (!state?.configuration.llmReady || !targets.length) ? (
           <>
             <b>Set up Nod Live</b>
@@ -422,6 +710,20 @@ export default function LivePanel({ panel }: { panel: Panel }) {
                 Highlight controls before input
               </label>
             )}
+            {speech?.synthesis && (
+              <label className="live-check">
+                <input
+                  type="checkbox"
+                  checked={speak}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setSpeak(next);
+                    if (!next) stopSpeech();
+                  }}
+                />
+                Speak replies
+              </label>
+            )}
             <p>
               When you send, your model receives window text
               {pictures ? ' and can request pictures' : ''}. Instructions and replies stay in this
@@ -436,34 +738,89 @@ export default function LivePanel({ panel }: { panel: Panel }) {
               </b>
               <span>
                 {mode === 'act' ? 'Act' : 'Guide'}
-                {pictures ? ' with pictures' : ''}
+                {pictures ? ' · pictures' : ''}
               </span>
             </div>
-            <p>{windows.find((win) => win.id === windowId)?.title || 'Selected window'}</p>
-            {(session || paused) && speech?.transcription && recorder.supported && (
-              <label className="live-check">
-                <input
-                  type="checkbox"
-                  checked={shortcut}
-                  onChange={(e) => void arm(e.target.checked)}
-                />
-                Use {/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'} + Shift + Space to record and
-                send
-              </label>
+            <p className="live-window-title">
+              {windows.find((win) => win.id === windowId)?.title || 'Selected window'}
+            </p>
+            {(session || paused) && (
+              <div className="live-toggles">
+                {speech?.transcription && recorder.supported && (
+                  <label className="live-check">
+                    <input
+                      type="checkbox"
+                      checked={shortcut}
+                      onChange={(e) => void arm(e.target.checked)}
+                    />
+                    {/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'}⇧Space voice
+                  </label>
+                )}
+                {speech?.synthesis && (
+                  <label className="live-check">
+                    <input
+                      type="checkbox"
+                      checked={speak}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setSpeak(next);
+                        if (!next) stopSpeech();
+                      }}
+                    />
+                    Speak replies
+                  </label>
+                )}
+              </div>
             )}
-            {last && <div className="live-owner">{last}</div>}
-            <div className="live-reply" aria-live="polite">
-              {progress.reply ||
-                (pending
-                  ? 'Sending…'
-                  : paused
-                    ? 'Take over the window. Send another instruction when you are ready.'
-                    : working
-                      ? 'Working…'
-                      : '')}
+            <div className="live-thread" aria-live="polite">
+              {visibleMessages.map((item) => (
+                <div key={item.id} className={item.role === 'user' ? 'live-owner' : 'live-reply'}>
+                  {item.text}
+                </div>
+              ))}
+              {showOptimistic && <div className="live-owner">{last}</div>}
+              {stream?.text && <div className="live-reply live-streaming">{stream.text}</div>}
+              {progress.approval && (
+                <section className="live-approval" aria-label="Approval required">
+                  <div className="live-approval-head">
+                    <ShieldCheck size={15} />
+                    <strong>Approve step</strong>
+                  </div>
+                  <p>{progress.approval.question}</p>
+                  <div className="live-approval-actions">
+                    <button
+                      type="button"
+                      className="live-approve"
+                      disabled={answering || stopping}
+                      onClick={() => void answerApproval(true)}
+                    >
+                      <Check size={14} />
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      className="live-decline"
+                      disabled={answering || stopping}
+                      onClick={() => void answerApproval(false)}
+                    >
+                      Decline
+                    </button>
+                  </div>
+                </section>
+              )}
+              {!stream?.text && !progress.approval && (pending || paused || working) && (
+                <div className="live-hint">
+                  {pending
+                    ? 'Sending…'
+                    : paused
+                      ? 'Take over the window. Send another instruction when you are ready.'
+                      : steps[progress.step ?? ''] || 'Working…'}
+                </div>
+              )}
             </div>
             {working && !pending && (
               <button className="live-pause" onClick={() => void stop(true)}>
+                <Pause size={13} />
                 Pause and take over
               </button>
             )}
@@ -487,9 +844,11 @@ export default function LivePanel({ panel }: { panel: Panel }) {
             placeholder={
               recording
                 ? 'Listening…'
-                : session
-                  ? 'Change direction or ask a question'
-                  : 'What should I do here?'
+                : waiting
+                  ? 'Approve or decline above'
+                  : session
+                    ? 'Change direction or ask a question'
+                    : 'What should I do here?'
             }
             disabled={pending || waiting}
             aria-label="Instruction"
@@ -510,7 +869,7 @@ export default function LivePanel({ panel }: { panel: Panel }) {
                 void panel.showChat(botId).catch((cause) => setError(errorMessage(cause)))
               }
             >
-              {waiting ? 'Review in chat' : 'Open chat'}
+              Open chat
             </button>
             {holding && (
               <button type="button" onClick={() => recorder.discard()} disabled={pending}>

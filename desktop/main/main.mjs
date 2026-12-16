@@ -166,7 +166,16 @@ const systemAwake =
     : undefined;
 const computerOverlay = createComputerOverlay({
   onStop: () => {
-    livePanel?.destroy();
+    liveVoice(false);
+    if (livePanel && !livePanel.isDestroyed()) {
+      livePanel.webContents.send('nod:live:stopped');
+      if (livePanelId && !remoteConnection && engineBound)
+        void engineRequest('/api/computer-use/live/stop', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ panelId: livePanelId }),
+        }).catch(() => {});
+    }
     void computerHelper.cancel();
     void engineRequest('/api/thread/stop', {
       method: 'POST',
@@ -363,6 +372,7 @@ const startupFeedback = createStartupFeedbackClient({
 });
 const engineWindows = new Set();
 let livePanel;
+let livePanelId;
 const overlayWindows = new WeakSet();
 const zoomStates = new WeakMap();
 let lastZoomWindow;
@@ -1595,6 +1605,7 @@ function liveVoice(enabled) {
   return true;
 }
 function closeLive() {
+  liveVoice(false);
   globalShortcut.unregister(liveShortcut);
   livePanel?.destroy();
 }
@@ -1610,18 +1621,20 @@ async function openLivePanel(botId) {
   if (livePanel && !livePanel.isDestroyed()) {
     livePanel.show();
     livePanel.focus();
+    if (!livePanel.webContents.isLoadingMainFrame())
+      livePanel.webContents.send('nod:live:bot', botId ?? null);
     return;
   }
   const panelId = randomUUID();
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const width = Math.min(394, area.width);
-  const height = Math.min(518, area.height);
+  const width = Math.min(404, area.width);
+  const height = Math.min(548, area.height);
   const panel = new BrowserWindow({
     title: 'Nod Live',
     width,
     height,
     minWidth: Math.min(340, width),
-    minHeight: Math.min(280, height),
+    minHeight: Math.min(300, height),
     x: area.x + Math.max(0, area.width - width - 20),
     y: area.y + Math.max(0, area.height - height - 24),
     frame: false,
@@ -1639,6 +1652,7 @@ async function openLivePanel(botId) {
     },
   });
   livePanel = panel;
+  livePanelId = panelId;
   engineWindows.add(panel);
   protectWindow(panel, engineOrigin);
   panel.setVisibleOnAllWorkspaces(true, {
@@ -1656,7 +1670,10 @@ async function openLivePanel(botId) {
       }).catch(() => {});
   };
   panel.on('closed', () => {
-    if (livePanel === panel) livePanel = undefined;
+    if (livePanel === panel) {
+      livePanel = undefined;
+      livePanelId = undefined;
+    }
     engineWindows.delete(panel);
     end();
   });

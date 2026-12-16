@@ -2964,6 +2964,9 @@ test('live computer use confines reads and input to one visible window and revok
           rows: [{ id: 'owner-request', source: 'user', message_id: 'message', live_id: liveId }],
         };
       if (sql.startsWith('SELECT 1 FROM threads')) return { rowCount: 1 };
+      if (sql.startsWith('SELECT left(m.text')) {
+        return { rows: [{ text: 'Click Save.' }] };
+      }
       assert.fail(sql);
     },
   } as unknown as Pool;
@@ -2981,6 +2984,7 @@ test('live computer use confines reads and input to one visible window and revok
     enter = resolve;
   });
   let hold = false;
+  const pointLabels: unknown[] = [];
   const computer = createComputerUse(pool, 'owner', {
     platform: 'darwin',
     desktop: {
@@ -3023,14 +3027,24 @@ test('live computer use confines reads and input to one visible window and revok
             },
           };
         }
-        if (input.op === 'point') return { highlighted: true };
+        if (input.op === 'point') {
+          pointLabels.push(input.label);
+          return { highlighted: true };
+        }
         if (input.op === 'inspect') return { state: 'a'.repeat(64), context: 'Draft' };
         assert.fail(input.op);
       },
     },
   });
   const server = Fastify();
-  computer.registerRoutes(server);
+  let spoken = 0;
+  computer.registerRoutes(server, undefined, {
+    configured: true,
+    synthesize: async (text) => {
+      spoken++;
+      return { bytes: Buffer.from(`audio:${text}`), fileName: 'reply.mp3', mimeType: 'audio/mpeg' };
+    },
+  });
   t.after(() => server.close());
   const turn = { turnId: randomUUID(), threadId: randomUUID() };
   const config = {
@@ -3072,8 +3086,10 @@ test('live computer use confines reads and input to one visible window and revok
     ['COMPUTER_POINT', { ref: '@sblocked:e3' }],
   ] as const)
     await assert.rejects(computer.prepare(turn, action, args));
-  const point = await computer.prepare(turn, 'COMPUTER_POINT', { ref });
+  await assert.rejects(computer.prepare(turn, 'COMPUTER_POINT', { ref, label: 'x'.repeat(81) }));
+  const point = await computer.prepare(turn, 'COMPUTER_POINT', { ref, label: 'Click Save' });
   await computer.execute(turn, 'COMPUTER_POINT', point);
+  assert.deepEqual(pointLabels, ['Click Save']);
   const watching = computer.execute(
     turn,
     'COMPUTER_WATCH',
@@ -3127,6 +3143,18 @@ test('live computer use confines reads and input to one visible window and revok
   t.mock.timers.tick(13_000);
   assert.ok(current.signal.aborted);
   await assert.rejects(computer.liveWindow(turn, new AbortController().signal), /ended/);
+  const restarted = await start();
+  assert.equal(restarted.statusCode, 200);
+  const restartedId = restarted.json().id;
+  const audio = await server.inject({
+    method: 'POST',
+    url: '/api/computer-use/live/speak',
+    payload: { id: restartedId, messageId: randomUUID() },
+  });
+  assert.equal(audio.statusCode, 200);
+  assert.equal(audio.headers['content-type'], 'audio/mpeg');
+  assert.equal(audio.body, 'audio:Click Save.');
+  assert.equal(spoken, 1);
 });
 
 test('turning computer use off cancels input waiting on a read, even if that read ignores cancellation', async () => {

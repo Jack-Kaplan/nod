@@ -876,10 +876,15 @@ export function createComputerHelper({
       const current = active.get(step);
       if (!current) return;
       current.cancelled = true;
+      current.controller?.abort(stopped());
       for (const child of current.children) child.kill();
       return;
     }
     generation++;
+    for (const current of active.values()) {
+      current.cancelled = true;
+      current.controller?.abort(stopped());
+    }
     for (const child of children) child.kill();
     clearTimeout(backgroundTimer);
     if (session) await release();
@@ -1021,13 +1026,13 @@ export function createComputerHelper({
     return result;
   }
 
-  async function point(request, duration = 4500) {
+  async function point(request, duration = 18_000, { optional = false } = {}) {
     const at = check(request.ref, ref, 'ref');
     const { value, live } = await run(['get', at, '--property', 'bounds']);
+    if (!live) throw new Error('STALE_REF: Nod cannot locate the control in the visible window.');
     const window = await windowOf(request);
     const bounds = window?.bounds;
     if (
-      !live ||
       !bounds ||
       ![value, bounds].every(
         (rect) =>
@@ -1036,16 +1041,28 @@ export function createComputerHelper({
           rect.width > 0 &&
           rect.height > 0,
       )
-    )
+    ) {
+      if (optional) return { highlighted: false };
       throw new Error('STALE_REF: Nod cannot locate the control in the visible window.');
+    }
     const x = Math.max(value.x, bounds.x);
     const y = Math.max(value.y, bounds.y);
     const width = Math.min(value.x + value.width, bounds.x + bounds.width) - x;
     const height = Math.min(value.y + value.height, bounds.y + bounds.height) - y;
-    if (width <= 0 || height <= 0) throw new Error('STALE_REF: The control is outside the window.');
+    if (width <= 0 || height <= 0) {
+      if (optional) return { highlighted: false };
+      throw new Error('STALE_REF: The control is outside the window.');
+    }
     const current = steps.getStore();
     alive(current.generation, current);
-    await presence.point({ x, y, width, height }, duration);
+    const label = typeof request.label === 'string' ? request.label.trim().slice(0, 80) : '';
+    try {
+      await presence.point({ x, y, width, height }, duration, label || undefined);
+    } catch (error) {
+      if (optional && /^ACTION_NOT_SUPPORTED:/.test(error instanceof Error ? error.message : ''))
+        return { highlighted: false };
+      throw error;
+    }
     return { highlighted: true };
   }
 
@@ -1287,18 +1304,30 @@ export function createComputerHelper({
     const operation = operations[request?.op];
     if (!operation) throw new Error(`Unknown computer use step ${String(request?.op)}.`);
     try {
+      let previewed = false;
       if (request.pace && request.control) {
         const duration = request.pace === 'follow' ? 650 : 0;
-        if (duration) {
-          await point(request, duration + 600);
-          await delay(duration);
-        }
         const current = steps.getStore();
+        if (duration) {
+          const shown = await point(request, duration + 600, { optional: true });
+          previewed = shown.highlighted;
+          if (previewed) {
+            try {
+              await delay(duration, undefined, { signal: current.controller.signal });
+            } catch {
+              throw stopped();
+            }
+          }
+        }
         alive(current.generation, current);
       }
-      return await (appSteps.has(request.op)
-        ? shown(request, () => operation(request))
-        : operation(request));
+      try {
+        return await (appSteps.has(request.op)
+          ? shown(request, () => operation(request))
+          : operation(request));
+      } finally {
+        if (previewed) presence.clearPoint?.();
+      }
     } catch (error) {
       throw await enrichInventoryTimeout(error);
     }
@@ -1312,6 +1341,7 @@ export function createComputerHelper({
         cancelled: false,
         generation,
         children: new Set(),
+        controller: new AbortController(),
         deadline: typeof request?.deadline === 'number' ? request.deadline : undefined,
       };
       const step = typeof request?.step === 'string' ? request.step : undefined;

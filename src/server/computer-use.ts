@@ -8,6 +8,7 @@ import type { DesktopControl } from '../ports/desktop.ts';
 import { IntegrationError } from './integration-connection.ts';
 import { addKeepOut, removeKeepOut } from './keep-out.ts';
 import { ownerRequest, type OwnedTurn } from './owner-started.ts';
+import type { SpeechService } from './speech.ts';
 import { redactSecretText } from './redaction.ts';
 
 type Query = Pick<Pool, 'query'>;
@@ -45,7 +46,7 @@ const schemas = {
     .strict()
     .refine((input) => input.text || input.role, 'Name the text or role to find.'),
   COMPUTER_SCREENSHOT: z.object({ pid, window }).strict(),
-  COMPUTER_POINT: z.object({ ref }).strict(),
+  COMPUTER_POINT: z.object({ ref, label: z.string().trim().min(1).max(80).optional() }).strict(),
   COMPUTER_WATCH: z.object({ pid, window }).strict(),
   COMPUTER_PRESS: z.object({ ref }).strict(),
   COMPUTER_FOCUS: z.object({ ref }).strict(),
@@ -723,7 +724,6 @@ export function createComputerUse(
     allowed(app, keptOut, acting);
     unique(apps, app);
     grant(root, app);
-    session.step = step(action);
     return { root, keptOut, session, signal };
   }
 
@@ -735,19 +735,24 @@ export function createComputerUse(
       signal: active,
     } = await ready(turn, 'COMPUTER_SNAPSHOT', {}, signal);
     if (!session) throw new IntegrationError('This live session ended.', 409);
-    const app = await appFor(root, session.pid, keptOut, false, active);
-    const win = (await windowsOf(app, active)).windows?.find(
-      (item) => item.id === session.window && !item.hidden,
-    );
-    if (!win) throw new IntegrationError('The selected window closed or is hidden.', 409);
-    const view = await snapshot(
-      root,
-      app,
-      { window: win.id, windowTitle: win.title },
-      active,
-      session,
-    );
-    return { mode: session.mode, pictures: session.pictures, view };
+    sessions.setStep(session.id, 'snapshot');
+    try {
+      const app = await appFor(root, session.pid, keptOut, false, active);
+      const win = (await windowsOf(app, active)).windows?.find(
+        (item) => item.id === session.window && !item.hidden,
+      );
+      if (!win) throw new IntegrationError('The selected window closed or is hidden.', 409);
+      const view = await snapshot(
+        root,
+        app,
+        { window: win.id, windowTitle: win.title },
+        active,
+        session,
+      );
+      return { mode: session.mode, pictures: session.pictures, view };
+    } finally {
+      sessions.setStep(session.id, undefined);
+    }
   }
 
   async function prepare(
@@ -759,93 +764,99 @@ export function createComputerUse(
     signal = signal ? AbortSignal.any([signal, access.signal]) : access.signal;
     const { root, keptOut, session, signal: active } = await ready(turn, action, args, signal);
     signal = active;
-    const revision = session && needsCheck(action) ? { liveRevision: session.revision } : {};
-    const input = validate(
-      action,
-      session && !targeted.has(action)
-        ? { ...args, pid: session.pid, window: session.window }
-        : args,
-    );
-    if (action === 'COMPUTER_APPS') return input;
-    if (action === 'COMPUTER_OPEN') {
-      const app =
-        (await running(signal)).find((item) => sameApp(item, { bundle: input.bundle })) ??
-        ((await ask({ op: 'locate', bundle: input.bundle }, signal)) as Identity);
-      allowed(app, keptOut, false);
-      return {
-        app: {
-          bundle: app.bundle,
-          name: app.name,
-          program: app.program,
-        },
-      };
-    }
-    if (targeted.has(action)) {
-      const found = targetOf(root, input.ref!, keptOut, !observing.has(action));
-      const node =
-        action === 'COMPUTER_POINT'
-          ? undefined
-          : await live(found, input.ref!, signal, Boolean(session));
-      const app = await appFor(root, found.pid!, keptOut, !observing.has(action), signal);
-      const chosen = found.menu
-        ? undefined
-        : (found.windowId ?? shownWindow(await windowsOf(app, signal))?.id);
-      if (!chosen && !found.menu)
-        throw new IntegrationError(`${found.app} has no open window.`, 409);
-      return {
-        ...input,
-        ...revision,
-        app: { bundle: found.bundle, name: found.app },
-        control: { role: found.role, name: found.name, window: found.window },
-        ...(node && ['COMPUTER_SET_VALUE', 'COMPUTER_TYPE'].includes(action)
-          ? { replacesText: replacesText(action, node, selectedByNod(root, found.bundle)) }
-          : {}),
-        ...(needsCheck(action)
-          ? await windowContext(app, chosen, signal, false, !chosen && found.menu, {
-              role: found.role,
-              name: found.name,
-            })
-          : {}),
-      };
-    }
-    if (action === 'COMPUTER_KEY' && systemShortcut(input.keys!, platform))
-      throw new IntegrationError(
-        `${input.keys} is a system shortcut, so Nod never sends it. Use the app's own controls.`,
-        403,
+    if (session) sessions.setStep(session.id, step(action));
+    try {
+      const revision = session && needsCheck(action) ? { liveRevision: session.revision } : {};
+      const input = validate(
+        action,
+        session && !targeted.has(action)
+          ? { ...args, pid: session.pid, window: session.window }
+          : args,
       );
-    const app = await appFor(root, input.pid!, keptOut, !observing.has(action), signal);
-    const base = { ...input, ...revision, app: { bundle: app.bundle, name: app.name } };
-    if (input.ref) {
-      const part = shown(root, input.ref);
-      if (identity(part) !== identity(app))
-        throw new IntegrationError(`That ref is not part of ${app.name}.`, 403);
+      if (action === 'COMPUTER_APPS') return input;
+      if (action === 'COMPUTER_OPEN') {
+        const app =
+          (await running(signal)).find((item) => sameApp(item, { bundle: input.bundle })) ??
+          ((await ask({ op: 'locate', bundle: input.bundle }, signal)) as Identity);
+        allowed(app, keptOut, false);
+        return {
+          app: {
+            bundle: app.bundle,
+            name: app.name,
+            program: app.program,
+          },
+        };
+      }
+      if (targeted.has(action)) {
+        const found = targetOf(root, input.ref!, keptOut, !observing.has(action));
+        const node =
+          action === 'COMPUTER_POINT'
+            ? undefined
+            : await live(found, input.ref!, signal, Boolean(session));
+        const app = await appFor(root, found.pid!, keptOut, !observing.has(action), signal);
+        const chosen = found.menu
+          ? undefined
+          : (found.windowId ?? shownWindow(await windowsOf(app, signal))?.id);
+        if (!chosen && !found.menu)
+          throw new IntegrationError(`${found.app} has no open window.`, 409);
+        return {
+          ...input,
+          ...revision,
+          app: { bundle: found.bundle, name: found.app },
+          control: { role: found.role, name: found.name, window: found.window },
+          ...(node && ['COMPUTER_SET_VALUE', 'COMPUTER_TYPE'].includes(action)
+            ? { replacesText: replacesText(action, node, selectedByNod(root, found.bundle)) }
+            : {}),
+          ...(needsCheck(action)
+            ? await windowContext(app, chosen, signal, false, !chosen && found.menu, {
+                role: found.role,
+                name: found.name,
+              })
+            : {}),
+        };
+      }
+      if (action === 'COMPUTER_KEY' && systemShortcut(input.keys!, platform))
+        throw new IntegrationError(
+          `${input.keys} is a system shortcut, so Nod never sends it. Use the app's own controls.`,
+          403,
+        );
+      const app = await appFor(root, input.pid!, keptOut, !observing.has(action), signal);
+      const base = { ...input, ...revision, app: { bundle: app.bundle, name: app.name } };
+      if (input.ref) {
+        const part = shown(root, input.ref);
+        if (identity(part) !== identity(app))
+          throw new IntegrationError(`That ref is not part of ${app.name}.`, 403);
+        return {
+          ...base,
+          menu: part.menu,
+          windowTitle: part.window,
+          ...(part.windowId ? { window: part.windowId } : {}),
+        };
+      }
+      if (input.menu) return { ...base, menu: true, windowTitle: 'menu bar' };
+      if (session && (action === 'COMPUTER_SNAPSHOT' || action === 'COMPUTER_WATCH')) return base;
+      const listed = await windowsOf(app, signal);
+      const chosen = input.window
+        ? listed.windows?.find((item) => item.id === input.window)
+        : shownWindow(listed);
+      if (!chosen || (session && chosen.hidden))
+        throw new IntegrationError(
+          input.window
+            ? `${app.name} has no window ${input.window}.`
+            : `${app.name} has no open window.`,
+          404,
+        );
       return {
         ...base,
-        menu: part.menu,
-        windowTitle: part.window,
-        ...(part.windowId ? { window: part.windowId } : {}),
+        menu: false,
+        window: chosen.id,
+        windowTitle: chosen.title,
+        ...(action === 'COMPUTER_KEY' ? await windowContext(app, chosen.id, signal, true) : {}),
       };
+    } catch (error) {
+      if (session) sessions.setStep(session.id, undefined);
+      throw error;
     }
-    if (input.menu) return { ...base, menu: true, windowTitle: 'menu bar' };
-    if (session && (action === 'COMPUTER_SNAPSHOT' || action === 'COMPUTER_WATCH')) return base;
-    const listed = await windowsOf(app, signal);
-    const chosen = input.window
-      ? listed.windows?.find((item) => item.id === input.window)
-      : shownWindow(listed);
-    if (!chosen || (session && chosen.hidden))
-      throw new IntegrationError(
-        input.window
-          ? `${app.name} has no window ${input.window}.`
-          : `${app.name} has no open window.`,
-        404,
-      );
-    return {
-      ...base,
-      menu: false,
-      window: chosen.id,
-      windowTitle: chosen.title,
-      ...(action === 'COMPUTER_KEY' ? await windowContext(app, chosen.id, signal, true) : {}),
-    };
   }
 
   function needsCheck(action: Action, _prepared?: ComputerPrepared) {
@@ -1062,6 +1073,7 @@ export function createComputerUse(
             {
               op: 'point',
               ref: prepared.ref,
+              ...(typeof prepared.label === 'string' ? { label: prepared.label } : {}),
               app: found.app,
               bundle: found.bundle,
               window: found.windowId,
@@ -1181,14 +1193,20 @@ export function createComputerUse(
     signal?: AbortSignal,
   ) {
     signal = signal ? AbortSignal.any([signal, access.signal]) : access.signal;
-    const run = await plan(turn, action, prepared, signal).catch((error: Refusal) => {
-      error.notRun = true;
-      throw error;
-    });
-    return run().catch((error: Refusal) => {
-      if (beforeDelivery.test(error.message)) error.notRun = true;
-      throw error;
-    });
+    const liveId = (await lineage(turn).catch(() => undefined))?.live_id;
+    if (liveId) sessions.setStep(liveId, step(action));
+    try {
+      const run = await plan(turn, action, prepared, signal).catch((error: Refusal) => {
+        error.notRun = true;
+        throw error;
+      });
+      return await run().catch((error: Refusal) => {
+        if (beforeDelivery.test(error.message)) error.notRun = true;
+        throw error;
+      });
+    } finally {
+      if (liveId) sessions.setStep(liveId, undefined);
+    }
   }
 
   async function keepOut(turn: OwnedTurn, bundleId: string, database: Query) {
@@ -1238,6 +1256,7 @@ export function createComputerUse(
   function registerRoutes(
     app: FastifyInstance,
     stop?: (scope: { liveId: string; botId?: string }) => Promise<unknown>,
+    speech?: Pick<SpeechService, 'configured' | 'synthesize'>,
   ) {
     sessions.registerRoutes(
       app,
@@ -1245,6 +1264,7 @@ export function createComputerUse(
         await selected(input, input.mode === 'act');
       },
       stop,
+      speech,
     );
     app.get('/api/computer-use/live/apps', async () => {
       if (!desktop) throw unavailable();
