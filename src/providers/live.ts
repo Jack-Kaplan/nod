@@ -22,7 +22,7 @@ type RealtimeEvent = {
   transcript: string;
   usage?: Record<string, unknown>;
   error?: { message: string; event_id?: string };
-  item?: { id?: string };
+  item?: { id?: string; type?: string };
   response: {
     id: string;
     status: string;
@@ -87,11 +87,8 @@ function metering(
     voice,
   ];
   const cached = (cachedSound + cachedText) * 0.4 + cachedImages * 0.5;
-  const stt = recognition
-    ? 3 * detail(recognition.input_token_details, 'AUDIO') +
-      1.25 * detail(recognition.input_token_details, 'TEXT') +
-      5 * count(recognition.output_tokens)
-    : 0;
+  const heard = recognition?.seconds;
+  const stt = typeof heard === 'number' && Number.isFinite(heard) && heard > 0 ? heard * 75 : 0;
   usage.costUsd =
     (counts.reduce((sum, n, i) => sum + n * rates[engine][i]!, 0) + cached + stt) / 1e6;
   usage.pricing = 'sdk_estimate';
@@ -204,7 +201,8 @@ export function createLiveProvider(
               complete = false,
               delegate = false,
               spoken = google,
-              unheard = false;
+              unheard = false,
+              parts = 0;
             const waiting: [string | undefined, string | undefined][] = [];
             const made: string[] = [];
             let itemId: string | undefined, responseId: string | undefined;
@@ -312,8 +310,10 @@ export function createLiveProvider(
                     responseId = event.response.id;
                     break;
                   case 'response.output_item.added':
-                    if (responseId && event.response_id === responseId && event.item?.id)
+                    if (responseId && event.response_id === responseId && event.item?.id) {
+                      if (event.item.type === 'message' && parts++) emit(undefined, ' ');
                       made.push(event.item.id);
+                    }
                     break;
                   case 'response.output_audio.delta':
                     if (responseId && event.response_id === responseId) emit(event.delta);
@@ -434,7 +434,7 @@ export function createLiveProvider(
                         input: {
                           format: { type: 'audio/pcm', rate: 24000 },
                           turn_detection: null,
-                          transcription: { model: 'gpt-4o-mini-transcribe' },
+                          transcription: { model: 'gpt-transcribe' },
                         },
                         output: { format: { type: 'audio/pcm', rate: 24000 }, voice: 'marin' },
                       },
