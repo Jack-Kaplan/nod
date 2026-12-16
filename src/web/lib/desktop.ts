@@ -106,7 +106,11 @@ type DesktopWindow = Window & {
       panelId: string;
       botId?: string;
       showChat(botId?: string, settings?: 'models' | 'voice' | 'computer-use'): Promise<void>;
-      shape(width: number, height: number): Promise<boolean>;
+      shape(
+        width: number,
+        height: number,
+        transcript: boolean,
+      ): Promise<{ left: boolean; below: boolean }>;
       voiceShortcut(enabled: boolean): Promise<boolean>;
       onRecord(listener: () => void): () => void;
       onStopped?(listener: () => void): () => void;

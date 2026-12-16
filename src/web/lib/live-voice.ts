@@ -98,7 +98,7 @@ export function speechDetector(events: {
       events.chunk &&
       talking &&
       silence <= 12 &&
-      (sent === 0 || frames.length - sent >= 8 || silence === 12)
+      (sent === 0 || frames.length - sent >= 5 || silence === 12)
     ) {
       const size = samples.length * 2;
       const pcm = new Uint8Array((frames.length - sent) * size);

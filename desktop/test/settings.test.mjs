@@ -3399,6 +3399,13 @@ test('only the live panel can start voice control and closing it ends access', a
     assert.throws(() => shape(frame(chat), 360, 300), /unavailable/);
     assert.throws(() => shape(frame(panel), 360, -1), /unavailable/);
     assert.throws(() => shape(frame(panel), Infinity, 300), /unavailable/);
+    assert.throws(() => shape(frame(panel), 124, 140, {}), /unavailable/);
+    assert.equal(shape(frame(panel), start.width, start.height, true).below, true);
+    const captions = panel.getBounds();
+    assert.equal(captions.x + captions.width / 2, start.x + start.width / 2);
+    assert.equal(captions.y, start.y);
+    shape(frame(panel), start.width, start.height);
+    assert.deepEqual(panel.getBounds(), start);
     shape(frame(panel), 360, 300);
     const openBounds = panel.getBounds();
     assert.ok(openBounds.width > start.width);
@@ -3407,7 +3414,9 @@ test('only the live panel can start voice control and closing it ends access', a
     shape(frame(panel), start.width, start.height);
     assert.deepEqual(panel.getBounds(), start);
     panel.setBounds({ ...start, x: 24 });
-    assert.equal(shape(frame(panel), 360, 300), true);
+    assert.equal(shape(frame(panel), 360, 300).left, true);
+    assert.equal(panel.getBounds().x, 24);
+    assert.equal(shape(frame(panel), start.width, start.height, true).below, false);
     assert.equal(panel.getBounds().x, 24);
     shape(frame(panel), start.width, start.height);
     assert.deepEqual(panel.getBounds(), { ...start, x: 24 });

@@ -379,6 +379,9 @@ let liveOrigin;
 let liveFlight;
 let retireLive;
 let liveOnLeft = false;
+let liveBelow = false;
+const liveSide = 78;
+const liveFoot = 56;
 const overlayWindows = new WeakSet();
 const zoomStates = new WeakMap();
 let lastZoomWindow;
@@ -1615,6 +1618,14 @@ function announceLive() {
     engineWindow.webContents.send('nod:live:changed', liveChat ?? null);
 }
 
+function liveAnchor(bounds) {
+  const inset = liveBelow ? liveSide : 0;
+  return {
+    x: bounds.x + (liveOnLeft ? inset : bounds.width - 124 - inset),
+    bottom: bounds.y + bounds.height - (liveBelow ? liveFoot : 0),
+  };
+}
+
 function liveMovement(phase) {
   const panel = livePanel;
   if (phase === 'land') {
@@ -1627,10 +1638,8 @@ function liveMovement(phase) {
   const bounds = panel.getBounds();
   liveFlight = bounds;
   const area = screen.getDisplayMatching(bounds).workArea;
-  const avatar = {
-    x: bounds.x + (liveOnLeft ? 62 : bounds.width - 62),
-    y: bounds.y + bounds.height - 89,
-  };
+  const anchor = liveAnchor(bounds);
+  const avatar = { x: anchor.x + 62, y: anchor.bottom - 89 };
   let chat;
   if (
     liveOrigin &&
@@ -1708,8 +1717,8 @@ async function openLivePanel(botId) {
     resizable: false,
     hasShadow: false,
     skipTaskbar: true,
-    x: area.x + Math.max(0, area.width - width - 20),
-    y: area.y + Math.max(0, area.height - height - 24),
+    x: area.x + Math.max(0, area.width - width - liveSide),
+    y: area.y + Math.max(0, area.height - height - liveFoot),
     frame: false,
     show: false,
     alwaysOnTop: true,
@@ -1729,6 +1738,7 @@ async function openLivePanel(botId) {
   liveFlight = undefined;
   announceLive();
   liveOnLeft = false;
+  liveBelow = false;
   engineWindows.add(panel);
   protectWindow(panel, engineOrigin);
   panel.setVisibleOnAllWorkspaces(true, {
@@ -4510,7 +4520,7 @@ else {
           throw new Error('This action is unavailable.');
         return openLivePanel(botId);
       });
-      ipcMain.handle('nod:live:shape', (event, width, height) => {
+      ipcMain.handle('nod:live:shape', (event, width, height, transcript = false) => {
         if (
           !isEngine(event) ||
           livePanel?.webContents !== event.sender ||
@@ -4520,22 +4530,34 @@ else {
           width > 424 ||
           !Number.isInteger(height) ||
           height < 140 ||
-          height > 520
+          height > 520 ||
+          typeof transcript !== 'boolean'
         )
           throw new Error('This action is unavailable.');
-        if (liveFlight) return liveOnLeft;
+        if (liveFlight) return { left: liveOnLeft, below: liveBelow };
         const bounds = livePanel.getBounds();
         const area = screen.getDisplayMatching(bounds).workArea;
-        const w = Math.min(area.width, width);
-        const h = Math.min(area.height, height);
-        const anchor = bounds.x + (liveOnLeft ? 0 : bounds.width - 124);
+        const { x: anchor, bottom } = liveAnchor(bounds);
         liveOnLeft = anchor + 62 < area.x + area.width / 2;
-        const left = liveOnLeft ? anchor : anchor + 124 - w;
+        liveBelow =
+          transcript &&
+          anchor - liveSide >= area.x &&
+          anchor + 124 + liveSide <= area.x + area.width &&
+          bottom + liveFoot <= area.y + area.height;
+        const extra = liveBelow ? liveSide : 0;
+        const minimum = !transcript ? 124 : liveBelow ? 124 + 2 * liveSide : 392;
+        const w = Math.min(area.width, Math.max(width + extra, minimum));
+        const extraHeight = liveBelow || (transcript && width > 124) ? liveFoot : 0;
+        const h = Math.min(area.height, height + extraHeight);
+        const left = liveOnLeft ? anchor - extra : anchor + 124 + extra - w;
         const x = Math.max(area.x, Math.min(area.x + area.width - w, left));
-        const y = Math.max(area.y, Math.min(area.y + area.height, bounds.y + bounds.height) - h);
+        const y = Math.max(
+          area.y,
+          Math.min(area.y + area.height, bottom + (liveBelow ? liveFoot : 0)) - h,
+        );
         if (w !== bounds.width || h !== bounds.height || x !== bounds.x || y !== bounds.y)
           livePanel.setBounds({ x, y, width: w, height: h });
-        return liveOnLeft;
+        return { left: liveOnLeft, below: liveBelow };
       });
       ipcMain.handle('nod:live:voice', (event, enabled) => {
         if (

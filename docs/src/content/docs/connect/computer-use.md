@@ -28,8 +28,9 @@ Talk to Nod or a bot while you work. Its avatar floats over your desktop. Drag t
 1. Connect a model in the desktop app. Open the chat for the bot you want.
 2. Select **Live** beside the name at the top of the chat. The avatar moves onto your desktop. To start from another app, bring your work to the front and press Cmd+Shift+L on Mac or Ctrl+Shift+L on Windows or Linux.
 3. Allow microphone access if your system asks. With Gemini Live or OpenAI Realtime, the mic starts when you open Live. If you see a microphone icon, select it to start. When the sound bars appear, ask “Help me practice for a job interview.”
-4. Select the sound bars to mute. Select the three dots to type a message or open **Live options**. Nod remembers mute for this bot on this device.
-5. To end Live, select **Stop** in the chat, select the square below the avatar or press the shortcut again. Work and voice input stop before the avatar returns. If you select **Live** for another bot, the old session ends first.
+4. Nod shows your words below the sound bars. At the edge of the screen, the words can appear beside the bars. The text can change as you speak. Some voice services send text only after you pause.
+5. Select the sound bars to mute. Select the three dots to type a message or open **Live options**. Nod remembers mute for this bot on this device.
+6. To end Live, select **Stop** in the chat, select the square below the avatar or press the shortcut again. Work and voice input stop before the avatar returns. If you select **Live** for another bot, the old session ends first.
 
 ### What the bot can see
 

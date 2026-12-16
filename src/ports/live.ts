@@ -1,7 +1,7 @@
 import type { ProviderUsageEvent } from './provider-usage.ts';
 
 export type LiveEngine = 'google' | 'openai';
-export type LiveOutput = { audio: string } | { caption: string };
+export type LiveOutput = { audio: string } | { caption: string } | { heard: string };
 export type LiveResult = { transcript: string } & (
   { answer: string; handoff?: never } | { handoff: true; answer?: never }
 );

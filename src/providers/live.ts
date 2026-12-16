@@ -36,6 +36,7 @@ type RealtimeEvent = {
   };
   usageMetadata?: Record<string, unknown>;
   serverContent?: {
+    interimInputTranscription?: { text?: string };
     inputTranscription?: { text?: string };
     outputTranscription?: { text?: string };
     interrupted?: boolean;
@@ -195,6 +196,7 @@ export function createLiveProvider(
             let recognition: Record<string, unknown> | undefined;
             let tokens: Record<string, unknown> | undefined;
             let transcript = '',
+              preview = '',
               answer = '',
               committed = false,
               complete = false,
@@ -220,13 +222,22 @@ export function createLiveProvider(
                   output({ caption: answer });
                 }
               };
+              const showInput = (text: string) => {
+                if (!stop.aborted && text !== preview) {
+                  preview = text;
+                  output({ heard: text.slice(-512) });
+                }
+              };
               receive = (event) => {
                 if (google) {
                   const content = event.serverContent;
                   if (event.usageMetadata) tokens = event.usageMetadata;
                   if (content?.inputTranscription?.text) {
                     transcript += content.inputTranscription.text;
+                    showInput(transcript);
                     if (complete) finish();
+                  } else if (content?.interimInputTranscription?.text && !committed) {
+                    showInput(content.interimInputTranscription.text);
                   }
                   if (!committed) return;
                   if (content?.interrupted) return fail('The service interrupted this response.');
@@ -256,7 +267,11 @@ export function createLiveProvider(
                 if (!committed) return;
                 switch (event.type) {
                   case 'input_audio_buffer.committed':
-                    itemId = event.item_id;
+                    itemId ??= event.item_id;
+                    break;
+                  case 'conversation.item.input_audio_transcription.delta':
+                    if (itemId && itemId === event.item_id && !transcript && event.delta)
+                      showInput(preview + event.delta);
                     break;
                   case 'conversation.item.input_audio_transcription.failed':
                     if (itemId && itemId === event.item_id)
@@ -267,6 +282,7 @@ export function createLiveProvider(
                       recognition = event.usage;
                       transcript = event.transcript;
                       if (!transcript?.trim()) return fail('No speech was detected.');
+                      showInput(transcript);
                       finish();
                     }
                     break;

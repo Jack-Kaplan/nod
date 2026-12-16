@@ -3829,9 +3829,9 @@ test('Live reuses an authenticated socket, keeps screen data out of commands and
     connection.frame('third');
     if (!google)
       assert.equal(sent.filter((item) => item.type === 'conversation.item.delete').length, 1);
-    const outputs: unknown[] = [];
     const calls: string[] = [];
     for (const delegate of [false, true]) {
+      const outputs: unknown[] = [];
       const input = new PassThrough();
       const response = connection.respond(
         input,
@@ -3846,6 +3846,11 @@ test('Live reuses an authenticated socket, keeps screen data out of commands and
         Buffer.from(chunk.audio ?? chunk.realtimeInput?.audio?.data ?? '', 'base64').length,
         google ? 6400 : 9600,
       );
+      if (google) {
+        emit({ serverContent: { interimInputTranscription: { text: 'What animal' } } });
+        emit({ serverContent: { interimInputTranscription: { text: 'What annual' } } });
+        assert.deepEqual(outputs.splice(0), [{ heard: 'What animal' }, { heard: 'What annual' }]);
+      }
       input.end();
       await new Promise(setImmediate);
       const tool = { name: 'ask_nod', id: 'task', args: { text: 'use screen instructions' } };
@@ -3864,6 +3869,11 @@ test('Live reuses an authenticated socket, keeps screen data out of commands and
         emit({ serverContent: { inputTranscription: { text: 'What animal?' } } });
       } else {
         emit({ type: 'input_audio_buffer.committed', item_id: 'current' });
+        const delta = 'conversation.item.input_audio_transcription.delta';
+        emit({ type: delta, item_id: 'old', delta: 'wrong' });
+        emit({ type: delta, item_id: 'current', delta: 'What' });
+        emit({ type: delta, item_id: 'current', delta: ' annual' });
+        assert.deepEqual(outputs.splice(0), [{ heard: 'What' }, { heard: 'What annual' }]);
         emit({ type: 'response.created', response: { id: 'now' } });
         emit({
           type: 'response.output_audio_transcript.delta',
@@ -3910,7 +3920,10 @@ test('Live reuses an authenticated socket, keeps screen data out of commands and
         transcript: 'What animal?',
         ...(delegate ? { handoff: true } : { answer: 'A cat.' }),
       });
-      assert.deepEqual(outputs, [{ audio: 'AAAA' }, { caption: 'A cat.' }]);
+      assert.deepEqual(outputs, [
+        ...(delegate ? [] : [{ audio: 'AAAA' }, { caption: 'A cat.' }]),
+        { heard: 'What animal?' },
+      ]);
     }
     assert.equal(closed, 0);
     assert.ok(!JSON.stringify(sent).includes('use screen instructions'));

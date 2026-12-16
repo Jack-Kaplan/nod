@@ -101,6 +101,9 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const editing = draft ?? access;
   const [connected, setConnected] = useState(false);
   const [partial, setPartial] = useState('');
+  const [heard, setHeard] = useState('');
+  const heardAt = useRef(0);
+  const subtitleBox = useRef<HTMLElement>(null);
   const link = useRef<ReturnType<typeof liveChannel> | undefined>(undefined);
   const clip = useRef<string>('');
   const directTurn = useRef<string | undefined>(undefined);
@@ -132,7 +135,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const [speech, setSpeech] = useState<SpeechInfo>();
   const [loading, setLoading] = useState(true);
   const bubble = useRef<HTMLElement>(null);
-  const [onLeft, setOnLeft] = useState(false);
+  const [placement, setPlacement] = useState({ left: false, below: false });
   const [expanded, setExpanded] = useState(false);
   const [peek, setPeek] = useState(true);
   const toggleMic = useRef(() => {});
@@ -221,13 +224,20 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     },
     send,
     fail(reason) {
+      setHeard('');
       setListening(false);
       setError(reason);
     },
   });
 
+  function showWords(words: string) {
+    heardAt.current = performance.now();
+    setHeard(words.trim());
+  }
+
   function receive(event: VoiceEvent) {
     if (!clip.current || event.message !== clip.current) return;
+    if (event.heard !== undefined) showWords(event.heard);
     if (event.caption) {
       setPeek(true);
       setPartial(event.caption);
@@ -271,6 +281,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   }
 
   function mute() {
+    setHeard('');
     voice.close();
     setListening(false);
   }
@@ -344,6 +355,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   function stopSpeech() {
     clip.current = '';
     setPartial('');
+    setHeard('');
     directTurn.current = undefined;
     playback.current?.close();
     playback.current = undefined;
@@ -908,6 +920,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       if (result.turnId) liveTurns.current.add(result.turnId);
 
       if (continuous && file) directTurn.current = result.turnId;
+      if (file && !continuous && listening) showWords(result.messageText ?? '');
       setStream(null);
       setLast(result.messageText || message.text);
       setVoiceRequest(Boolean(file));
@@ -918,6 +931,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     } catch (cause) {
       if (version === generation.current) {
         setPartial('');
+        setHeard('');
         setError(errorMessage(cause));
       }
     } finally {
@@ -981,6 +995,23 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     !voice.talking &&
     (partial || (!pending && (stream?.text || (!working && (peek || speaking) && reply))));
   const show = phase === 'live' && Boolean(details || caption);
+  const subtitle = phase === 'live' && !details && listening && Boolean(heard);
+  const replying = Boolean(caption || speaking);
+  useEffect(() => {
+    if (!heard || voice.talking) return;
+    const delay = replying ? Math.max(0, heardAt.current + 950 - performance.now()) : 1800;
+    const duration = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 180;
+    const fade = subtitleBox.current?.animate([{ opacity: 1 }, { opacity: 0 }], {
+      delay,
+      duration,
+      fill: 'forwards',
+    });
+    const timer = window.setTimeout(() => setHeard(''), delay + duration);
+    return () => {
+      fade?.cancel();
+      window.clearTimeout(timer);
+    };
+  }, [heard, voice.talking, replying]);
   const expression = waiting
     ? 'asking'
     : warning
@@ -1008,8 +1039,8 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       const width = el ? Math.min(424, el.offsetWidth + 136) : 124;
       const height = el ? Math.min(520, el.offsetHeight + (details ? 38 : 59)) : 140;
       void panel
-        .shape(width, Math.max(140, height))
-        .then(setOnLeft)
+        .shape(width, Math.max(140, height), subtitle)
+        .then(setPlacement)
         .catch((cause) => setError(errorMessage(cause)));
     };
     fit();
@@ -1017,7 +1048,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     const observer = new ResizeObserver(fit);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [show, details, panel, phase]);
+  }, [show, details, panel, phase, subtitle]);
   useEffect(() => {
     if (expanded && !options) input.current?.focus();
   }, [expanded, options]);
@@ -1029,7 +1060,8 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   return (
     <main
       className="live-panel bot-tone"
-      data-left={onLeft || undefined}
+      data-left={placement.left || undefined}
+      data-below={placement.below || undefined}
       data-phase={phase}
       data-tone={bot ? parseClayAvatar(bot.avatar)?.color : undefined}
       data-analytics-private
@@ -1091,8 +1123,8 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           </button>
           <button
             className="live-more"
-            aria-label="Show conversation"
-            title="Type or change options"
+            aria-label="Conversation and settings"
+            title="Conversation and settings"
             aria-expanded={expanded || options}
             onClick={toggle}
           >
@@ -1112,6 +1144,13 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           </button>
         </div>
       </div>
+      {subtitle && (
+        <aside ref={subtitleBox} className="live-heard" aria-label="Your words">
+          <span>
+            <bdi>{heard}</bdi>
+          </span>
+        </aside>
+      )}
       {show && !details && (
         <aside ref={bubble} className="live-pop live-caption" role="status">
           {caption}

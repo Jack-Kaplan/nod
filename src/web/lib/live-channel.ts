@@ -1,6 +1,12 @@
 import { apiStream } from './api';
 
-export type VoiceEvent = { message: string; caption?: string; audio?: string; done?: boolean };
+export type VoiceEvent = {
+  message: string;
+  heard?: string;
+  caption?: string;
+  audio?: string;
+  done?: boolean;
+};
 
 export function liveChannel(
   session: Promise<string | undefined>,

@@ -111,6 +111,66 @@ body:has(.live-panel),
 .live-caption:after {
   display: none;
 }
+.live-panel[data-below][data-phase='live'] :is(.live-buddy, .live-caption) {
+  margin-inline: 78px;
+  margin-bottom: 56px;
+}
+.live-heard {
+  position: fixed;
+  bottom: 10px;
+  right: 124px;
+  width: 256px;
+  display: grid;
+  justify-items: end;
+  pointer-events: none;
+}
+.live-panel[data-left] .live-heard {
+  left: 124px;
+  right: auto;
+  justify-items: start;
+}
+.live-panel[data-below] .live-heard {
+  inset: auto 12px 10px auto;
+  height: 50px;
+  align-items: start;
+  justify-items: center;
+}
+.live-panel[data-below][data-left] .live-heard {
+  inset-inline: 12px auto;
+}
+.live-heard span {
+  max-width: 100%;
+  padding: 7px 13px;
+  border-radius: 18px;
+  background: #19172bd9;
+  box-shadow: 0 2px 8px #21152321;
+  color: white;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  text-align: center;
+}
+.live-heard bdi {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  max-height: 36px;
+  overflow: hidden;
+}
+.live-panel:not([data-below]) .live-heard + .live-caption {
+  bottom: 70px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-heard {
+    animation: live-subtitle-in 150ms ease-out backwards;
+  }
+  @keyframes live-subtitle-in {
+    from {
+      opacity: 0;
+      translate: 0 -4px;
+    }
+  }
+}
 .live-pop:after {
   content: '';
   position: absolute;
