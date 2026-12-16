@@ -5,19 +5,25 @@ import { z } from 'zod';
 import { IntegrationError } from './integration-connection.ts';
 import type { SpeechService } from './speech.ts';
 
-const selection = z
+const chat = z
   .object({
     panelId: z.uuid(),
     threadId: z.uuid(),
     botId: z.uuid().optional(),
+  })
+  .strict();
+
+const selection = z.union([
+  chat.extend({ mode: z.literal('talk') }),
+  chat.extend({
     pid: z.number().int().positive(),
     bundle: z.string().max(255),
     window: z.string().regex(/^[A-Za-z0-9:._-]{1,200}$/),
     mode: z.enum(['guide', 'act']),
     pictures: z.boolean(),
     pace: z.enum(['follow', 'fast']),
-  })
-  .strict();
+  }),
+]);
 
 type Selection = z.infer<typeof selection>;
 type Session = Selection & {
@@ -26,6 +32,7 @@ type Session = Selection & {
   input: AbortController;
   revision: number;
   lastMessage?: string;
+  interrupted?: { text: string; revision: number };
   expires: number;
   step?: string;
   lastView?: string;
@@ -71,6 +78,7 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
 
   function intake(id: string, scope: Scope) {
     const current = get(id);
+    current.controller.signal.throwIfAborted();
     if (scope.threadId !== current.threadId || scope.botId !== current.botId) throw closed();
     if (current.lastMessage !== scope.clientMessageId) {
       current.input.abort(
@@ -82,6 +90,7 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
       current.input = new AbortController();
       current.lastMessage = scope.clientMessageId;
       current.revision++;
+      if (current.interrupted?.revision !== current.revision) current.interrupted = undefined;
     }
     return { id, signal: current.controller.signal };
   }
@@ -124,6 +133,33 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
         return { id: session.id };
       } finally {
         if (generation === version) startingPanelId = undefined;
+      }
+    });
+    app.post('/api/computer-use/live/interrupt', async (request) => {
+      const { id } = z.object({ id: z.uuid() }).strict().parse(request.body);
+      const current = get(id);
+      current.controller.signal.throwIfAborted();
+      current.controller.abort(closed());
+      current.step = undefined;
+      current.revision++;
+      try {
+        await cancel?.({ liveId: id, botId: current.botId });
+        const { rows } = await pool.query<{ text: string }>(
+          `SELECT left(m.text, 2000) AS text FROM messages m
+           JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
+           WHERE m.id=$1 AND m.owner_id=$2 AND m.thread_id=$3 AND u.live_id=$4
+             AND m.role='user' AND m.hidden_at IS NULL AND u.status='cancelled'`,
+          [current.lastMessage ?? null, ownerId, current.threadId, id],
+        );
+        if (get(id) !== current) throw closed();
+        current.interrupted = rows[0] && { text: rows[0].text, revision: current.revision + 1 };
+        current.controller = new AbortController();
+        current.input = new AbortController();
+        renew(current);
+        return { ok: true };
+      } catch (cause) {
+        if (session === current) await end(current.panelId);
+        throw cause;
       }
     });
     app.post('/api/computer-use/live/pulse', async (request) => {

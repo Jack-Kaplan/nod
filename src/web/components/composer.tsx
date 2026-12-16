@@ -1232,7 +1232,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                 type="button"
                 variant="ghost"
                 size="sm"
-                title={`Use a window with ${name}`}
+                title={`Talk to ${name}`}
                 shortcut={mac ? '⌘⇧L' : 'Ctrl+Shift+L'}
                 onClick={() =>
                   void liveDesktop()

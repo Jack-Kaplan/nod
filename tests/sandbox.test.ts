@@ -2955,6 +2955,7 @@ test('live computer use confines reads and input to one visible window and revok
   const terminal = { pid: 13, name: 'Terminal', bundle: 'com.apple.Terminal' };
   const first = { id: 'w-1', title: 'Draft' };
   let liveId: string | undefined;
+  let focused = { pid: terminal.pid, window: first.id };
   const pool = {
     query: async (sql: string) => {
       if (sql.startsWith('SELECT computer_use'))
@@ -2990,6 +2991,7 @@ test('live computer use confines reads and input to one visible window and revok
     desktop: {
       request: async (input) => {
         calls.push(input.op);
+        if (input.op === 'foreground') return focused;
         if (input.op === 'apps') return { apps: [app, browser, terminal] };
         if (input.op === 'windows')
           return {
@@ -3063,6 +3065,35 @@ test('live computer use confines reads and input to one visible window and revok
       url: '/api/computer-use/live/start',
       payload: { ...config, ...other },
     });
+  const front = async () =>
+    (await server.inject({ method: 'GET', url: '/api/computer-use/live/foreground' })).json();
+  assert.deepEqual(await front(), { enabled: true });
+  assert.ok(!calls.includes('windows'));
+  focused = { pid: app.pid, window: 'w-3' };
+  assert.deepEqual(await front(), { enabled: true });
+  focused = { pid: app.pid, window: 'w-2' };
+  const choice = await front();
+  assert.equal(choice.window.id, 'w-2');
+  assert.equal(choice.target.bundle, app.bundle);
+  const conversation = await server.inject({
+    method: 'POST',
+    url: '/api/computer-use/live/start',
+    payload: { panelId: config.panelId, threadId: turn.threadId, mode: 'talk' },
+  });
+  liveId = conversation.json().id;
+  const before = calls.length;
+  const talk = await computer.liveWindow(turn, new AbortController().signal);
+  assert.equal(talk.mode, 'talk');
+  await assert.rejects(
+    computer.prepare(turn, 'COMPUTER_SNAPSHOT', { pid: app.pid, window: first.id }),
+    /no window access/,
+  );
+  assert.equal(calls.length, before);
+  await server.inject({
+    method: 'POST',
+    url: '/api/computer-use/live/stop',
+    payload: { panelId: config.panelId },
+  });
   assert.equal((await start({ window: 'w-3' })).statusCode, 409);
   assert.equal((await start({ pid: terminal.pid, bundle: terminal.bundle })).statusCode, 403);
   assert.equal(
@@ -3071,6 +3102,7 @@ test('live computer use confines reads and input to one visible window and revok
   );
   liveId = (await start()).json().id;
   const view = await computer.liveWindow(turn, new AbortController().signal);
+  assert.ok(view.view);
   assert.ok(view.view.tree.includes(ref));
   assert.doesNotMatch(view.view.tree, /private-|@sblocked/);
   for (const [action, args] of [

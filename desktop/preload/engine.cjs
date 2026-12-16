@@ -91,6 +91,7 @@ contextBridge.exposeInMainWorld('nodDesktop', {
                 panelId,
                 botId,
                 showChat: (id, settings) => invoke('nod:live:chat', id, settings),
+                shape: (width, height) => invoke('nod:live:shape', width, height),
                 voiceShortcut: (enabled) => invoke('nod:live:voice', enabled),
                 onRecord: (listener) => {
                   const receive = () => listener();

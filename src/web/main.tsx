@@ -70,7 +70,11 @@ void accessReady.finally(() =>
           panel ? (
             <Suspense>
               {sessionState.session?.user ? (
-                <LivePanel panel={panel} />
+                <LivePanel
+                  key={sessionState.session.user.id}
+                  panel={panel}
+                  ownerId={sessionState.session.user.id}
+                />
               ) : (
                 <p>{sessionState.error || 'Opening Nod Live…'}</p>
               )}

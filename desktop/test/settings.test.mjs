@@ -1204,6 +1204,7 @@ async function runningDesktop(
       nativeOpening: () => freshAppOpenCapture,
       captureStartupPath,
       showEngine,
+      toggleLive,
       showSettings,
       replayOnboarding,
       showFeedback,
@@ -3358,6 +3359,24 @@ test('only the live panel can start voice control and closing it ends access', a
     await open(frame(chat), randomUUID());
     const panel = f.windows.at(-1);
     assert.notEqual(panel, chat);
+    assert.equal(chat.isFocused(), true);
+    const shape = f.handlers.get('nod:live:shape');
+    const start = panel.getBounds();
+    assert.throws(() => shape(frame(chat), 360, 300), /unavailable/);
+    assert.throws(() => shape(frame(panel), 360, -1), /unavailable/);
+    assert.throws(() => shape(frame(panel), Infinity, 300), /unavailable/);
+    shape(frame(panel), 360, 300);
+    const openBounds = panel.getBounds();
+    assert.ok(openBounds.width > start.width);
+    assert.equal(openBounds.x + openBounds.width, start.x + start.width);
+    assert.equal(openBounds.y + openBounds.height, start.y + start.height);
+    shape(frame(panel), start.width, start.height);
+    assert.deepEqual(panel.getBounds(), start);
+    panel.setBounds({ ...start, x: 24 });
+    assert.equal(shape(frame(panel), 360, 300), true);
+    assert.equal(panel.getBounds().x, 24);
+    shape(frame(panel), start.width, start.height);
+    assert.deepEqual(panel.getBounds(), { ...start, x: 24 });
     assert.throws(() => voice(frame(chat), true), /unavailable/);
     assert.equal(voice(frame(panel), true), true);
     const talk = f.shortcuts.get('CommandOrControl+Shift+Space');
@@ -3375,6 +3394,15 @@ test('only the live panel can start voice control and closing it ends access', a
       '--nod-live=' + stops[0].panelId,
       panel.options.webPreferences.additionalArguments[0],
     );
+    chat.webContents.mainFrame.url = new URL('/bot/' + nextBot, chat.webContents.getURL()).href;
+    const toggle = f.toggleLive;
+    toggle();
+    const fromShortcut = f.windows.at(-1);
+    assert.ok(
+      fromShortcut.options.webPreferences.additionalArguments.includes('--nod-live-bot=' + nextBot),
+    );
+    toggle();
+    assert.ok(fromShortcut.isDestroyed());
   } finally {
     f.crash();
     await f.close();
@@ -11660,6 +11688,10 @@ test('live highlights use verified bounds without clicking and a stopped preview
   });
   const points = [];
   const target = { app: 'Mail', pid: process.pid, window: 'w-1', ref: '@ssample1:e1' };
+  assert.deepEqual(await desktop.helper.request({ op: 'foreground' }), {
+    pid: target.pid,
+    window: target.window,
+  });
   desktop.presence.point = (rect, _duration, label) => points.push({ rect, label });
   const point = (extra = {}) => desktop.helper.request({ ...target, op: 'point', ...extra });
   await point({ label: 'Click Save' });

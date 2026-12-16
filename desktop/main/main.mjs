@@ -373,6 +373,7 @@ const startupFeedback = createStartupFeedbackClient({
 const engineWindows = new Set();
 let livePanel;
 let livePanelId;
+let liveOnLeft = false;
 const overlayWindows = new WeakSet();
 const zoomStates = new WeakMap();
 let lastZoomWindow;
@@ -1611,8 +1612,11 @@ function closeLive() {
 }
 function toggleLive() {
   if (livePanel) livePanel.destroy();
-  else if (engineReady && engineBound && !remoteConnection && onboardingCompleted && !quitting)
-    void openLivePanel().catch((error) => void writeDiagnostic(error.message).catch(() => {}));
+  else if (engineReady && engineBound && !remoteConnection && onboardingCompleted && !quitting) {
+    const path = URL.parse(engineWindow?.webContents.getURL() ?? '')?.pathname;
+    const bot = path?.match(/^\/bot\/([0-9a-f-]{36})$/i)?.[1];
+    void openLivePanel(bot).catch((error) => void writeDiagnostic(error.message).catch(() => {}));
+  }
 }
 
 async function openLivePanel(botId) {
@@ -1627,14 +1631,16 @@ async function openLivePanel(botId) {
   }
   const panelId = randomUUID();
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
-  const width = Math.min(404, area.width);
-  const height = Math.min(548, area.height);
+  const width = Math.min(124, area.width);
+  const height = Math.min(140, area.height);
   const panel = new BrowserWindow({
     title: 'Nod Live',
     width,
     height,
-    minWidth: Math.min(340, width),
-    minHeight: Math.min(300, height),
+    transparent: true,
+    resizable: false,
+    hasShadow: false,
+    skipTaskbar: true,
     x: area.x + Math.max(0, area.width - width - 20),
     y: area.y + Math.max(0, area.height - height - 24),
     frame: false,
@@ -1642,7 +1648,7 @@ async function openLivePanel(botId) {
     alwaysOnTop: true,
     fullscreenable: false,
     minimizable: false,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191919' : '#fafafa',
+    backgroundColor: '#00000000',
     webPreferences: {
       preload: join(desktopRoot, 'preload', 'engine.cjs'),
       ...rendererSecurity,
@@ -1653,6 +1659,7 @@ async function openLivePanel(botId) {
   });
   livePanel = panel;
   livePanelId = panelId;
+  liveOnLeft = false;
   engineWindows.add(panel);
   protectWindow(panel, engineOrigin);
   panel.setVisibleOnAllWorkspaces(true, {
@@ -1682,7 +1689,7 @@ async function openLivePanel(botId) {
   panel.webContents.once('did-finish-load', () => panel.webContents.on('did-start-loading', end));
   try {
     await panel.loadURL(engineOrigin);
-    if (!panel.isDestroyed()) panel.show();
+    if (!panel.isDestroyed()) panel.showInactive();
   } catch (error) {
     panel.destroy();
     throw error;
@@ -4387,6 +4394,32 @@ else {
         )
           throw new Error('This action is unavailable.');
         return openLivePanel(botId);
+      });
+      ipcMain.handle('nod:live:shape', (event, width, height) => {
+        if (
+          !isEngine(event) ||
+          livePanel?.webContents !== event.sender ||
+          remoteConnection ||
+          !Number.isInteger(width) ||
+          width < 124 ||
+          width > 424 ||
+          !Number.isInteger(height) ||
+          height < 140 ||
+          height > 520
+        )
+          throw new Error('This action is unavailable.');
+        const bounds = livePanel.getBounds();
+        const area = screen.getDisplayMatching(bounds).workArea;
+        const w = Math.min(area.width, width);
+        const h = Math.min(area.height, height);
+        const anchor = bounds.x + (liveOnLeft ? 0 : bounds.width - 124);
+        liveOnLeft = anchor + 62 < area.x + area.width / 2;
+        const left = liveOnLeft ? anchor : anchor + 124 - w;
+        const x = Math.max(area.x, Math.min(area.x + area.width - w, left));
+        const y = Math.max(area.y, Math.min(area.y + area.height, bounds.y + bounds.height) - h);
+        if (w !== bounds.width || h !== bounds.height || x !== bounds.x || y !== bounds.y)
+          livePanel.setBounds({ x, y, width: w, height: h });
+        return liveOnLeft;
       });
       ipcMain.handle('nod:live:voice', (event, enabled) => {
         if (

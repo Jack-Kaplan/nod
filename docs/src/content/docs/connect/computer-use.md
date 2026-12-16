@@ -23,20 +23,32 @@ Turning computer use off stops it at once and forgets every app Nod opened.
 
 ## Nod Live
 
-[Try the interactive demo](/live/) with a sample window. The demo runs in your browser.
+Talk to Nod or a bot while you work. Its avatar floats over your desktop. Drag the avatar to move it. [Try the example](/live/) with a sample window.
 
-In the local desktop app, you can work with one bot in one open window. Turn on computer use and connect a model first.
+1. Connect a model in the desktop app. Open the chat for the bot you want.
+2. Bring your work to the front. Press Cmd+Shift+L on Mac or Ctrl+Shift+L on Windows or Linux. You can also select **Live** in chat.
+3. The first time, select **Start talking** and allow microphone access. Wait for the sound bars. Ask “Where do I mark this ready?” Pause briefly to send the request. Then say “Mark it ready.”
+4. To end Live, select the square below the avatar or press the same shortcut again.
 
-1. Select **Live** in a chat, or press Cmd+Shift+L on Mac or Ctrl+Shift+L on Windows or Linux. If the shortcut is in use, use the chat button.
-2. Select Nod or one of your bots. Select the app and a visible window. Move the panel so that you can see the controls.
-3. Select **Guide me** to let the bot read and point with a label. You make the changes. In **Act for me**, the bot can also use controls and enter text. The [trust check](/trust/approvals/) still applies to each change. Approve or decline requests right inside the panel, or open the bot's chat.
-4. To let the bot take pictures of this window, select **Allow window pictures**. This is off at the start. Check the window for private content first.
-5. Type a request and press Enter. Replies stream live in the panel. For voice, set up transcription first. Select the microphone to record. Select it again to send. In an active session, you can turn on the voice shortcut. Press Cmd+Shift+Space on Mac or Ctrl+Shift+Space on Windows or Linux to start recording from another app. Press it again to send. Stop or close the panel to turn off the shortcut. The audio goes to your transcription provider. Nod saves the transcript in chat and does not attach an audio file. If you have a voice set up, you can also turn on **Speak replies** (off by default); speaking stops as soon as you record, send, pause, or press Escape.
-6. Send a new instruction to change direction. Select **Pause and take over** to cancel the current work and keep your selection. If you start recording while the bot works, Nod pauses first. Send a new instruction to start work again. To end the session, select **Stop**, press Cmd+Shift+Esc (Ctrl+Alt+Shift+Esc on Windows or Linux), or close the panel. With the panel in focus, press Escape once to discard a recording or stop spoken playback, and press Escape twice to stop an active session (or close the panel when idle). Stop cannot undo input that already reached the app.
+### What the bot can see
 
-Nod reads the window when your bot starts work. The bot can check for a change or point to a control with a short callout label. In Act mode, Nod waits briefly for the window to settle and reads it again after input. A highlight before input gives you time to follow the bot. You can turn it off for faster input; if a control has no location information or the desktop cannot draw a highlight, Act mode skips the preview and still verifies the control before input. A highlight can also appear behind or over another window.
+With computer use off, you can talk without sharing a window. With computer use on, Live selects the front window if Nod can use it. Select the sound bars and open options to check the window name. If no window is available, Live checks again on the first request. Once work starts, switching apps does not change the selection.
 
-Only the selected bot can use this session. Live work has no tools for other apps, files, or the sandbox. Window text goes to your model provider. There is no continuous screen or microphone recording. The session ends if the panel loses contact for 12 seconds. Start a new session to change the bot, window or mode. After Stop, Nod returns to Guide mode and turns pictures off.
+Select the sound bars to see the conversation, type, or open options. Before the first request you can select a different bot, app or window, or **Voice and text only**. To change the selection later, close Live and open it again.
+
+The model receives text and controls from the selected window. **Allow window pictures** is off each time you open Live. Check the window for private content before you turn it on. The bot cannot use other apps, local files or the sandbox in Live.
+
+In **Act for me**, the bot can point, click and type. Nod checks each change against your instructions and [asks for approval](/trust/approvals/) if necessary. Select **Approve** or **Decline** beside the avatar. A highlight shows the next control if the system supplies its location and supports highlights. Nod checks the control before input and reads the window again after input. In **Guide me**, the bot can read and point. You make each change. View-only apps always use this mode.
+
+### Voice and interruptions
+
+After you allow voice input, Live starts listening each time you open it. Use it where other people cannot give instructions. Live detects speech on your device and sends each phrase to your transcriber. This can include nearby voices. Chat keeps the text without an audio attachment. Select the sound bars and **Mute** to turn off the microphone and automatic listening. In options, you can also turn on Cmd+Shift+Space (Ctrl+Shift+Space on Windows or Linux) to mute and unmute until you close Live.
+
+If you set up a voice, Live reads replies to spoken requests aloud unless you set **Spoken replies** to **Off**. **Always** also reads replies to text requests. Use **Speak replies** in options to change this for the session. Cloud speech can use provider credits. The microphone pauses during playback, in options and when you must approve a step. Select the pause button under the avatar or press Escape in Live to stop playback.
+
+While the sound bars are visible, speak to interrupt work. Nod cancels the pending turn. The next request can refer to the last cancelled instruction. It cannot use that instruction as permission. **Pause and take over** cancels the work and turns off the microphone for this session. Stop cannot undo input that already reached the app.
+
+To stop work from another app, press Cmd+Shift+Esc on Mac or Ctrl+Alt+Shift+Esc on Windows or Linux. With Live in focus, you can also press Escape twice. The session ends if the desktop app loses contact with the runtime for 12 seconds.
 
 ## Start with a request
 

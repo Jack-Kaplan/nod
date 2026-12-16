@@ -1067,6 +1067,15 @@ export function createComputerHelper({
   }
 
   const operations = {
+    foreground: async () => {
+      const focused = await frontmost();
+      return focused &&
+        focused.accessible !== false &&
+        focused.visible !== false &&
+        !focused.minimized
+        ? { pid: focused.pid, window: focused.id }
+        : {};
+    },
     permissions,
     point: (request) => point(request),
     request: async (request) => {

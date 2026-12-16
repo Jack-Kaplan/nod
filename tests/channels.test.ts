@@ -47,6 +47,7 @@ import { join } from 'node:path';
 import type { Artifact } from '../src/shared/contracts.ts';
 import type { InboundMessage } from '../src/ports/messaging.ts';
 import { ChannelMediaFailure } from '../src/server/channel-media.ts';
+import { speechDetector } from '../src/web/lib/live-voice.ts';
 import { loadAudioWaveform } from '../src/web/lib/audio-waveform.ts';
 import { contactCards } from '../src/shared/channel-content.ts';
 import { contactAttachment } from '../src/providers/chat-sdk/content.ts';
@@ -3739,6 +3740,51 @@ test('on-device speech starts only when enabled, isolates the worker environment
   await provider.close();
   assert.equal(provider.configured, false);
   await assert.rejects(provider.prepare());
+});
+
+test('Live delivers separate speech as playable WAV and ignores silence, clicks and a sustained tone', async () => {
+  const files: File[] = [];
+  const events: string[] = [];
+  const frame = speechDetector({
+    start() {
+      events.push('start');
+    },
+    finish(file) {
+      events.push('finish');
+      files.push(file);
+    },
+    fail(message) {
+      assert.fail(message);
+    },
+  });
+  const tone = (hz: number, harmonic = 0) =>
+    Float32Array.from({ length: 320 }, (_, i) => {
+      const phase = (2 * Math.PI * hz * i) / 16_000;
+      return 0.14 * Math.sin(phase) + harmonic * Math.sin(4 * phase);
+    });
+  const silence = new Float32Array(320);
+  const run = (samples: Float32Array, n: number) => {
+    for (let i = 0; i < n; i++) frame(samples);
+  };
+  run(silence, 40);
+  run(tone(440), 65);
+  run(tone(200, 0.04), 1);
+  run(silence, 60);
+  assert.deepEqual(events, []);
+  run(tone(180, 0.05), 12);
+  run(silence, 10);
+  run(tone(210, 0.04), 12);
+  assert.deepEqual(events, ['start']);
+  run(silence, 45);
+  run(tone(150, 0.07), 8);
+  run(silence, 40);
+  assert.deepEqual(events, ['start', 'finish', 'start', 'finish']);
+  const [long, short] = await Promise.all(
+    files.map(async (f) => decodeLocalAudio(new Uint8Array(await f.arrayBuffer()), f.type)),
+  );
+  assert.ok(long!.length > short!.length);
+  assert.ok(long!.filter((v) => Math.abs(v) > 0.02).length > 6000);
+  assert.ok(short!.some((v) => Math.abs(v) > 0.1));
 });
 
 test('on-device speech decodes a real WAV into bounded mono samples and refuses unsupported recordings', async (t) => {

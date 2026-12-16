@@ -672,11 +672,12 @@ export function createComputerUse(
     action: Action,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    owner?: Awaited<ReturnType<typeof lineage>>,
   ) {
     if (!desktop) throw unavailable();
     const [{ enabled, keptOut }, { id: root, live_id }] = await Promise.all([
       settings(),
-      lineage(turn),
+      owner ?? lineage(turn),
     ]);
     if (!enabled)
       throw new IntegrationError(
@@ -689,6 +690,8 @@ export function createComputerUse(
       return { root, keptOut, signal };
     }
     const session = sessions.get(live_id);
+    if (session.mode === 'talk')
+      throw new IntegrationError('This conversation has no window access.', 403);
     const acting = !observing.has(action);
     if (
       (acting && session.mode !== 'act') ||
@@ -728,12 +731,18 @@ export function createComputerUse(
   }
 
   async function liveWindow(turn: OwnedTurn, signal: AbortSignal) {
+    const owner = await lineage(turn);
+    const current = owner.live_id ? sessions.get(owner.live_id) : undefined;
+    current?.controller.signal.throwIfAborted();
+    const interrupted = current?.interrupted?.text;
+    if (current?.mode === 'talk')
+      return { mode: 'talk' as const, pictures: false as const, interrupted };
     const {
       root,
       session,
       keptOut,
       signal: active,
-    } = await ready(turn, 'COMPUTER_SNAPSHOT', {}, signal);
+    } = await ready(turn, 'COMPUTER_SNAPSHOT', {}, signal, owner);
     if (!session) throw new IntegrationError('This live session ended.', 409);
     sessions.setStep(session.id, 'snapshot');
     try {
@@ -749,7 +758,7 @@ export function createComputerUse(
         active,
         session,
       );
-      return { mode: session.mode, pictures: session.pictures, view };
+      return { mode: session.mode, pictures: session.pictures, view, interrupted };
     } finally {
       sessions.setStep(session.id, undefined);
     }
@@ -1261,11 +1270,35 @@ export function createComputerUse(
     sessions.registerRoutes(
       app,
       async (input) => {
+        if (input.mode === 'talk') {
+          if (!desktop) throw unavailable();
+          return;
+        }
         await selected(input, input.mode === 'act');
       },
       stop,
       speech,
     );
+    app.get('/api/computer-use/live/foreground', async () => {
+      if (!desktop) throw unavailable();
+      const { enabled, keptOut } = await settings();
+      if (!enabled) return { enabled };
+      const focused = await ask({ op: 'foreground' });
+      if (!focused.pid || !focused.window) return { enabled };
+      listing = undefined;
+      const apps = await running();
+      const target = apps.find((item) => item.pid === focused.pid);
+      if (!target) return { enabled };
+      const rule = ruleFor(target, keptOut);
+      if (rule.kind === 'blocked') return { enabled };
+      unique(apps, target);
+      const window = (await windowsOf(target)).windows?.find(
+        (item) => item.id === focused.window && !item.hidden,
+      );
+      if (!window) return { enabled };
+      const { pid, bundle, name } = target;
+      return { enabled, target: { pid, bundle, name, viewOnly: rule.kind === 'view' }, window };
+    });
     app.get('/api/computer-use/live/apps', async () => {
       if (!desktop) throw unavailable();
       const { enabled, keptOut } = await settings();

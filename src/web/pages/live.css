@@ -1,37 +1,184 @@
-body:has(.live-panel) {
+html:has(.live-panel),
+body:has(.live-panel),
+#root:has(.live-panel) {
   padding: 0 !important;
+  background: transparent !important;
+  overflow: hidden;
 }
 .live-panel {
-  height: 100dvh;
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
   color: var(--foreground);
   font: 14px/1.4 var(--font-sans, system-ui);
   overflow-wrap: anywhere;
+}
+.live-buddy {
+  position: fixed;
+  right: 14px;
+  bottom: 13px;
+  width: 96px;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  user-select: none;
+}
+.live-avatar {
+  display: grid;
+  place-items: center;
+  width: 96px;
+  height: 84px;
+  -webkit-app-region: drag;
+  filter: drop-shadow(0 3px 4px #2415282e);
+  transition: translate 110ms ease-out;
+}
+.live-avatar .av-nod {
+  background: var(--surface);
+  border-radius: 50%;
+}
+.live-avatar .av-mark {
+  background: var(--surface);
+}
+.live-pill,
+.live-pop {
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px #2115231c,
+    0 3px 12px #21152326;
+}
+.live-panel .live-pill {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  border-radius: 22px;
+}
+.live-wave {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  gap: 2px;
+}
+.live-wave i {
+  width: 3px;
+  background: var(--accent);
+  border-radius: 3px;
+  transition: height 65ms linear;
+}
+.live-pop {
+  position: fixed;
+  bottom: 18px;
+  right: 118px;
+  width: 288px;
+  max-height: 480px;
+  border-radius: 22px;
+  display: flex;
+  flex-direction: column;
+  animation: live-reveal 0.18s ease-out backwards;
+  transform-origin: bottom right;
+}
+.live-caption {
+  width: max-content;
+  max-width: 288px;
+  max-height: 460px;
+  padding: 13px 17px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  text-wrap: pretty;
+  overflow: auto;
+  bottom: 39px;
+}
+.live-caption:after {
+  display: none;
+}
+.live-pop:after {
+  content: '';
+  position: absolute;
+  right: -6px;
+  bottom: 35px;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  transform: rotate(45deg);
+  background: inherit;
+  box-shadow: 1px -1px 1px #2115230f;
+}
+.live-panel[data-left] .live-buddy {
+  left: 14px;
+  right: auto;
+}
+.live-panel[data-left] .live-pop {
+  left: 118px;
+  right: auto;
+}
+.live-panel[data-left] .live-pop:after {
+  left: -6px;
+  right: auto;
+}
+@keyframes live-reveal {
+  from {
+    opacity: 0;
+    translate: 6px 2px;
+  }
 }
 .live-panel header,
 .live-panel button,
 .live-fields,
 .live-mode,
 .live-controls,
-.live-scope,
-.live-toggles,
 .live-approval-head,
 .live-approval-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 .live-panel header {
   -webkit-app-region: drag;
   user-select: none;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--border);
+  padding: 10px 12px 0 16px;
 }
-.live-panel header strong {
+.live-identity {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
   flex: 1;
-  font-size: 15px;
+  min-width: 0;
+}
+.live-identity strong,
+.live-identity span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.live-identity strong {
+  max-width: 52%;
+  flex-shrink: 0;
+}
+.live-identity span {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.live-panel header button[aria-pressed='true'] {
+  background: var(--control);
+}
+.live-welcome {
+  display: grid;
+  gap: 6px;
+}
+.live-welcome p {
+  margin: 0 0 6px;
+}
+.live-panel .live-start {
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: 14px;
+  padding: 8px 14px;
+  width: 100%;
+  border-radius: 24px;
+}
+.live-panel .live-type {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.live-panel .live-start:not(:disabled):hover {
+  background: var(--primary-hover);
 }
 .live-panel button {
   -webkit-app-region: no-drag;
@@ -53,17 +200,22 @@ body:has(.live-panel) {
 .live-panel select:focus-visible {
   outline: 2px solid var(--ring);
 }
-.live-panel .live-stop,
-.live-panel .live-mic {
+.live-panel .live-pill button {
+  min-width: 28px;
+  min-height: 28px;
+  border-radius: 20px;
+}
+.live-panel .live-pill .live-meter {
+  width: 40px;
+}
+.live-panel .live-stop {
   color: var(--destructive);
-  padding-inline: 10px;
   background: var(--error-soft);
 }
 .live-body {
-  flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 12px 18px;
+  padding: 6px 16px 15px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -73,7 +225,6 @@ body:has(.live-panel) {
 }
 .live-panel label,
 .live-panel p,
-.live-scope span,
 .live-hint {
   font-size: 13px;
   color: var(--muted-foreground);
@@ -100,9 +251,6 @@ body:has(.live-panel) {
 .live-fields {
   align-items: flex-end;
 }
-.live-fields > button {
-  margin-bottom: 1px;
-}
 .live-panel .live-mode {
   background: var(--control);
   border-radius: 12px;
@@ -127,20 +275,8 @@ body:has(.live-panel) {
 .live-check input {
   accent-color: var(--accent);
 }
-.live-toggles {
-  flex-wrap: wrap;
-  gap: 12px;
-}
-.live-window-title {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .live-panel p[role='alert'] {
   color: var(--error);
-}
-.live-scope {
-  justify-content: space-between;
 }
 .live-thread {
   display: flex;
@@ -207,29 +343,33 @@ body:has(.live-panel) {
   padding: 4px 14px 14px;
 }
 .live-panel form {
-  border-radius: 18px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 22px;
   border: 1px solid var(--input);
-  padding: 10px;
+  padding: 5px 6px 5px 15px;
 }
 .live-panel form:focus-within {
   border-color: var(--focus-border);
   box-shadow: var(--focus-halo);
 }
-.live-panel textarea {
-  display: block;
-  width: 100%;
-  resize: none;
-  padding: 0 3px 4px;
+.live-panel form input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  font: inherit;
+  background: transparent;
+  color: inherit;
   outline: 0;
 }
-.live-panel meter {
-  width: 28px;
-}
 .live-controls {
-  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 13px;
+  justify-content: space-between;
 }
 .live-panel .live-chat {
-  margin-right: auto;
+  margin-left: auto;
   color: var(--accent);
   padding: 0 5px;
   font-size: 13px;
@@ -241,4 +381,15 @@ body:has(.live-panel) {
 }
 .live-panel .live-send:not(:disabled):hover {
   background: var(--primary-hover);
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-avatar {
+    translate: none !important;
+  }
+  .live-pop {
+    animation: none;
+  }
+  .live-wave i {
+    transition: none;
+  }
 }

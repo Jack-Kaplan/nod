@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { parseClayAvatar } from '../../shared/clay-avatar';
 import type { AppState, SubmitMessageResponse } from '../../shared/contracts';
-import { useVoiceRecorder } from '../hooks/use-voice-recorder';
+import { useLiveVoice } from '../hooks/use-live-voice';
 import { api, apiResponse, errorMessage, post } from '../lib/api';
 import { subscribeAppEvents } from '../lib/app-events';
 import type { liveDesktop } from '../lib/desktop';
@@ -10,7 +10,7 @@ import {
   Check,
   Mic,
   Pause,
-  RotateCcw,
+  Settings,
   ShieldCheck,
   Square,
   X,
@@ -43,7 +43,7 @@ type Progress = {
 type SpeechInfo = {
   transcription: boolean;
   synthesis?: boolean;
-  transcriptionFormat?: 'wav';
+  speechReply?: string;
 };
 const route = '/api/computer-use/live/';
 const steps: Record<string, string> = {
@@ -59,17 +59,26 @@ const steps: Record<string, string> = {
   key: 'Checking a shortcut',
 };
 
-export default function LivePanel({ panel }: { panel: Panel }) {
+type Foreground = { enabled: boolean; target?: Target; window?: Choice };
+
+export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: string }) {
+  const consentKey = 'nod.live.voice.' + ownerId;
+  const [listening, setListening] = useState(false);
+  const [options, setOptions] = useState(false);
+  const [manual, setManual] = useState(false);
+  const [computer, setComputer] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [state, setState] = useState<AppState>();
   const [botId, setBotId] = useState(panel.botId);
   const [targets, setTargets] = useState<Target[]>([]);
   const [target, setTarget] = useState<Target>();
   const [windows, setWindows] = useState<Choice[]>([]);
   const [windowId, setWindowId] = useState('');
-  const [mode, setMode] = useState<'guide' | 'act'>('guide');
+  const [mode, setMode] = useState<'guide' | 'act'>('act');
   const [pictures, setPictures] = useState(false);
   const [fast, setFast] = useState(false);
-  const [speak, setSpeak] = useState(false);
+  const [speak, setSpeak] = useState<boolean>();
+  const [voiceRequest, setVoiceRequest] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [error, setError] = useState('');
   const [text, setText] = useState('');
@@ -83,37 +92,106 @@ export default function LivePanel({ panel }: { panel: Panel }) {
   const [paused, setPaused] = useState(false);
   const [refreshPulse, setRefreshPulse] = useState(0);
   const [shortcut, setShortcut] = useState(false);
-  const [refresh, setRefresh] = useState(0);
   const [speech, setSpeech] = useState<SpeechInfo>();
   const [loading, setLoading] = useState(true);
-  const mic = useRef<HTMLButtonElement>(null);
-  const input = useRef<HTMLTextAreaElement>(null);
+  const bubble = useRef<HTMLElement>(null);
+  const [onLeft, setOnLeft] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [peek, setPeek] = useState(true);
+  const toggleMic = useRef(() => {});
+  const input = useRef<HTMLInputElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const generation = useRef(0);
   const liveTurns = useRef(new Set<string>());
-  const preparedFormat = useRef<Promise<'wav' | undefined> | null>(null);
   const speechAbort = useRef<AbortController | null>(null);
   const audioPlayer = useRef<{ audio: HTMLAudioElement; url: string } | null>(null);
   const spokenId = useRef<string | null>(null);
   const lockedRef = useRef(false);
-  const sessionRef = useRef('');
-  const pendingRef = useRef(false);
-  const pausedRef = useRef(false);
-  const recorder = useVoiceRecorder(panel.panelId, speech?.transcriptionFormat);
+
   const bot = state?.bots?.find((item) => item.id === botId);
   const name = bot?.name ?? 'Nod';
-  const holding = recorder.phase !== 'idle';
-  const recording = recorder.phase === 'recording';
-  const locked = Boolean(session || pending || stopping || paused || holding);
+  const locked = Boolean(session || pending || stopping || paused);
   const ready = Boolean(
-    !loading && target && windowId && state?.configuration.llmReady && (!botId || bot),
+    !loading && state?.configuration.llmReady && (!botId || bot) && (!target || windowId),
   );
   const waiting = progress.status === 'waiting' && progress.waiting === 'approval';
   const working = progress.status === 'running' || progress.status === 'queued';
-  lockedRef.current = locked;
-  sessionRef.current = session;
-  pendingRef.current = pending;
-  pausedRef.current = paused;
+  const active = locked || listening || preparing;
+  const speakByDefault =
+    speech?.speechReply === 'always' || (speech?.speechReply !== 'never' && voiceRequest);
+  lockedRef.current = active;
+  const voice = useLiveVoice({
+    enabled: listening && ready,
+    suspended: waiting || answering || speaking || options,
+    ready() {
+      try {
+        localStorage.setItem(consentKey, 'yes');
+      } catch {}
+    },
+    interrupt: async () => {
+      stopSpeech();
+      if (stopping || waiting || answering) return false;
+      if (working || pending) {
+        if (!session) return stop(true, true);
+        const version = ++generation.current;
+        setPaused(true);
+        setPending(false);
+        setStream(null);
+        setProgress((prev) => ({ messages: prev.messages }));
+        liveTurns.current.clear();
+        try {
+          await post(route + 'interrupt', { id: session });
+          return version === generation.current;
+        } catch (cause) {
+          if (version === generation.current) {
+            setError(errorMessage(cause));
+            await stop();
+          }
+          return false;
+        }
+      }
+      return true;
+    },
+    send,
+    fail(reason) {
+      setListening(false);
+      setError(reason);
+    },
+  });
+
+  function mute() {
+    voice.close();
+    setListening(false);
+  }
+
+  async function listen() {
+    if (listening) {
+      mute();
+      try {
+        localStorage.removeItem(consentKey);
+      } catch {}
+      return;
+    }
+    if (!ready || preparing || stopping || waiting) return;
+    setOptions(false);
+    stopSpeech();
+    setError('');
+    if (!speech?.transcription) {
+      setPreparing(true);
+      const version = generation.current;
+      try {
+        await post('/api/speech/prepare', { inputOnly: true, locale: navigator.language });
+        if (version !== generation.current) return;
+        setSpeech((prev) => ({ ...prev, transcription: true }));
+      } catch (cause) {
+        if (version === generation.current) setError(errorMessage(cause));
+        return;
+      } finally {
+        setPreparing(false);
+      }
+    }
+    setListening(true);
+  }
 
   function stopSpeech() {
     speechAbort.current?.abort();
@@ -135,43 +213,21 @@ export default function LivePanel({ panel }: { panel: Panel }) {
     }
   }
 
-  function prepareAudio(): Promise<'wav' | undefined> {
-    if (preparedFormat.current) return preparedFormat.current;
-    const work = api<{ transcription?: boolean; transcriptionFormat?: 'wav' }>(
-      '/api/speech/prepare',
-      {
-        method: 'POST',
-        body: JSON.stringify({ inputOnly: true, locale: navigator.language }),
-      },
-    )
-      .then((result) => {
-        setSpeech((prev) =>
-          prev
-            ? {
-                ...prev,
-                transcription: result.transcription ?? prev.transcription,
-                transcriptionFormat: result.transcriptionFormat,
-              }
-            : prev,
-        );
-        return result.transcriptionFormat;
-      })
-      .catch(() => {
-        preparedFormat.current = null;
-        return speech?.transcriptionFormat;
-      });
-    preparedFormat.current = work;
-    return work;
-  }
-
-  useEffect(() => panel.onRecord(() => mic.current?.click()), [panel]);
+  toggleMic.current = () => {
+    if (!options) void listen();
+  };
+  useEffect(() => panel.onRecord(() => toggleMic.current()), [panel]);
 
   useEffect(
     () =>
       panel.onStopped?.(() => {
         generation.current++;
         stopSpeech();
-        recorder.discard();
+        mute();
+        setPreparing(false);
+        setPictures(false);
+        setMode('guide');
+        setOptions(false);
         setPending(false);
         setAnswering(false);
         setStopping(false);
@@ -195,66 +251,95 @@ export default function LivePanel({ panel }: { panel: Panel }) {
 
   useEffect(() => () => stopSpeech(), []);
 
+  function selectFront(front: Foreground) {
+    setComputer(front.enabled);
+    if (front.target && front.window) {
+      setTarget(front.target);
+      setMode(front.target.viewOnly ? 'guide' : 'act');
+      setWindows([front.window]);
+      setWindowId(front.window.id);
+    }
+  }
+
   useEffect(() => {
-    let active = true;
-    preparedFormat.current = null;
-    setLoading(true);
-    setError('');
-    setTarget(undefined);
-    setTargets([]);
+    let current = true;
+    const version = generation.current;
     void Promise.all([
       api<AppState>('/api/state'),
-      api<Target[]>(route + 'apps'),
       api<SpeechInfo>('/api/speech'),
+      api<Foreground>(route + 'foreground').catch((cause) => {
+        if (current) setError(errorMessage(cause));
+        return { enabled: false };
+      }),
     ])
-      .then(([nextState, apps, audio]) => {
-        if (!active) return;
-        setState(nextState);
+      .then(([next, audio, front]) => {
+        if (!current) return;
+        setState(next);
         setSpeech(audio);
-        setTargets(apps.sort((a, b) => a.name.localeCompare(b.name)));
-        if (!nextState.configuration.llmReady) setError('Connect a model in Settings first.');
-        else if (!apps.length) setError('Open an app and refresh the list.');
+        selectFront(front);
+        if (version === generation.current && audio.transcription && next.configuration.llmReady) {
+          try {
+            setListening(localStorage.getItem(consentKey) === 'yes');
+          } catch {}
+        }
       })
       .catch((cause) => {
-        if (active) setError(errorMessage(cause));
+        if (current) setError(errorMessage(cause));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (current) setLoading(false);
       });
     return () => {
-      active = false;
+      current = false;
     };
-  }, [refresh]);
+  }, [consentKey]);
 
   useEffect(() => {
-    let active = true;
-    setWindows([]);
-    setWindowId('');
-    if (!target) return;
-    const { pid, bundle } = target;
-    setError('');
-    setMode('guide');
-    setPictures(false);
-    void post<Choice[]>(route + 'windows', { pid, bundle })
+    if (!options || locked || !computer) return;
+    let current = true;
+    void api<Target[]>(route + 'apps')
       .then((items) => {
-        if (!active) return;
-        setWindows(items);
-        if (items.length === 1) setWindowId(items[0]!.id);
-        if (!items.length) setError('Open a visible window in this app. Then refresh the list.');
+        if (current) setTargets(items.sort((a, b) => a.name.localeCompare(b.name)));
       })
       .catch((cause) => {
-        if (active) setError(errorMessage(cause));
+        if (current) setError(errorMessage(cause));
       });
     return () => {
-      active = false;
+      current = false;
     };
-  }, [target]);
+  }, [options, locked, computer]);
 
-  async function stop(pause = false) {
+  useEffect(() => {
+    if (!options || locked || !target) return;
+    let current = true;
+    const { pid, bundle } = target;
+    void post<Choice[]>(route + 'windows', { pid, bundle })
+      .then((items) => {
+        if (!current) return;
+        setWindows(items);
+        setWindowId((selected) =>
+          items.some((item) => item.id === selected)
+            ? selected
+            : items.length === 1
+              ? items[0]!.id
+              : '',
+        );
+        if (!items.length) setError('Open a visible window in this app.');
+      })
+      .catch((cause) => {
+        if (current) setError(errorMessage(cause));
+      });
+    return () => {
+      current = false;
+    };
+  }, [options, locked, target]);
+
+  async function stop(pause = false, interrupt = false) {
     const version = ++generation.current;
     stopSpeech();
     setPaused(pause);
-    recorder.discard();
+    if (!interrupt) mute();
+    setPreparing(false);
     setPending(false);
     setAnswering(false);
     setSession('');
@@ -265,8 +350,10 @@ export default function LivePanel({ panel }: { panel: Panel }) {
       setLast('');
       setPictures(false);
       setMode('guide');
+      setOptions(false);
       setFast(false);
-      setSpeak(false);
+      setSpeak(undefined);
+      setVoiceRequest(false);
       spokenId.current = null;
       if (shortcut) void arm(false);
     }
@@ -294,6 +381,10 @@ export default function LivePanel({ panel }: { panel: Panel }) {
           signal: AbortSignal.timeout(5000),
         });
         if (!active) return;
+        if (paused) {
+          timer = window.setTimeout(pulse, 3500);
+          return;
+        }
         if (next.turnId) liveTurns.current.add(next.turnId);
         setProgress(next);
         if (next.status !== 'running') setStream(null);
@@ -312,7 +403,7 @@ export default function LivePanel({ panel }: { panel: Panel }) {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [session, refreshPulse]);
+  }, [session, refreshPulse, paused]);
 
   useEffect(() => {
     if (!session || !state) return;
@@ -375,13 +466,24 @@ export default function LivePanel({ panel }: { panel: Panel }) {
   }, [session, state?.threadId, botId]);
 
   useEffect(() => {
-    if (!speak || !session || working || waiting || !progress.replyId) return;
+    if (
+      !speech?.synthesis ||
+      !(speak ?? speakByDefault) ||
+      !session ||
+      paused ||
+      voice.talking ||
+      pending ||
+      working ||
+      waiting ||
+      progress.status !== 'succeeded' ||
+      !progress.replyId
+    )
+      return;
     if (spokenId.current === progress.replyId) return;
     spokenId.current = progress.replyId;
     stopSpeech();
     const controller = new AbortController();
     speechAbort.current = controller;
-    setSpeaking(true);
     void apiResponse(route + 'speak', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -394,40 +496,67 @@ export default function LivePanel({ panel }: { panel: Panel }) {
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
         audioPlayer.current = { audio, url };
+        setSpeaking(true);
         const clear = () => {
           if (audioPlayer.current?.url === url) {
             URL.revokeObjectURL(url);
             audioPlayer.current = null;
+            setSpeaking(false);
           }
-          setSpeaking(false);
         };
         audio.onended = clear;
-        audio.onerror = clear;
-        return audio.play().catch(clear);
+        audio.onerror = () => {
+          if (!controller.signal.aborted)
+            setError(audio.error?.message || 'Voice playback failed.');
+          clear();
+        };
+        return audio.play().catch((cause) => {
+          clear();
+          if (!controller.signal.aborted) setError(errorMessage(cause));
+        });
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setSpeaking(false);
+      .catch((cause) => {
+        if (!controller.signal.aborted) setError(errorMessage(cause));
       });
-  }, [speak, session, working, waiting, progress.replyId]);
+  }, [
+    speech?.synthesis,
+    speak,
+    speakByDefault,
+    session,
+    paused,
+    working,
+    waiting,
+    progress.status,
+    progress.replyId,
+    voice.talking,
+    pending,
+  ]);
 
   useEffect(() => {
     const element = feed.current;
-    if (element) element.scrollTop = element.scrollHeight;
-  }, [progress.messages?.length, progress.approval?.id, stream?.text, last, working]);
+    if (element && !options) element.scrollTop = element.scrollHeight;
+  }, [
+    progress.messages?.length,
+    progress.approval?.id,
+    stream?.text,
+    last,
+    working,
+    expanded,
+    options,
+  ]);
 
   useEffect(() => {
     let previous = 0;
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat) return;
       stopSpeech();
-      if (recorder.phase !== 'idle') {
-        recorder.discard();
-        return;
-      }
+      setOptions(false);
+      setExpanded(false);
+      setPeek(false);
       const now = Date.now();
       if (now - previous < 600) {
         previous = 0;
-        if (sessionRef.current || pendingRef.current || pausedRef.current) void stop();
+        if (lockedRef.current) void stop();
         else window.close();
         return;
       }
@@ -435,15 +564,7 @@ export default function LivePanel({ panel }: { panel: Panel }) {
     };
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
-  }, [recorder.phase]);
-
-  async function record() {
-    stopSpeech();
-    if (session && working && !(await stop(true))) return;
-    void prepareAudio();
-    await recorder.start();
-  }
-
+  }, [shortcut]);
   async function answerApproval(approved: boolean) {
     const approval = progress.approval;
     if (!state || !approval || answering || stopping) return;
@@ -470,19 +591,28 @@ export default function LivePanel({ panel }: { panel: Panel }) {
     }
   }
 
-  async function send() {
-    if (!state || !target || !ready || pending || stopping || waiting || (!holding && !text.trim()))
-      return;
+  async function send(file?: File) {
+    if (!state || !ready || pending || stopping || waiting || (!file && !text.trim())) return;
     const version = ++generation.current;
     stopSpeech();
     setPending(true);
     setError('');
+    setOptions(false);
     try {
-      const format = holding ? await prepareAudio() : undefined;
-      const file = holding ? await recorder.finish(format) : null;
-      if (version !== generation.current || (holding && !file)) return;
       const { threadId, chatClearedAt } = state;
-      const { pid, bundle } = target;
+      let app = target;
+      let chosenWindow = windowId;
+      let access = mode;
+      if (!app && !manual && computer && !session) {
+        const front = await api<Foreground>(route + 'foreground');
+        if (version !== generation.current) return;
+        if (front.target && front.window) {
+          selectFront(front);
+          app = front.target;
+          chosenWindow = front.window.id;
+          access = app.viewOnly ? 'guide' : 'act';
+        }
+      }
       const liveId =
         session ||
         (
@@ -490,12 +620,16 @@ export default function LivePanel({ panel }: { panel: Panel }) {
             panelId: panel.panelId,
             threadId,
             botId,
-            pid,
-            bundle,
-            window: windowId,
-            mode,
-            pictures,
-            pace: fast ? 'fast' : 'follow',
+            ...(app
+              ? {
+                  pid: app.pid,
+                  bundle: app.bundle,
+                  window: chosenWindow,
+                  mode: access,
+                  pictures,
+                  pace: fast ? 'fast' : 'follow',
+                }
+              : { mode: 'talk' }),
           })
         ).id;
       if (version !== generation.current) return;
@@ -507,7 +641,7 @@ export default function LivePanel({ panel }: { panel: Panel }) {
         liveId,
         chatClearedAt,
         clientMessageId: crypto.randomUUID(),
-        text: text.trim(),
+        text: file ? '' : text.trim(),
       };
       let result: SubmitMessageResponse;
       if (file) {
@@ -521,13 +655,14 @@ export default function LivePanel({ panel }: { panel: Panel }) {
       } else result = await post<SubmitMessageResponse>('/api/messages', message);
       if (version !== generation.current) return;
       if (result.turnId) liveTurns.current.add(result.turnId);
-      recorder.discard();
+
       setStream(null);
       setLast(result.messageText || message.text);
-      setText('');
+      setVoiceRequest(Boolean(file));
+      if (!file) setText('');
       setProgress((prev) => ({ ...prev, status: 'queued', waiting: null, approval: null }));
       setRefreshPulse((value) => value + 1);
-      window.requestAnimationFrame(() => input.current?.focus());
+      if (!file) globalThis.requestAnimationFrame(() => input.current?.focus());
     } catch (cause) {
       if (version === generation.current) setError(errorMessage(cause));
     } finally {
@@ -540,393 +675,471 @@ export default function LivePanel({ panel }: { panel: Panel }) {
   );
   const showOptimistic =
     Boolean(last) && !visibleMessages.some((item) => item.role === 'user' && item.text === last);
-  const status = recording
-    ? 'Listening…'
-    : recorder.phase === 'requesting'
-      ? 'Opening microphone…'
-      : pending
-        ? 'Sending…'
-        : stopping
-          ? 'Stopping…'
-          : paused
-            ? 'Paused'
-            : waiting
-              ? 'Waiting for your OK'
-              : progress.status === 'failed'
-                ? 'Step failed'
-                : progress.status === 'cancelled'
-                  ? 'Stopped'
-                  : progress.status === 'queued'
-                    ? 'Waiting for the bot'
-                    : working
-                      ? (steps[progress.step ?? ''] ?? (stream?.text ? 'Responding…' : 'Thinking…'))
-                      : speaking
-                        ? 'Speaking…'
-                        : session
-                          ? 'Ready for your next step'
-                          : 'Nod Live';
 
+  const showSettings = (settings?: 'voice' | 'computer-use' | 'models') => {
+    mute();
+    void panel.showChat(botId, settings).catch((cause) => setError(errorMessage(cause)));
+  };
+  const scope = target
+    ? [
+        target.name,
+        windows.find((win) => win.id === windowId)?.title,
+        mode === 'guide' ? 'Guide only' : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : !manual && computer && !session
+      ? 'Bring an app to the front'
+      : 'Voice and text only';
+
+  const first = !loading && !session && !listening && !pending && !paused;
+  const reply = stream?.text || (!paused && progress.status !== 'cancelled' && progress.reply);
+  const status = loading
+    ? 'Opening Live…'
+    : preparing
+      ? 'Preparing voice…'
+      : waiting
+        ? 'Review this step'
+        : speaking
+          ? 'Speaking…'
+          : voice.talking
+            ? 'Listening…'
+            : pending
+              ? 'Sending…'
+              : stopping
+                ? 'Stopping…'
+                : working
+                  ? steps[progress.step ?? ''] || 'Thinking…'
+                  : paused && !listening
+                    ? 'Paused'
+                    : voice.open
+                      ? 'Listening'
+                      : listening && !options
+                        ? 'Opening mic…'
+                        : 'Mic off';
+  const warning = error || (botId && state && !bot ? 'Select an available bot in options.' : '');
+  const details = Boolean(options || expanded || first || waiting || warning);
+  const caption =
+    !voice.talking && !pending && (stream?.text || (!working && (peek || speaking) && reply));
+  const show = Boolean(details || caption);
+  const expression = waiting
+    ? 'asking'
+    : warning
+      ? 'stuck'
+      : pending
+        ? 'thinking'
+        : working
+          ? 'working'
+          : reply && peek
+            ? 'done'
+            : 'idle';
+  useEffect(() => {
+    if (!reply || loading || working || pending || voice.talking || waiting || speaking) return;
+    setPeek(true);
+    const timeout = window.setTimeout(
+      () => setPeek(false),
+      Math.min(18000, 3500 + reply.length * 44),
+    );
+    return () => window.clearTimeout(timeout);
+  }, [loading, working, pending, voice.talking, waiting, speaking, reply]);
+  useLayoutEffect(() => {
+    const el = bubble.current;
+    const fit = () => {
+      const width = el ? Math.min(424, el.offsetWidth + 136) : 124;
+      const height = el ? Math.min(520, el.offsetHeight + (details ? 38 : 59)) : 140;
+      void panel
+        .shape(width, Math.max(140, height))
+        .then(setOnLeft)
+        .catch((cause) => setError(errorMessage(cause)));
+    };
+    fit();
+    if (!el) return;
+    const observer = new ResizeObserver(fit);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [show, details, panel]);
+  useEffect(() => {
+    if (expanded && !options) input.current?.focus();
+  }, [expanded, options]);
+  const toggle = () => {
+    setOptions(false);
+    setExpanded(!expanded);
+    setPeek(false);
+  };
   return (
     <main
       className="live-panel bot-tone"
+      data-left={onLeft || undefined}
       data-tone={bot ? parseClayAvatar(bot.avatar)?.color : undefined}
       data-analytics-private
     >
-      <header>
-        {bot ? (
-          <BotAvatar
-            size="md"
-            avatar={bot.avatar}
-            name={bot.name}
-            status={working ? 'working' : 'idle'}
-          />
-        ) : (
-          <NodAvatar />
-        )}
-        <strong role="status">{status}</strong>
-        {(locked || holding) && (
-          <button className="live-stop" disabled={stopping} onClick={() => void stop()}>
-            <Square size={12} solid />
-            Stop
-          </button>
-        )}
-        <button aria-label="Close Nod Live" onClick={() => window.close()}>
-          <X size={18} />
-        </button>
-      </header>
-      <div className="live-body" ref={feed}>
-        {!locked && !loading && (!state?.configuration.llmReady || !targets.length) ? (
-          <>
-            <b>Set up Nod Live</b>
-            <p>Connect a model and turn on Computer use. Open the window you want to work in.</p>
-            <button
-              className="live-pause"
-              onClick={() =>
-                void panel
-                  .showChat(
-                    undefined,
-                    state && !state.configuration.llmReady ? 'models' : 'computer-use',
-                  )
-                  .catch((cause) => setError(errorMessage(cause)))
-              }
-            >
-              Open settings
-            </button>
-            <button className="live-pause" onClick={() => setRefresh((v) => v + 1)}>
-              Refresh apps
-            </button>
-          </>
-        ) : !locked ? (
-          <>
-            <div className="live-fields">
-              <label>
-                Bot
-                <select value={botId ?? ''} onChange={(e) => setBotId(e.target.value || undefined)}>
-                  <option value="">Nod</option>
-                  {state?.bots?.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                App
-                <select
-                  disabled={loading}
-                  value={target?.pid ?? ''}
-                  onChange={(e) =>
-                    setTarget(targets.find((item) => item.pid === Number(e.target.value)))
-                  }
-                >
-                  <option value="">{loading ? 'Loading apps…' : 'Choose an app'}</option>
-                  {targets.map((item) => (
-                    <option key={item.pid} value={item.pid}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                title="Refresh apps"
-                aria-label="Refresh apps"
-                onClick={() => setRefresh((v) => v + 1)}
-              >
-                <RotateCcw size={16} />
-              </button>
-            </div>
-            <label>
-              Window
-              <select
-                disabled={!windows.length}
-                value={windowId}
-                onChange={(e) => {
-                  setWindowId(e.target.value);
-                  setPictures(false);
-                  setMode('guide');
-                }}
-              >
-                <option value="">Choose a window</option>
-                {windows.map((item, i) => (
-                  <option value={item.id} key={item.id}>
-                    {item.title || `Window ${i + 1}`}
-                  </option>
+      <div className="live-buddy">
+        <div
+          className="live-avatar"
+          title={name + ' · Drag to move'}
+          style={{ translate: voice.talking ? `0 ${-4 * voice.level}px` : undefined }}
+        >
+          {bot ? (
+            <BotAvatar size="hero" avatar={bot.avatar} name={bot.name} state={expression} />
+          ) : (
+            <NodAvatar size="hero" state={expression} />
+          )}
+        </div>
+        <div className="live-pill">
+          <button
+            className="live-meter"
+            aria-label={speaking ? 'Stop playback' : 'Show conversation'}
+            aria-expanded={expanded}
+            title={speaking ? 'Stop playback' : status + ' · Show conversation'}
+            onClick={speaking ? stopSpeech : toggle}
+          >
+            {speaking ? (
+              <Pause size={14} />
+            ) : voice.open ? (
+              <span className="live-wave" aria-hidden="true">
+                {[0.35, 0.82, 1, 0.65, 0.32].map((v, i) => (
+                  <i key={i} style={{ height: 3 + v * (4 + voice.level * 17) }} />
                 ))}
-              </select>
-            </label>
-            <div className="live-mode">
-              <button aria-pressed={mode === 'guide'} onClick={() => setMode('guide')}>
-                Guide me
-              </button>
-              <button
-                aria-pressed={mode === 'act'}
-                disabled={target?.viewOnly}
-                onClick={() => setMode('act')}
-              >
-                Act for me
-              </button>
-            </div>
-            <p>
-              {target?.viewOnly ? 'This app is view-only. ' : ''}
-              {mode === 'guide'
-                ? `${name} can read and point. You make each change.`
-                : `${name} can click, type, and use shortcuts. Trust checks each change.`}
-            </p>
-            <label className="live-check">
-              <input
-                type="checkbox"
-                checked={pictures}
-                onChange={(e) => setPictures(e.target.checked)}
-              />
-              Allow window pictures
-            </label>
-            {mode === 'act' && (
-              <label className="live-check">
-                <input
-                  type="checkbox"
-                  checked={!fast}
-                  onChange={(e) => setFast(!e.target.checked)}
-                />
-                Highlight controls before input
-              </label>
-            )}
-            {speech?.synthesis && (
-              <label className="live-check">
-                <input
-                  type="checkbox"
-                  checked={speak}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setSpeak(next);
-                    if (!next) stopSpeech();
-                  }}
-                />
-                Speak replies
-              </label>
-            )}
-            <p>
-              When you send, your model receives window text
-              {pictures ? ' and can request pictures' : ''}. Instructions and replies stay in this
-              chat.
-            </p>
-          </>
-        ) : (
-          <>
-            <div className="live-scope">
-              <b>
-                {name} in {target?.name}
-              </b>
-              <span>
-                {mode === 'act' ? 'Act' : 'Guide'}
-                {pictures ? ' · pictures' : ''}
               </span>
+            ) : (
+              <Mic size={15} />
+            )}
+          </button>
+          <button
+            className="live-stop"
+            aria-label={active ? 'Stop' : 'Close Nod Live'}
+            title={active ? 'Stop' : 'Close Nod Live'}
+            onClick={() => {
+              mute();
+              stopSpeech();
+              window.close();
+            }}
+          >
+            {active ? <Square size={11} solid /> : <X size={15} />}
+          </button>
+        </div>
+      </div>
+      {show && !details && (
+        <aside ref={bubble} className="live-pop live-caption" role="status">
+          {caption}
+        </aside>
+      )}
+      {details && (
+        <aside ref={bubble} className="live-pop">
+          <header>
+            <div className="live-identity">
+              <strong>{name}</strong>
+              {(options || waiting) && <span title={scope}>{scope}</span>}
             </div>
-            <p className="live-window-title">
-              {windows.find((win) => win.id === windowId)?.title || 'Selected window'}
-            </p>
-            {(session || paused) && (
-              <div className="live-toggles">
-                {speech?.transcription && recorder.supported && (
+            <button
+              aria-label="Live options"
+              title="Live options"
+              aria-pressed={options}
+              onClick={() => setOptions(!options)}
+            >
+              <Settings size={15} />
+            </button>
+            {expanded && !options && (
+              <button aria-label="Hide conversation" onClick={toggle}>
+                <X size={15} />
+              </button>
+            )}
+          </header>
+          <div className="live-body" ref={feed}>
+            {options ? (
+              <>
+                {!locked && (
+                  <>
+                    <div className="live-fields">
+                      <label>
+                        Bot
+                        <select
+                          value={botId ?? ''}
+                          onChange={(e) => setBotId(e.target.value || undefined)}
+                        >
+                          <option value="">Nod</option>
+                          {state?.bots?.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {computer && (
+                        <label>
+                          App
+                          <select
+                            value={target?.pid ?? (manual ? '' : 'front')}
+                            onChange={(e) => {
+                              setManual(e.target.value !== 'front');
+                              const app = targets.find((t) => t.pid === Number(e.target.value));
+                              setTarget(app);
+                              setWindowId('');
+                              setWindows([]);
+                              setPictures(false);
+                              setError('');
+                              setMode(app?.viewOnly ? 'guide' : 'act');
+                            }}
+                          >
+                            <option value="front">Front window</option>
+                            <option value="">Voice and text only</option>
+                            {targets.map((t) => (
+                              <option key={t.pid} value={t.pid}>
+                                {t.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                    </div>
+                    {target && (
+                      <>
+                        <label>
+                          Window
+                          <select
+                            disabled={!windows.length}
+                            value={windowId}
+                            onChange={(e) => {
+                              setWindowId(e.target.value);
+                              setPictures(false);
+                              setMode(target.viewOnly ? 'guide' : 'act');
+                            }}
+                          >
+                            <option value="">Choose a window</option>
+                            {windows.map((item, i) => (
+                              <option value={item.id} key={item.id}>
+                                {item.title || `Window ${i + 1}`}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <div className="live-mode">
+                          <button aria-pressed={mode === 'guide'} onClick={() => setMode('guide')}>
+                            Guide me
+                          </button>
+                          <button
+                            aria-pressed={mode === 'act'}
+                            disabled={target?.viewOnly}
+                            onClick={() => setMode('act')}
+                          >
+                            Act for me
+                          </button>
+                        </div>
+                        <p>
+                          {target?.viewOnly ? 'This app is view-only. ' : ''}
+                          {mode === 'guide'
+                            ? `${name} can read and point. You make each change.`
+                            : `${name} can click, type, and use shortcuts. Trust checks each change.`}
+                        </p>
+                        <label className="live-check">
+                          <input
+                            type="checkbox"
+                            checked={pictures}
+                            onChange={(e) => setPictures(e.target.checked)}
+                          />
+                          Allow window pictures
+                        </label>
+                        {mode === 'act' && (
+                          <label className="live-check">
+                            <input
+                              type="checkbox"
+                              checked={!fast}
+                              onChange={(e) => setFast(!e.target.checked)}
+                            />
+                            Highlight controls before input
+                          </label>
+                        )}
+                      </>
+                    )}
+                    {!computer && (
+                      <button className="live-pause" onClick={() => showSettings('computer-use')}>
+                        Set up computer use
+                      </button>
+                    )}
+                  </>
+                )}
+                {speech?.synthesis && (
+                  <label className="live-check">
+                    <input
+                      type="checkbox"
+                      checked={speak ?? speech.speechReply !== 'never'}
+                      onChange={(e) => {
+                        setSpeak(e.target.checked);
+                        if (!e.target.checked) stopSpeech();
+                      }}
+                    />
+                    Speak replies
+                  </label>
+                )}
+                {speech?.transcription && (
                   <label className="live-check">
                     <input
                       type="checkbox"
                       checked={shortcut}
                       onChange={(e) => void arm(e.target.checked)}
                     />
-                    {/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'}⇧Space voice
+                    Mute or unmute with {/Mac/.test(navigator.platform) ? '⌘' : 'Ctrl'} + Shift +
+                    Space
                   </label>
                 )}
-                {speech?.synthesis && (
-                  <label className="live-check">
-                    <input
-                      type="checkbox"
-                      checked={speak}
-                      onChange={(e) => {
-                        const next = e.target.checked;
-                        setSpeak(next);
-                        if (!next) stopSpeech();
-                      }}
-                    />
-                    Speak replies
-                  </label>
-                )}
+                <p>
+                  {locked ? 'Restart Live to change the bot or window. ' : ''}The mic pauses here.
+                  Mute to turn off automatic listening.
+                </p>
+                <button className="live-pause" onClick={() => showSettings('voice')}>
+                  Voice settings
+                </button>
+              </>
+            ) : !loading && !state?.configuration.llmReady ? (
+              <button className="live-pause" onClick={() => showSettings('models')}>
+                Connect a model
+              </button>
+            ) : first && !expanded ? (
+              <div className="live-welcome">
+                <p>
+                  Live listens each time you open it. Nearby speech goes to your transcriber. Chat
+                  keeps the text. With computer use on, {name} can read the front window and act
+                  when you ask.
+                  {speech?.synthesis &&
+                    (speak ?? speech.speechReply !== 'never') &&
+                    ' Live reads replies aloud.'}
+                </p>
+                <button
+                  className="live-start"
+                  onClick={() => void listen()}
+                  disabled={!ready || preparing || stopping}
+                >
+                  <Mic size={16} />
+                  {preparing ? 'Preparing voice…' : 'Start talking'}
+                </button>
+                <button className="live-type" onClick={toggle}>
+                  Type instead
+                </button>
               </div>
-            )}
-            <div className="live-thread" aria-live="polite">
-              {visibleMessages.map((item) => (
-                <div key={item.id} className={item.role === 'user' ? 'live-owner' : 'live-reply'}>
-                  {item.text}
-                </div>
-              ))}
-              {showOptimistic && <div className="live-owner">{last}</div>}
-              {stream?.text && <div className="live-reply live-streaming">{stream.text}</div>}
-              {progress.approval && (
-                <section className="live-approval" aria-label="Approval required">
-                  <div className="live-approval-head">
-                    <ShieldCheck size={15} />
-                    <strong>Approve step</strong>
-                  </div>
-                  <p>{progress.approval.question}</p>
-                  <div className="live-approval-actions">
-                    <button
-                      type="button"
-                      className="live-approve"
-                      disabled={answering || stopping}
-                      onClick={() => void answerApproval(true)}
-                    >
-                      <Check size={14} />
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      className="live-decline"
-                      disabled={answering || stopping}
-                      onClick={() => void answerApproval(false)}
-                    >
-                      Decline
-                    </button>
-                  </div>
-                </section>
-              )}
-              {!stream?.text && !progress.approval && (pending || paused || working) && (
-                <div className="live-hint">
-                  {pending
-                    ? 'Sending…'
-                    : paused
-                      ? 'Take over the window. Send another instruction when you are ready.'
-                      : steps[progress.step ?? ''] || 'Working…'}
-                </div>
-              )}
-            </div>
-            {working && !pending && (
-              <button className="live-pause" onClick={() => void stop(true)}>
-                <Pause size={13} />
-                Pause and take over
-              </button>
-            )}
-          </>
-        )}
-        {recorder.notice && <p role="status">{recorder.notice}</p>}
-        {(error || recorder.error || (botId && state && !bot)) && (
-          <p role="alert">{error || recorder.error || 'Select an available bot.'}</p>
-        )}
-      </div>
-      <footer>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void send();
-          }}
-        >
-          <textarea
-            ref={input}
-            rows={2}
-            placeholder={
-              recording
-                ? 'Listening…'
-                : waiting
-                  ? 'Approve or decline above'
-                  : session
-                    ? 'Change direction or ask a question'
-                    : 'What should I do here?'
-            }
-            disabled={pending || waiting}
-            aria-label="Instruction"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-          />
-          <div className="live-controls">
-            <button
-              type="button"
-              className="live-chat"
-              onClick={() =>
-                void panel.showChat(botId).catch((cause) => setError(errorMessage(cause)))
-              }
-            >
-              Open chat
-            </button>
-            {holding && (
-              <button type="button" onClick={() => recorder.discard()} disabled={pending}>
-                Discard
-              </button>
-            )}
-            {!speech?.transcription && !loading && ready ? (
-              <button
-                type="button"
-                onClick={() =>
-                  void panel
-                    .showChat(undefined, 'voice')
-                    .catch((cause) => setError(errorMessage(cause)))
-                }
-              >
-                Set up voice
-              </button>
             ) : (
-              <button
-                ref={mic}
-                type="button"
-                aria-label={recording ? 'Send voice instruction' : 'Record instruction'}
-                title={
-                  speech?.transcription ? 'Record instruction' : 'Set up audio in Settings first'
-                }
-                disabled={
-                  !ready ||
-                  stopping ||
-                  !speech?.transcription ||
-                  !recorder.supported ||
-                  pending ||
-                  waiting ||
-                  (holding && !recording)
-                }
-                className={recording ? 'live-mic' : ''}
-                onClick={() => (recording ? void send() : void record())}
-              >
-                <Mic size={17} />
-                {recording && (
-                  <>
-                    <meter aria-label="Voice level" value={recorder.level} />
-                    {Math.floor(recorder.elapsed / 1000)}s · Send
-                  </>
+              <>
+                <div className="live-thread" aria-live="polite">
+                  {expanded && (
+                    <>
+                      {visibleMessages.map((item) => (
+                        <div
+                          key={item.id}
+                          className={item.role === 'user' ? 'live-owner' : 'live-reply'}
+                        >
+                          {item.text}
+                        </div>
+                      ))}
+                      {showOptimistic && <div className="live-owner">{last}</div>}
+                      {stream?.text && (
+                        <div className="live-reply live-streaming">{stream.text}</div>
+                      )}
+                    </>
+                  )}
+                  {progress.approval && (
+                    <section className="live-approval" aria-label="Approval required">
+                      <div className="live-approval-head">
+                        <ShieldCheck size={15} />
+                        <strong>Approve step</strong>
+                      </div>
+                      <p>{progress.approval.question}</p>
+                      <div className="live-approval-actions">
+                        <button
+                          type="button"
+                          className="live-approve"
+                          disabled={answering || stopping}
+                          onClick={() => void answerApproval(true)}
+                        >
+                          <Check size={14} />
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          className="live-decline"
+                          disabled={answering || stopping}
+                          onClick={() => void answerApproval(false)}
+                        >
+                          Decline
+                        </button>
+                      </div>
+                    </section>
+                  )}
+
+                  {expanded &&
+                    !waiting &&
+                    !stream?.text &&
+                    (pending || voice.talking || working || !reply || speaking || paused) && (
+                      <div className="live-hint" role="status">
+                        {status}
+                      </div>
+                    )}
+                </div>
+                {working && !pending && (
+                  <button className="live-pause" onClick={() => void stop(true)}>
+                    <Pause size={13} />
+                    Pause and take over
+                  </button>
                 )}
-              </button>
+              </>
             )}
-            <button
-              type="submit"
-              className="live-send"
-              aria-label="Send instruction"
-              disabled={!ready || stopping || waiting || pending || (!text.trim() && !holding)}
-            >
-              <ArrowUp size={17} />
-            </button>
+            {warning && <p role="alert">{warning}</p>}
           </div>
-        </form>
-      </footer>
+          {options ? (
+            <footer>
+              <button
+                className="live-start"
+                disabled={Boolean(target && !windowId)}
+                onClick={() => setOptions(false)}
+              >
+                Done
+              </button>
+            </footer>
+          ) : (
+            expanded &&
+            !waiting && (
+              <footer>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void send();
+                  }}
+                >
+                  <input
+                    ref={input}
+                    type="text"
+                    placeholder="Type a message…"
+                    disabled={!ready || pending}
+                    aria-label="Instruction"
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="live-send"
+                    aria-label="Send instruction"
+                    disabled={!ready || stopping || pending || voice.talking || !text.trim()}
+                  >
+                    <ArrowUp size={16} />
+                  </button>
+                </form>
+                <div className="live-controls">
+                  <button
+                    type="button"
+                    aria-pressed={listening}
+                    disabled={!listening && (!ready || preparing || stopping)}
+                    onClick={() => void listen()}
+                  >
+                    <Mic size={15} />
+                    {listening ? 'Mute' : 'Start talking'}
+                  </button>
+                  <button className="live-chat" onClick={() => showSettings()}>
+                    Open chat
+                  </button>
+                </div>
+              </footer>
+            )
+          )}
+        </aside>
+      )}
     </main>
   );
 }

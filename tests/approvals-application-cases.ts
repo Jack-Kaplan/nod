@@ -7723,8 +7723,61 @@ export const approvalCases = inParts(
           assert.equal(titleValue, 'First light');
           assert.deepEqual(desktopSteps, ['point', 'press', 'set_value']);
           assert.equal((await live('pulse', { id: liveId })).json().reply, 'I stopped.');
+          const interrupted = 'Replace the title with Canyon.';
+          const begun = new Promise<void>((resolve) => {
+            ready = resolve;
+          });
+          const held = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          liveCall = async (options) => {
+            ready();
+            await held;
+            await options.tools[0]!.execute({
+              action: 'set_value',
+              ref: '@snotes01:e8',
+              text: 'Canyon',
+            }).catch(() => {});
+          };
+          const previous = (await send(interrupted)).json().turnId;
+          try {
+            await Promise.race([
+              begun,
+              delay(4000).then(() => assert.fail('The bot did not start the interrupted edit.')),
+            ]);
+            assert.equal((await live('interrupt', { id: randomUUID() })).statusCode, 409);
+            assert.equal((await live('interrupt', { id: liveId })).statusCode, 200);
+          } finally {
+            release();
+          }
+          await waitFor(previous, 'cancelled');
+          liveCall = async (options) => {
+            options.onEvent({ type: 'final', text: 'No changes.' });
+          };
+          const changed = (await send('Keep the old title instead.')).json().turnId;
+          await waitFor(changed, 'succeeded');
+          assert.ok(prompts.get(changed)?.includes(interrupted));
+          assert.equal(titleValue, 'First light');
+          assert.deepEqual(desktopSteps, ['point', 'press', 'set_value']);
+          const after = (await send('Which issue is this?')).json().turnId;
+          await waitFor(after, 'succeeded');
+          assert.ok(!prompts.get(after)?.includes(interrupted));
+          liveCall = undefined;
           await request('PATCH', '/api/computer-use', { enabled: false });
           assert.equal((await send(guide)).statusCode, 409);
+          const talk = await live('start', { threadId, panelId, botId: bot.id, mode: 'talk' });
+          assert.equal(talk.statusCode, 200, talk.body);
+          liveId = talk.json().id;
+          liveCall = async (options) => {
+            options.onEvent({ type: 'final', text: 'I can hear you.' });
+          };
+          const conversation = (await send('Can you hear me?')).json().turnId;
+          await waitFor(conversation, 'succeeded');
+          liveCall = undefined;
+          assert.equal(liveTools.get(conversation)?.sessionId, bot.id);
+          assert.deepEqual(liveTools.get(conversation)?.tools, []);
+          assert.equal((await live('pulse', { id: liveId })).json().reply, 'I can hear you.');
+          await live('stop', { panelId });
           await request('DELETE', '/api/bots/' + bot.id);
         },
       );
