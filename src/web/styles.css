@@ -450,6 +450,13 @@ select.input {
   height: var(--app-viewport-height, 100dvh);
   overflow: hidden;
 }
+:root[data-keyboard-open='true'] .app-shell {
+  position: absolute;
+  top: var(--app-viewport-page-top, 0px);
+}
+:root[data-keyboard-open='true'] .drawer-toggle {
+  position: absolute;
+}
 .workspace-frame {
   position: relative;
   display: flex;
