@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createLiveDesktop } from './live-desktop.ts';
+import type { LiveServices } from './live-conversation.ts';
+import { createLiveDesktop, type LiveSpeech } from './live-desktop.ts';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
@@ -8,7 +9,6 @@ import type { DesktopControl } from '../ports/desktop.ts';
 import { IntegrationError } from './integration-connection.ts';
 import { addKeepOut, removeKeepOut } from './keep-out.ts';
 import { ownerRequest, type OwnedTurn } from './owner-started.ts';
-import type { SpeechService } from './speech.ts';
 import { redactSecretText } from './redaction.ts';
 
 type Query = Pick<Pool, 'query'>;
@@ -347,7 +347,7 @@ function renderComputerTree(tree: Node | undefined, menuBar = false, mac = true,
 export function createComputerUse(
   pool: Pool,
   ownerId: string,
-  options: { desktop?: DesktopControl; platform?: string },
+  options: { desktop?: DesktopControl; platform?: string; continuous?: LiveServices },
 ) {
   const { desktop, platform = process.platform } = options;
   const sessions = createLiveDesktop(pool, ownerId);
@@ -664,7 +664,7 @@ export function createComputerUse(
         'The selected window closed or is hidden. Select a visible window.',
         409,
       );
-    return windows;
+    return { app, windows };
   }
 
   async function ready(
@@ -734,6 +734,10 @@ export function createComputerUse(
     const owner = await lineage(turn);
     const current = owner.live_id ? sessions.get(owner.live_id) : undefined;
     current?.controller.signal.throwIfAborted();
+    if (current?.continuous && owner.message_id !== current.lastMessage)
+      throw new IntegrationError('The live request changed. Speak again.', 409);
+    if (current?.answer && current.answer.message === owner.message_id)
+      return { mode: 'talk' as const, pictures: false as const, spoken: current.answer.text };
     const interrupted = current?.interrupted?.text;
     if (current?.mode === 'talk')
       return { mode: 'talk' as const, pictures: false as const, interrupted };
@@ -1265,8 +1269,7 @@ export function createComputerUse(
   function registerRoutes(
     app: FastifyInstance,
     stop?: (scope: { liveId: string; botId?: string }) => Promise<unknown>,
-    speech?: Pick<SpeechService, 'configured' | 'synthesize'> &
-      Partial<Pick<SpeechService, 'streamingConfigured' | 'streamTranscribe'>>,
+    speech?: LiveSpeech,
   ) {
     sessions.registerRoutes(
       app,
@@ -1279,6 +1282,27 @@ export function createComputerUse(
       },
       stop,
       speech,
+      options.continuous,
+      async (target, signal) => {
+        listing = undefined;
+        const { app } = await selected(target, target.mode === 'act', signal);
+        const response = await ask(
+          {
+            op: 'screenshot',
+            app: app.name,
+            bundle: app.bundle,
+            pid: app.pid,
+            window: target.window,
+            passive: true,
+            noSecureFocus: true,
+            liveFrame: true,
+          },
+          signal,
+        );
+        if (typeof response.image !== 'string')
+          throw new IntegrationError('The selected window has no image.', 409);
+        return response.image;
+      },
     );
     app.get('/api/computer-use/live/foreground', async () => {
       if (!desktop) throw unavailable();
@@ -1326,7 +1350,7 @@ export function createComputerUse(
           .strict()
           .parse(request.body),
         false,
-      ),
+      ).then(({ windows }) => windows),
     );
     app.get('/api/computer-use', status);
     app.patch('/api/computer-use', async (request, reply) => {

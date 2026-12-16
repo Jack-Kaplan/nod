@@ -12235,22 +12235,37 @@ test('computer use still lists apps when the frontmost app does not answer acces
 
 test('computer use takes a screenshot of a window too large to read completely', async (t) => {
   const focused = (node) => ({ ok: true, data: { matches: [node], truncated: false } });
-  const desktop = await fakeDesktop(t, {
-    find: [
-      focused({ role: 'textfield', name: 'Search', states: ['focused'], path: ['window'] }),
-      focused({ role: 'textfield', states: ['focused', 'secure'], path: ['window'] }),
-      focused({ role: 'statictext', states: ['focused'], path: ['window', 'securetextfield'] }),
-      refused('TIMEOUT', 'Operation exceeded its deadline'),
-    ],
-    snapshot: { ok: true, data: { complete: false, truncated: true, tree: { role: 'window' } } },
-  });
+  const desktop = await fakeDesktop(
+    t,
+    {
+      find: [
+        focused({ role: 'textfield', name: 'Search', states: ['focused'], path: ['window'] }),
+        focused({ role: 'textfield', states: ['focused', 'secure'], path: ['window'] }),
+        focused({ role: 'statictext', states: ['focused'], path: ['window', 'securetextfield'] }),
+        refused('TIMEOUT', 'Operation exceeded its deadline'),
+        focused({ role: 'textfield', states: ['focused'], path: ['window'] }),
+      ],
+      snapshot: { ok: true, data: { complete: false, truncated: true, tree: { role: 'window' } } },
+    },
+    { liveImage: (bytes) => Buffer.concat([Buffer.from('jpeg:'), bytes]) },
+  );
   const shoot = () =>
     desktop.helper.request({ op: 'screenshot', app: 'Mail', window: 'w-1', noSecureFocus: true });
-  assert.ok((await shoot()).image);
+  assert.equal(Buffer.from((await shoot()).image, 'base64').toString(), 'png');
+  const stream = () =>
+    desktop.helper.request({
+      op: 'screenshot',
+      app: 'Mail',
+      window: 'w-1',
+      noSecureFocus: true,
+      passive: true,
+      liveFrame: true,
+    });
+  await assert.rejects(stream(), /password field has focus/);
   await assert.rejects(shoot(), /password field has focus/);
-  await assert.rejects(shoot(), /password field has focus/);
-  await assert.rejects(shoot(), /TIMEOUT/);
-  assert.equal((await desktop.calls()).filter((call) => call.startsWith('screenshot')).length, 1);
+  await assert.rejects(stream(), /TIMEOUT/);
+  assert.equal(Buffer.from((await stream()).image, 'base64').toString(), 'jpeg:png');
+  assert.equal((await desktop.calls()).filter((call) => call.startsWith('screenshot')).length, 2);
 });
 
 test('computer use can create a first document without exposing the Apple or app menu', async (t) => {

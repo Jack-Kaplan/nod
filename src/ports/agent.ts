@@ -132,7 +132,7 @@ export interface RuntimeContext {
   localFiles?: boolean;
   computerUse?: boolean;
   liveWindow?:
-    | { mode: 'talk'; pictures: false; interrupted?: string }
+    | { mode: 'talk'; pictures: false; spoken?: string; interrupted?: string }
     | {
         mode: 'guide' | 'act';
         interrupted?: string;

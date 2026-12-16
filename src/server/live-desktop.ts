@@ -5,13 +5,23 @@ import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { IntegrationError } from './integration-connection.ts';
+import { createLiveConversation, type LiveServices } from './live-conversation.ts';
 import { captureSpeech } from './live-audio.ts';
 import type { SpeechService } from './speech.ts';
+
+export type LiveSpeech = Pick<SpeechService, 'configured' | 'synthesize'> &
+  Partial<
+    Pick<
+      SpeechService,
+      'streamingConfigured' | 'streamTranscribe' | 'transcriptionConfigured' | 'transcribe'
+    >
+  >;
 
 const chat = z
   .object({
     panelId: z.uuid(),
     realtime: z.boolean().optional(),
+    continuous: z.enum(['google', 'openai']).optional(),
     threadId: z.uuid(),
     botId: z.uuid().optional(),
   })
@@ -35,6 +45,8 @@ type Session = Selection & {
   controller: AbortController;
   input: AbortController;
   revision: number;
+  channel?: ReturnType<typeof createLiveConversation>;
+  answer?: { message: string; text: string };
   lastMessage?: string;
   capture?: ReturnType<typeof captureSpeech>;
   interrupted?: { text: string; revision: number };
@@ -49,6 +61,7 @@ const closed = () =>
 
 export function createLiveDesktop(pool: Pool, ownerId: string) {
   let session: Session | undefined;
+  let verifySpeech: SpeechService['transcribe'] | undefined;
   let startingPanelId: string | undefined;
   let timer: NodeJS.Timeout | undefined;
   let generation = 0;
@@ -60,6 +73,7 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
     startingPanelId = undefined;
     if (!session) return;
     const { id, controller, botId } = session;
+    session.channel?.close();
     session = undefined;
     clearTimeout(timer);
     controller.abort(closed());
@@ -102,22 +116,35 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
       capture.cancel();
       current.capture = undefined;
     }
-    const finish: SpeechService['transcribe'] | undefined = current.realtime
-      ? async (audio, signal, report) => {
-          if (
-            !signal ||
-            !capture ||
-            current.capture !== capture ||
-            capture.message !== scope.clientMessageId
-          )
-            throw new IntegrationError('The live audio stream ended. Speak again.', 409);
-          current.capture = undefined;
-          return capture.finish(audio, signal, report);
-        }
-      : undefined;
+    const finish: SpeechService['transcribe'] | undefined =
+      current.realtime || current.continuous
+        ? async (audio, signal, report) => {
+            if (
+              !signal ||
+              !capture ||
+              current.capture !== capture ||
+              capture.message !== scope.clientMessageId
+            )
+              throw new IntegrationError('The live audio stream ended. Speak again.', 409);
+            current.capture = undefined;
+            const text = await capture.finish(audio, signal, report);
+            if (!current.continuous) return text;
+            signal.throwIfAborted();
+            if (!current.channel || get(id) !== current) throw closed();
+            const reply = current.channel.take(capture.message);
+            if (reply.answer !== null) {
+              current.answer = { message: reply.message, text: reply.answer };
+              return text;
+            }
+            if (current.mode === 'talk' || !verifySpeech)
+              throw new IntegrationError('Set up speech recognition for computer requests.', 409);
+            return verifySpeech(audio, signal, report);
+          }
+        : undefined;
     return {
       id,
       signal: AbortSignal.any([current.controller.signal, current.input.signal]),
+      continuous: Boolean(current.continuous),
       finish,
     };
   }
@@ -126,15 +153,28 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
     app: FastifyInstance,
     verify: (target: Selection) => Promise<void>,
     stop: typeof cancel,
-    speech?: Pick<SpeechService, 'configured' | 'synthesize'> &
-      Partial<Pick<SpeechService, 'streamingConfigured' | 'streamTranscribe'>>,
+    speech?: LiveSpeech,
+    services?: LiveServices,
+    frame?: (target: Exclude<Selection, { mode: 'talk' }>, signal: AbortSignal) => Promise<string>,
   ) {
+    verifySpeech = speech?.transcribe;
     cancel = stop;
     app.addHook('preClose', async () => {
       await end();
     });
     app.post('/api/computer-use/live/start', async (request) => {
       const input = selection.parse(request.body);
+      if (input.continuous) {
+        if (
+          input.realtime ||
+          !services?.providers.some((p) => p.id === input.continuous && p.configured())
+        )
+          throw new IntegrationError('Select a connected live voice provider.', 409);
+        if (input.mode !== 'talk' && (!input.pictures || !frame))
+          throw new IntegrationError('Allow images from the selected window first.', 409);
+        if (input.mode === 'act' && !speech?.transcriptionConfigured)
+          throw new IntegrationError('Set up speech recognition for computer requests.', 409);
+      }
       if (input.realtime && !speech?.streamingConfigured)
         throw new IntegrationError(
           'Live transcription is unavailable. Check the voice settings.',
@@ -168,6 +208,47 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
         if (generation === version) startingPanelId = undefined;
       }
     });
+    app.post('/api/computer-use/live/connect', async (request, reply) => {
+      const { id } = z.object({ id: z.uuid() }).strict().parse(request.body);
+      const current = get(id);
+      const provider = services?.providers.find((p) => p.id === current.continuous);
+      if (!services || !provider?.configured())
+        throw new IntegrationError('Continuous voice is off.', 409);
+      const bot = current.botId
+        ? (
+            await pool.query<{ name: string; job: string; instructions: string }>(
+              'SELECT name,job,instructions FROM bots WHERE owner_id=$1 AND id=$2 AND archived_at IS NULL',
+              [ownerId, current.botId],
+            )
+          ).rows[0]
+        : undefined;
+      if (get(id) !== current || (current.botId && !bot) || reply.raw.destroyed) throw closed();
+      if (current.channel && !current.channel.signal.aborted)
+        throw new IntegrationError('This live voice session is connected.', 409);
+      const persona = bot
+        ? [bot.name, bot.job, bot.instructions].filter(Boolean).join('\n').slice(0, 8000)
+        : '';
+      const link = createLiveConversation(
+        services,
+        provider,
+        persona,
+        current.mode !== 'talk' && frame ? (signal) => frame(current, signal) : undefined,
+      );
+      current.channel = link;
+      reply.raw.once('close', () => {
+        link.close();
+        if (current.channel === link) {
+          current.capture?.cancel();
+          current.capture = undefined;
+          current.channel = undefined;
+        }
+      });
+      void link.start();
+      return reply
+        .header('Cache-Control', 'no-store')
+        .type('application/x-ndjson')
+        .send(link.stream);
+    });
     app.post(
       '/api/computer-use/live/audio',
       { config: { rateLimit: { max: 700, timeWindow: '1 minute' } }, bodyLimit: 32_768 },
@@ -190,12 +271,12 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
           }
           return { ok: true };
         }
-        if (
-          !current.realtime ||
-          !speech?.streamingConfigured ||
-          !speech.streamTranscribe ||
-          current.lastMessage === clientMessageId
-        )
+        const transcribe = current.continuous
+          ? current.channel?.transcribe(clientMessageId)
+          : current.realtime && speech?.streamingConfigured
+            ? speech.streamTranscribe
+            : undefined;
+        if (!transcribe || current.lastMessage === clientMessageId)
           throw new IntegrationError('This session does not accept streamed audio.', 409);
         const bytes = Buffer.from(pcm, 'base64');
         if (!bytes.length || bytes.length % 640)
@@ -203,11 +284,7 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
         if (!current.capture) {
           if (offset !== 0)
             throw new IntegrationError('The start of the recording is missing.', 409);
-          current.capture = captureSpeech(
-            clientMessageId,
-            speech.streamTranscribe,
-            current.controller.signal,
-          );
+          current.capture = captureSpeech(clientMessageId, transcribe, current.controller.signal);
         }
         if (current.capture.message !== clientMessageId)
           throw new IntegrationError('Finish the current recording first.', 409);
@@ -248,6 +325,7 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
       const current = get(id);
       const { rows } = await pool.query<{
         turn_id: string | null;
+        message_id: string | null;
         status: string | null;
         waiting: string | null;
         reply_id: string | null;
@@ -258,13 +336,13 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
         approval_action: string | null;
         approval_decline: string | null;
       }>(
-        `SELECT u.id AS turn_id, u.status, u.waiting_reason AS waiting,
+        `SELECT u.id AS turn_id, u.message_id,u.status, u.waiting_reason AS waiting,
            m.id AS reply_id, m.text AS reply,
            a.id AS approval_id, a.confirmation_message_id AS approval_message_id,
            COALESCE(a.card_question, cm.text, a.title) AS approval_question,
            a.action AS approval_action, a.decline AS approval_decline
          FROM threads t
-         LEFT JOIN LATERAL (SELECT status,waiting_reason,id FROM turns WHERE owner_id=t.owner_id AND thread_id=t.id AND live_id=$3 AND (status<>'succeeded' OR started_at IS NOT NULL)
+         LEFT JOIN LATERAL (SELECT status,waiting_reason,id,message_id FROM turns WHERE owner_id=t.owner_id AND thread_id=t.id AND live_id=$3 AND (status<>'succeeded' OR started_at IS NOT NULL)
            ORDER BY (status='running') DESC,created_at DESC,id DESC LIMIT 1) u ON true
          LEFT JOIN LATERAL (SELECT id, left(text,2000) AS text FROM messages WHERE owner_id=t.owner_id AND thread_id=t.id
            AND turn_id=u.id AND hidden_at IS NULL AND role='assistant' ORDER BY created_at DESC,id DESC LIMIT 1) m ON true
@@ -298,6 +376,7 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
       const row = rows[0]!;
       return {
         turnId: row.turn_id,
+        direct: Boolean(current.answer && current.answer.message === row.message_id),
         status: row.status,
         waiting: row.waiting,
         reply: row.reply,

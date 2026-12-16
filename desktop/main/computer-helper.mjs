@@ -368,6 +368,7 @@ function output(file, args) {
 }
 
 export function createComputerHelper({
+  liveImage,
   binary,
   helper,
   home,
@@ -661,7 +662,8 @@ export function createComputerHelper({
     const path = join(home, 'tmp', `window-${process.pid}-${Date.now()}.png`);
     try {
       await guarded(request, ['screenshot', ...scope(request), path]);
-      return { image: (await readFile(path)).toString('base64') };
+      const bytes = await readFile(path);
+      return { image: (request.liveFrame ? liveImage(bytes) : bytes).toString('base64') };
     } finally {
       await rm(path, { force: true });
     }

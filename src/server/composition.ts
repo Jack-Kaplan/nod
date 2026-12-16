@@ -81,6 +81,8 @@ import type { MemoryCurator } from '../ports/memory-curator.ts';
 import type { DecisionModel, ModelReview } from '../ports/decisions.ts';
 import { createDecisionModel, createOpenRouterDecisionCatalog } from '../providers/decisions.ts';
 import type { SpeechProvider, LocalSpeechControls } from '../ports/speech.ts';
+import type { LiveProvider } from '../ports/live.ts';
+import { createLiveProvider } from '../providers/live.ts';
 import { createSpeechRouter } from './speech-router.ts';
 import { createLocalSpeechProvider } from '../providers/local-speech/index.ts';
 import type { MessagingTransport } from '../ports/messaging.ts';
@@ -263,6 +265,7 @@ export interface ApplicationAdapters {
   computer: Computer;
   workspace: Workspace;
   speech: SpeechProvider;
+  live?: LiveProvider[];
   localSpeech?: LocalSpeechControls;
   speechInputFormat?: (voice: string | null) => 'wav' | undefined;
   integrations: IntegrationProvider;
@@ -767,6 +770,21 @@ export function createDefaultAdapters(
         ? 'wav'
         : undefined;
     },
+    live: [
+      createLiveProvider(
+        'google',
+        () => models.hasApiKey('google'),
+        async () => {
+          const key = await models.apiKey('google');
+          return key ? { key } : undefined;
+        },
+      ),
+      createLiveProvider(
+        'openai',
+        () => models.hasApiKey('openai'),
+        () => models.apiCredential('openai'),
+      ),
+    ],
     speech: createSpeechRouter({
       openAISpeech,
       openRouterSpeech,
@@ -1651,7 +1669,12 @@ async function initializeApplication(
   let payments!: Awaited<ReturnType<typeof createPayments>>;
   const previews = adapters.linkPreviews;
   const icon = previews ? cachedIcons((origin) => previews.icon(origin)) : undefined;
-  const computerUse = createComputerUse(pool, ownerId, { desktop: adapters.desktop });
+  const computerUse = createComputerUse(pool, ownerId, {
+    desktop: adapters.desktop,
+    continuous: adapters.live
+      ? { providers: adapters.live, report: ledger.liveUsage, limit: ledger.limitReached }
+      : undefined,
+  });
   const localFiles = createLocalFiles(pool, ownerId, {
     dataRoot,
     home: adapters.localFilesHome,
@@ -2636,6 +2659,11 @@ async function initializeApplication(
       reactToMessage: reactions.react,
       proactivity: proactivity.context,
       runTurn: async (context) => {
+        if (context.liveWindow?.mode === 'talk' && context.liveWindow.spoken) {
+          context.signal?.throwIfAborted();
+          await context.reply(context.liveWindow.spoken);
+          return { status: 'succeeded' as const };
+        }
         const automaticWork =
           !context.currentMessageId &&
           (Boolean(context.proactivity) ||
@@ -3469,6 +3497,7 @@ async function initializeApplication(
   ledger.registerRoutes(app);
   activityLog.registerRoutes(app);
   registerSpeechSettings(app, {
+    live: adapters.live,
     speech,
     preferences: speechPreferences,
     local: adapters.localSpeech,

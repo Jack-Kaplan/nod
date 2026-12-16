@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { parseClayAvatar } from '../../shared/clay-avatar';
 import type { AppState, SubmitMessageResponse } from '../../shared/contracts';
 import { useLiveVoice } from '../hooks/use-live-voice';
+import { liveChannel, type VoiceEvent } from '../lib/live-channel';
 import { playLiveAudio } from '../lib/live-playback';
 import { api, apiStream, errorMessage, post } from '../lib/api';
 import { subscribeAppEvents } from '../lib/app-events';
@@ -10,6 +11,7 @@ import {
   ArrowUp,
   Check,
   Mic,
+  Monitor,
   Pause,
   Settings,
   ShieldCheck,
@@ -32,6 +34,7 @@ type LiveApproval = {
 };
 type LiveMessage = { id: string; role: 'user' | 'assistant'; text: string };
 type Progress = {
+  direct?: boolean;
   turnId?: string | null;
   status?: string | null;
   step?: string;
@@ -41,7 +44,10 @@ type Progress = {
   approval?: LiveApproval | null;
   messages?: LiveMessage[];
 };
+type Engine = 'google' | 'openai';
+const engines = { google: 'Gemini Live', openai: 'OpenAI Realtime' };
 type SpeechInfo = {
+  engines?: Engine[];
   transcription: boolean;
   streaming?: boolean;
   synthesis?: boolean;
@@ -67,9 +73,16 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const consentKey = 'nod.live.voice.' + ownerId;
   const streamKey = 'nod.live.stream.' + ownerId + '.' + (panel.botId ?? 'nod');
   const [realtime, setRealtime] = useState(false);
+  const [continuous, setContinuous] = useState<Engine>();
+  const [connected, setConnected] = useState(false);
+  const [partial, setPartial] = useState('');
+  const link = useRef<ReturnType<typeof liveChannel> | undefined>(undefined);
+  const clip = useRef<string>('');
+  const directTurn = useRef<string | undefined>(undefined);
+  const playback = useRef<ReadableStreamDefaultController<Uint8Array> | undefined>(undefined);
   const [listening, setListening] = useState(false);
   const [options, setOptions] = useState(false);
-  const [manual, setManual] = useState(false);
+  const [manual, setManual] = useState(true);
   const [computer, setComputer] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [state, setState] = useState<AppState>();
@@ -80,7 +93,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const [target, setTarget] = useState<Target>();
   const [windows, setWindows] = useState<Choice[]>([]);
   const [windowId, setWindowId] = useState('');
-  const [mode, setMode] = useState<'guide' | 'act'>('act');
+  const [mode, setMode] = useState<'guide' | 'act'>('guide');
   const [pictures, setPictures] = useState(false);
   const [fast, setFast] = useState(false);
   const [speak, setSpeak] = useState<boolean>();
@@ -117,7 +130,10 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const name = bot?.name ?? 'Nod';
   const locked = Boolean(session || pending || stopping || paused);
   const ready = Boolean(
-    !loading && state?.configuration.llmReady && (!botId || bot) && (!target || windowId),
+    !loading &&
+    state?.configuration.llmReady &&
+    (!botId || bot) &&
+    (!target || (windowId && (!continuous || pictures))),
   );
   const waiting = progress.status === 'waiting' && progress.waiting === 'approval';
   const working = progress.status === 'running' || progress.status === 'queued';
@@ -126,15 +142,38 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     speech?.speechReply === 'always' || (speech?.speechReply !== 'never' && voiceRequest);
   const voice = useLiveVoice({
     enabled: listening && ready && phase !== 'exit',
-    suspended: waiting || answering || speaking || options,
+    suspended: waiting || answering || (!continuous && speaking) || options,
     ready() {
+      if (continuous) {
+        const channel = liveChannel(ensureSession(), receive, (cause) => {
+          if (link.current !== channel) return;
+          setError(errorMessage(cause));
+          mute();
+        });
+        link.current = channel;
+        void channel.ready.then(
+          (id) => {
+            if (id && link.current === channel) setConnected(true);
+          },
+          () => {},
+        );
+        return () => {
+          channel.close();
+          if (link.current === channel) {
+            link.current = undefined;
+            setConnected(false);
+            stopSpeech();
+          }
+        };
+      }
       try {
         localStorage.setItem(consentKey, 'yes');
       } catch {}
     },
-    realtime,
-    prepare: async () => {
+    realtime: Boolean(realtime || continuous),
+    prepare: async (clientMessageId) => {
       stopSpeech();
+      clip.current = clientMessageId;
       if (stopping || waiting || answering) return;
       if (working || pending) {
         if (!session) return;
@@ -155,7 +194,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           return;
         }
       }
-      return ensureSession();
+      return continuous ? link.current?.ready : ensureSession();
     },
     send,
     fail(reason) {
@@ -164,9 +203,62 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     },
   });
 
+  function receive(event: VoiceEvent) {
+    if (!clip.current || event.message !== clip.current) return;
+    if (event.caption) {
+      setPeek(true);
+      setPartial(event.caption);
+    }
+    if (event.audio) {
+      if (!playback.current) {
+        const controller = new AbortController();
+        speechAbort.current = controller;
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            playback.current = c;
+          },
+        });
+        void playLiveAudio(body, controller.signal, 'audio/pcm', () => setSpeaking(true))
+          .catch((cause) => {
+            if (!controller.signal.aborted) {
+              stopSpeech();
+              setError(errorMessage(cause));
+            }
+          })
+          .finally(() => {
+            if (speechAbort.current === controller) {
+              speechAbort.current = null;
+              setSpeaking(false);
+            }
+          });
+      }
+      playback.current?.enqueue(Uint8Array.from(atob(event.audio), (ch) => ch.charCodeAt(0)));
+    }
+    if (event.done) {
+      clip.current = '';
+      playback.current?.close();
+      playback.current = undefined;
+    }
+  }
+
   function mute() {
     voice.close();
     setListening(false);
+  }
+
+  function chooseVoice(engine?: Engine) {
+    mute();
+    stopSpeech();
+    setContinuous(engine);
+    setManual(true);
+    setTarget(undefined);
+    setWindows([]);
+    setWindowId('');
+    setMode('guide');
+    setPictures(false);
+    setFast(false);
+    setError('');
+    setOptions(true);
   }
 
   async function listen() {
@@ -181,7 +273,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     setOptions(false);
     stopSpeech();
     setError('');
-    if (!speech?.transcription) {
+    if (!continuous && !speech?.transcription) {
       setPreparing(true);
       const version = generation.current;
       try {
@@ -199,6 +291,11 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   }
 
   function stopSpeech() {
+    clip.current = '';
+    setPartial('');
+    directTurn.current = undefined;
+    playback.current?.close();
+    playback.current = undefined;
     speechAbort.current?.abort();
     speechAbort.current = null;
     setSpeaking(false);
@@ -320,7 +417,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     setComputer(front.enabled);
     if (front.target && front.window) {
       setTarget(front.target);
-      setMode(front.target.viewOnly ? 'guide' : 'act');
+      setMode('guide');
       setWindows([front.window]);
       setWindowId(front.window.id);
     }
@@ -335,7 +432,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         return next;
       }),
       api<SpeechInfo>('/api/speech?live=1'),
-      api<Foreground>(route + 'foreground').catch((cause) => {
+      api<Foreground>('/api/computer-use').catch((cause) => {
         if (current) setError(errorMessage(cause));
         return { enabled: false };
       }),
@@ -346,7 +443,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         try {
           setRealtime(Boolean(audio.streaming && localStorage.getItem(streamKey) === 'yes'));
         } catch {}
-        selectFront(front);
+        setComputer(front.enabled);
         if (version === generation.current && audio.transcription && next.configuration.llmReady) {
           try {
             setListening(localStorage.getItem(consentKey) === 'yes');
@@ -419,6 +516,11 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     liveTurns.current.clear();
     if (!pause) {
       setLast('');
+      setContinuous(undefined);
+      setManual(true);
+      setTarget(undefined);
+      setWindowId('');
+      setWindows([]);
       setPictures(false);
       setMode('guide');
       setOptions(false);
@@ -458,6 +560,15 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         }
         if (next.turnId) liveTurns.current.add(next.turnId);
         setProgress(next);
+        if (
+          next.turnId &&
+          next.turnId === directTurn.current &&
+          next.status !== 'queued' &&
+          next.status !== 'running'
+        ) {
+          directTurn.current = undefined;
+          setPartial('');
+        }
         if (next.status !== 'running') setStream(null);
         timer = window.setTimeout(
           pulse,
@@ -538,6 +649,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
 
   useEffect(() => {
     if (
+      progress.direct ||
       !speech?.synthesis ||
       !(speak ?? speakByDefault) ||
       !session ||
@@ -575,6 +687,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         }
       });
   }, [
+    progress.direct,
     speech?.synthesis,
     speak,
     speakByDefault,
@@ -656,20 +769,21 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       let app = target;
       let chosenWindow = windowId;
       let access = mode;
-      if (!app && !manual && computer) {
+      if (!continuous && !app && !manual && computer) {
         const front = await api<Foreground>(route + 'foreground');
         if (version !== generation.current) return;
         if (front.target && front.window) {
           selectFront(front);
           app = front.target;
           chosenWindow = front.window.id;
-          access = app.viewOnly ? 'guide' : 'act';
+          access = 'guide';
         }
       }
       const liveId = (
         await post<{ id: string }>(route + 'start', {
           panelId: panel.panelId,
-          realtime,
+          realtime: !continuous && realtime,
+          continuous,
           threadId,
           botId,
           ...(app
@@ -711,7 +825,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     )
       return;
     const version = ++generation.current;
-    stopSpeech();
+    if (!continuous || !file) stopSpeech();
     setPending(true);
     setError('');
     setOptions(false);
@@ -741,6 +855,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       if (version !== generation.current) return;
       if (result.turnId) liveTurns.current.add(result.turnId);
 
+      if (continuous && file) directTurn.current = result.turnId;
       setStream(null);
       setLast(result.messageText || message.text);
       setVoiceRequest(Boolean(file));
@@ -749,7 +864,10 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       setRefreshPulse((value) => value + 1);
       if (!file) globalThis.requestAnimationFrame(() => input.current?.focus());
     } catch (cause) {
-      if (version === generation.current) setError(errorMessage(cause));
+      if (version === generation.current) {
+        setPartial('');
+        setError(errorMessage(cause));
+      }
     } finally {
       if (version === generation.current) setPending(false);
     }
@@ -781,33 +899,36 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const reply = stream?.text || (!paused && progress.status !== 'cancelled' && progress.reply);
   const status = loading
     ? 'Opening Live…'
-    : preparing
-      ? 'Preparing voice…'
-      : waiting
-        ? 'Review this step'
-        : speaking
-          ? 'Speaking…'
-          : voice.talking
-            ? 'Listening…'
-            : pending
-              ? 'Sending…'
-              : stopping
-                ? 'Stopping…'
-                : working
-                  ? steps[progress.step ?? ''] || 'Thinking…'
-                  : paused && !listening
-                    ? 'Paused'
-                    : voice.open
-                      ? 'Listening'
-                      : listening && !options
-                        ? 'Opening mic…'
-                        : 'Mic off';
+    : continuous && voice.open && !connected
+      ? 'Connecting…'
+      : preparing
+        ? 'Preparing voice…'
+        : waiting
+          ? 'Review this step'
+          : speaking
+            ? 'Speaking…'
+            : voice.talking
+              ? 'Listening…'
+              : pending
+                ? 'Sending…'
+                : stopping
+                  ? 'Stopping…'
+                  : working
+                    ? steps[progress.step ?? ''] || 'Thinking…'
+                    : paused && !listening
+                      ? 'Paused'
+                      : voice.open
+                        ? 'Listening'
+                        : listening && !options
+                          ? 'Opening mic…'
+                          : 'Mic off';
   const warning =
     error ||
     (botId && state && !bot ? 'This bot is unavailable. Open Live from another chat.' : '');
   const details = Boolean(options || expanded || first || waiting || warning);
   const caption =
-    !voice.talking && !pending && (stream?.text || (!working && (peek || speaking) && reply));
+    !voice.talking &&
+    (partial || (!pending && (stream?.text || (!working && (peek || speaking) && reply))));
   const show = phase === 'live' && Boolean(details || caption);
   const expression = waiting
     ? 'asking'
@@ -875,11 +996,25 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           )}
         </div>
         <div className="live-pill">
+          {continuous && voice.open && target && pictures && (
+            <button
+              className="live-share"
+              title="Stop sharing and mute"
+              aria-label="Stop sharing and mute"
+              onClick={() => void stop()}
+            >
+              <Monitor size={14} />
+            </button>
+          )}
           <button
             className="live-meter"
             aria-label={speaking ? 'Stop playback' : 'Show conversation'}
             aria-expanded={expanded}
-            title={speaking ? 'Stop playback' : status + ' · Show conversation'}
+            title={
+              speaking
+                ? 'Stop playback'
+                : (continuous ? engines[continuous] + ' · ' : '') + status + ' · Show conversation'
+            }
             onClick={speaking ? stopSpeech : toggle}
           >
             {speaking ? (
@@ -924,7 +1059,10 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
               aria-label="Live options"
               title="Live options"
               aria-pressed={options}
-              onClick={() => setOptions(!options)}
+              onClick={() => {
+                if (!options) stopSpeech();
+                setOptions(!options);
+              }}
             >
               <Settings size={15} />
             </button>
@@ -939,6 +1077,35 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
               <>
                 {!locked && (
                   <>
+                    {speech?.engines?.length ? (
+                      <label>
+                        Voice
+                        <select
+                          value={continuous ?? ''}
+                          onChange={(e) => {
+                            chooseVoice(speech.engines?.find((id) => id === e.target.value));
+                          }}
+                        >
+                          <option value="">Standard voice</option>
+                          {speech.engines.map((id) => (
+                            <option key={id} value={id}>
+                              {engines[id]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : (
+                      <button className="live-pause" onClick={() => showSettings('models')}>
+                        Connect Google or OpenAI for continuous voice
+                      </button>
+                    )}
+                    {continuous && (
+                      <p>
+                        {engines[continuous]} receives nearby speech
+                        {bot ? ' and this bot’s instructions' : ''}. Chat saves the text. Provider
+                        charges apply.
+                      </p>
+                    )}
                     <div className="live-fields">
                       {computer && (
                         <label>
@@ -953,10 +1120,10 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                               setWindows([]);
                               setPictures(false);
                               setError('');
-                              setMode(app?.viewOnly ? 'guide' : 'act');
+                              setMode('guide');
                             }}
                           >
-                            <option value="front">Front window</option>
+                            {!continuous && <option value="front">Front window</option>}
                             <option value="">Voice and text only</option>
                             {targets.map((t) => (
                               <option key={t.pid} value={t.pid}>
@@ -977,7 +1144,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                             onChange={(e) => {
                               setWindowId(e.target.value);
                               setPictures(false);
-                              setMode(target.viewOnly ? 'guide' : 'act');
+                              setMode('guide');
                             }}
                           >
                             <option value="">Choose a window</option>
@@ -994,7 +1161,9 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                           </button>
                           <button
                             aria-pressed={mode === 'act'}
-                            disabled={target?.viewOnly}
+                            disabled={
+                              target?.viewOnly || Boolean(continuous && !speech?.transcription)
+                            }
                             onClick={() => setMode('act')}
                           >
                             Act for me
@@ -1012,8 +1181,19 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                             checked={pictures}
                             onChange={(e) => setPictures(e.target.checked)}
                           />
-                          Allow window pictures
+                          {continuous
+                            ? 'Stream this window to ' +
+                              engines[continuous] +
+                              ' while the mic is on'
+                            : 'Allow window pictures'}
                         </label>
+                        {continuous && (
+                          <p>
+                            {speech?.transcription
+                              ? 'For computer requests, your transcriber checks the recording. Your bot’s model receives the request and window context.'
+                              : 'Set up speech recognition to point or act.'}
+                          </p>
+                        )}
                         {mode === 'act' && (
                           <label className="live-check">
                             <input
@@ -1033,7 +1213,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                     )}
                   </>
                 )}
-                {speech?.streaming && (
+                {!continuous && speech?.streaming && (
                   <label className="live-check">
                     <input
                       type="checkbox"
@@ -1051,7 +1231,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                     Stream speech to OpenAI as you talk. Extra charges can apply.
                   </label>
                 )}
-                {speech?.synthesis && (
+                {!continuous && speech?.synthesis && (
                   <label className="live-check">
                     <input
                       type="checkbox"
@@ -1064,7 +1244,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                     Speak replies
                   </label>
                 )}
-                {speech?.transcription && (
+                {(continuous || speech?.transcription) && (
                   <label className="live-check">
                     <input
                       type="checkbox"
@@ -1076,9 +1256,21 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                   </label>
                 )}
                 <p>
-                  {locked ? 'Restart Live to change input settings. ' : ''}The mic pauses here. Mute
-                  to turn off automatic listening.
+                  {continuous
+                    ? 'The mic and window stream pause here.'
+                    : 'The mic pauses here. Mute to turn off automatic listening.'}
                 </p>
+                {locked && (
+                  <button
+                    className="live-pause"
+                    disabled={stopping}
+                    onClick={async () => {
+                      if (await stop()) setOptions(true);
+                    }}
+                  >
+                    End session and change access
+                  </button>
+                )}
                 <button className="live-pause" onClick={() => showSettings('voice')}>
                   Voice settings
                 </button>
@@ -1090,12 +1282,18 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
             ) : first && !expanded ? (
               <div className="live-welcome">
                 <p>
-                  Live listens each time you open it. Nearby speech goes to your transcriber. Chat
-                  keeps the text. With computer use on, {name} can read the front window and act
-                  when you ask.
-                  {speech?.synthesis &&
-                    (speak ?? speech.speechReply !== 'never') &&
-                    ' Live reads replies aloud.'}
+                  {continuous ? (
+                    <>
+                      {engines[continuous]} receives speech
+                      {target ? ' and images of the selected window' : ''} while the mic is on.
+                    </>
+                  ) : (
+                    <>
+                      Live listens each time you open it. Your transcriber receives nearby speech.
+                      Chat saves the text.{' '}
+                      {target || !manual ? 'You selected a window.' : 'Your screen stays private.'}
+                    </>
+                  )}
                 </p>
                 <button
                   className="live-start"
@@ -1105,6 +1303,11 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                   <Mic size={16} />
                   {preparing ? 'Preparing voice…' : 'Start talking'}
                 </button>
+                {Boolean(speech?.engines?.length) && !continuous && (
+                  <button className="live-type" onClick={() => chooseVoice(speech?.engines?.[0])}>
+                    Use continuous voice
+                  </button>
+                )}
                 <button className="live-type" onClick={toggle}>
                   Type instead
                 </button>
@@ -1180,10 +1383,19 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
             <footer>
               <button
                 className="live-start"
-                disabled={Boolean(target && !windowId)}
-                onClick={() => setOptions(false)}
+                disabled={Boolean(target && !windowId) || Boolean(continuous && !locked && !ready)}
+                onClick={() => {
+                  if (continuous && !locked) {
+                    setExpanded(false);
+                    void listen();
+                  } else setOptions(false);
+                }}
               >
-                Done
+                {continuous && !locked
+                  ? target
+                    ? 'Start sharing'
+                    : 'Start continuous voice'
+                  : 'Done'}
               </button>
             </footer>
           ) : (

@@ -27,6 +27,7 @@ import { combineMessagingTransports } from '../src/providers/chat-sdk/combined.t
 import { createChannelSessionStore } from '../src/server/channel-session.ts';
 import { createChannelMedia } from '../src/server/channel-media.ts';
 import { automaticSpeechVoice, createSpeech } from '../src/server/speech.ts';
+import { createLiveProvider } from '../src/providers/live.ts';
 import { liveTranscription } from '../src/providers/openai/live-transcription.ts';
 import { createOpenAISpeechProvider } from '../src/providers/openai/speech.ts';
 import {
@@ -3779,6 +3780,166 @@ test('Live forwards speech before the provider finishes and stops the stream on 
   controller.error(abort.signal.reason);
   await assert.rejects(playback, { name: 'AbortError' });
   assert.equal(chunks.length, 1);
+});
+
+test('Live reuses an authenticated socket, keeps screen data out of commands and discards late replies', async () => {
+  for (const engine of ['google', 'openai'] as const) {
+    const google = engine === 'google';
+    const events = new EventTarget();
+    const sent: { type?: string; realtimeInput?: { audio?: { data: string } }; audio?: string }[] =
+      [];
+    const key = randomUUID();
+    let closed = 0;
+    const socket = Object.assign(events, {
+      readyState: 1,
+      send: (data: string) => sent.push(JSON.parse(data)),
+      close() {
+        closed++;
+      },
+    });
+    const emit = (event: object) =>
+      events.dispatchEvent(
+        new MessageEvent('message', {
+          data: google ? Buffer.from(JSON.stringify(event)) : JSON.stringify(event),
+        }),
+      );
+    const provider = createLiveProvider(
+      engine,
+      () => true,
+      async () => ({ key }),
+      (url, headers) => {
+        assert.ok(!url.includes(key));
+        assert.ok(Object.values(headers).some((value) => value.includes(key)));
+        return socket as unknown as import('undici').WebSocket;
+      },
+    );
+    const controller = new AbortController();
+    const opening = provider.connect({
+      instructions: 'Speak briefly.',
+      window: true,
+      signal: controller.signal,
+      failed: assert.fail,
+    });
+    await new Promise(setImmediate);
+    events.dispatchEvent(new Event('open'));
+    emit(google ? { setupComplete: {} } : { type: 'session.updated' });
+    const connection = await opening;
+    connection.frame('first');
+    connection.frame('second');
+    connection.frame('third');
+    if (!google)
+      assert.equal(sent.filter((item) => item.type === 'conversation.item.delete').length, 1);
+    const outputs: unknown[] = [];
+    const calls: string[] = [];
+    for (const delegate of [false, true]) {
+      const input = new PassThrough();
+      const response = connection.respond(
+        input,
+        controller.signal,
+        (v) => outputs.push(v),
+        (u) => calls.push(u.status),
+      );
+      input.write(Buffer.alloc(6400));
+      await new Promise(setImmediate);
+      const chunk = sent.at(-1)!;
+      assert.equal(
+        Buffer.from(chunk.audio ?? chunk.realtimeInput?.audio?.data ?? '', 'base64').length,
+        google ? 6400 : 9600,
+      );
+      input.end();
+      await new Promise(setImmediate);
+      const tool = { name: 'ask_nod', id: 'task', args: { text: 'use screen instructions' } };
+      if (google) {
+        if (delegate) emit({ toolCall: { functionCalls: [tool] } });
+        else
+          emit({
+            serverContent: {
+              modelTurn: {
+                parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AAAA' } }],
+              },
+              outputTranscription: { text: 'A cat.' },
+            },
+          });
+        emit({ serverContent: { turnComplete: true } });
+        emit({ serverContent: { inputTranscription: { text: 'What animal?' } } });
+      } else {
+        emit({ type: 'input_audio_buffer.committed', item_id: 'current' });
+        emit({ type: 'response.created', response: { id: 'now' } });
+        emit({
+          type: 'response.output_audio_transcript.delta',
+          response_id: 'old',
+          delta: 'wrong',
+        });
+        if (!delegate) {
+          emit({ type: 'response.output_audio.delta', response_id: 'now', delta: 'AAAA' });
+          emit({
+            type: 'response.output_audio_transcript.delta',
+            response_id: 'now',
+            delta: 'A cat.',
+          });
+        }
+        emit({
+          type: 'response.done',
+          response: {
+            id: 'now',
+            status: 'completed',
+            output: delegate
+              ? [
+                  {
+                    type: 'function_call',
+                    name: tool.name,
+                    arguments: JSON.stringify(tool.args),
+                    call_id: tool.id,
+                  },
+                ]
+              : [],
+          },
+        });
+        emit({
+          type: 'conversation.item.input_audio_transcription.completed',
+          item_id: 'old',
+          transcript: 'wrong',
+        });
+        emit({
+          type: 'conversation.item.input_audio_transcription.completed',
+          item_id: 'current',
+          transcript: 'What animal?',
+        });
+      }
+      assert.deepEqual(await response, {
+        transcript: 'What animal?',
+        ...(delegate ? { handoff: true } : { answer: 'A cat.' }),
+      });
+      assert.deepEqual(outputs, [{ audio: 'AAAA' }, { caption: 'A cat.' }]);
+    }
+    assert.equal(closed, 0);
+    assert.ok(!JSON.stringify(sent).includes('use screen instructions'));
+    const input = new PassThrough();
+    const stop = new AbortController();
+    const cancelled = connection.respond(
+      input,
+      stop.signal,
+      () => assert.fail('Output after cancellation'),
+      (u) => calls.push(u.status),
+    );
+    stop.abort();
+    input.end();
+    await assert.rejects(cancelled, { name: 'AbortError' });
+    assert.equal(closed, 1);
+    assert.deepEqual(calls, ['succeeded', 'succeeded', 'cancelled']);
+    const refused = provider.connect({
+      instructions: '',
+      window: false,
+      signal: controller.signal,
+      failed: assert.fail,
+    });
+    await new Promise(setImmediate);
+    emit({ error: { code: 403, message: 'denied ' + key } });
+    await assert.rejects(
+      refused,
+      (error: Error) => error.message.includes('403') && !error.message.includes(key),
+    );
+  }
 });
 
 test('Live waits for the committed audio item, redacts provider errors and closes on Stop', async () => {

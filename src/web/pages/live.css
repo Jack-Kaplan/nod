@@ -415,3 +415,10 @@ body:has(.live-panel),
     transition: none;
   }
 }
+.live-panel .live-pill button.live-share {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+.live-panel .live-pill:has(.live-share) .live-meter {
+  width: 30px;
+}

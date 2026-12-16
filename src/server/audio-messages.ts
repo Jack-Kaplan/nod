@@ -209,7 +209,9 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
             replyTurnId: replyTarget?.turn_id,
           };
         }
-        if (!speech || !speech.transcriptionConfigured) throw new SpeechSetupError();
+        if (!live?.finish && !speech?.transcriptionConfigured) throw new SpeechSetupError();
+        if (live?.continuous && input.text.trim())
+          throw invalid('Send only speech in continuous voice mode.');
         if (
           !(dependencies.configuration?.() ?? configuration()).llmReady &&
           !verificationRequests.length
@@ -241,12 +243,15 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
       const displayText = input.displayText;
       if (text.length > messageTextLimit)
         throw Object.assign(invalid(messageTooLongError), { code: 'message_too_long' });
-      const codeLike =
-        classifyVerificationReply(text).kind !== 'ordinary' || Boolean(securityCodeIn(text));
+      const kind = classifyVerificationReply(text).kind;
+      const securityCode = Boolean(securityCodeIn(text));
+      const codeLike = kind !== 'ordinary' || securityCode;
       let verificationRequestId = input.verificationRequestId;
       const chatRequests = verificationRequests.filter(
         (pending) => (pending.botId ?? null) === (input.botId ?? null),
       );
+      if (live?.continuous && (chatRequests.length || kind === 'code' || securityCode))
+        throw privateConflict('Use the verification request in chat. Do not speak a code in Live.');
       if (!verificationRequestId && chatRequests.length) {
         const eligible = chatRequests.filter(
           (pending) => !accepted.replyTurnId || pending.turnId === accepted.replyTurnId,

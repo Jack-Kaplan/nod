@@ -889,7 +889,7 @@ export function createLedger({
          run_id=NULL,parent_run_id=NULL,browser_id=NULL
        FROM turns u WHERE u.id=$1 AND u.owner_id=$2 AND m.owner_id=$2
          AND m.id=ANY($3::text[]) AND m.turn_id IS NULL
-         AND m.details->>'operation'='transcribe'`,
+         AND m.details->>'operation' IN ('transcribe','live_voice')`,
       [turnId, ownerId, ids],
     );
   }
@@ -1506,6 +1506,10 @@ export function createLedger({
     curator,
     decisions,
     speech,
+    async liveUsage(usage: ProviderUsageEvent) {
+      record(usage, null);
+      await finishUsage();
+    },
     attributeMediaUsage,
     action,
     earlierActions,

@@ -5,7 +5,7 @@ import { modelErrorText } from '../model-error.ts';
 
 export const liveTranscriber = 'gpt-live-transcribe';
 
-function pcm24(chunk: Uint8Array) {
+export function pcm24(chunk: Uint8Array) {
   const source = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
   const out = Buffer.alloc(source.length * 1.5);
   for (let i = 0, j = 0; i < source.length; i += 4, j += 6) {

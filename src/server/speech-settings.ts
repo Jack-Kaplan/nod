@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { z } from 'zod';
+import type { LiveProvider } from '../ports/live.ts';
 import type { SpeechService } from './speech.ts';
 import { SpeechProviderError, type LocalSpeechControls } from '../ports/speech.ts';
 import type { createPreferencesStore } from './preferences.ts';
@@ -23,6 +24,7 @@ export function registerSpeechSettings(
   app: FastifyInstance,
   options: {
     speech: SpeechService;
+    live?: LiveProvider[];
     preferences: ReturnType<typeof createPreferencesStore>;
     local?: LocalSpeechControls;
     inputFormat?: (voice: string | null) => 'wav' | undefined;
@@ -58,6 +60,9 @@ export function registerSpeechSettings(
       !saved.speechVoice?.startsWith('local:') &&
       !saved.speechVoice?.startsWith('elevenlabs-direct:')
         ? { streaming: true }
+        : {}),
+      ...(live
+        ? { engines: options.live?.filter((p) => p.configured()).map((p) => p.id) ?? [] }
         : {}),
       synthesis: speech.configured,
       voices: speech.voices,

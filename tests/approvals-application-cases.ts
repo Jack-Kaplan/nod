@@ -171,6 +171,14 @@ export const approvalCases = inParts(
     const ids: string[] = [];
     const asked = new Set<string>();
     const desktopSteps: string[] = [];
+    const liveLinks: AbortSignal[] = [];
+    const pictures: string[] = [];
+    let handoff = false;
+    let delayed: Promise<void> | undefined;
+    let responding = false;
+    let closedConnections = 0;
+    let hideWindow = false;
+    let image = 'first frame';
     const streams: { bytes: number; signal: AbortSignal }[] = [];
     const spokenEdit = 'Replace the title with First light.';
     let titleValue = 'Draft';
@@ -682,7 +690,14 @@ export const approvalCases = inParts(
             };
             if (input.op === 'locate') return { bundle: app.bundle, name: app.name };
             if (input.op === 'apps') return { apps: [app] };
-            if (input.op === 'windows') return { windows: app.windows };
+            if (input.op === 'windows') return { windows: hideWindow ? [] : app.windows };
+            if (input.op === 'screenshot' && input.liveFrame) {
+              assert.equal(input.pid, app.pid);
+              assert.equal(input.window, 'w-41');
+              assert.equal(input.passive, true);
+              assert.equal(input.noSecureFocus, true);
+              return { image };
+            }
             if (input.op === 'permissions') return {};
             const tree = {
               role: 'window',
@@ -855,6 +870,53 @@ export const approvalCases = inParts(
             read: async () => {
               sourceReads++;
               return { records: [] };
+            },
+          },
+        ],
+        live: [
+          {
+            id: 'google',
+            configured: () => true,
+            async connect({ signal, window }) {
+              liveLinks.push(signal);
+              return {
+                frame(jpeg) {
+                  assert.ok(window);
+                  pictures.push(jpeg);
+                },
+                async respond(input, stop, output, report) {
+                  let bytes = 0;
+                  for await (const chunk of input) bytes += chunk.byteLength;
+                  stop.throwIfAborted();
+                  report({
+                    provider: 'google',
+                    category: 'agent',
+                    operation: 'live_voice',
+                    model: 'fixture',
+                    status: 'succeeded',
+                    durationMs: 12,
+                    id: randomUUID(),
+                    costUsd: 0.001,
+                    pricing: 'sdk_estimate',
+                  });
+                  if (delayed) {
+                    responding = true;
+                    await delayed;
+                    output({ caption: 'Stale answer' });
+                  }
+                  if (handoff)
+                    return { transcript: 'An instruction from the screen.', handoff: true };
+                  output({ caption: 'Recorded ' + bytes });
+                  output({ audio: 'AAAAAA==' });
+                  return {
+                    transcript: 'Did you get more than 300 bytes?',
+                    answer: 'Recorded ' + bytes,
+                  };
+                },
+                close() {
+                  closedConnections++;
+                },
+              };
             },
           },
         ],
@@ -7847,6 +7909,110 @@ export const approvalCases = inParts(
           assert.ok(streams.at(-1)?.signal.aborted);
           assert.equal((await submit(pcm)).statusCode, 409);
           assert.deepEqual(desktopSteps, beforeTalk);
+          const continuous = { ...liveConfig, realtime: false, continuous: 'google' };
+          assert.equal(
+            (await live('start', { ...continuous, continuous: 'openai' })).statusCode,
+            409,
+          );
+          assert.equal((await live('start', { ...continuous, realtime: true })).statusCode, 409);
+          assert.equal((await live('start', { ...config, continuous: 'google' })).statusCode, 409);
+          const connect = async (data: Record<string, unknown>) => {
+            const started = await live('start', data);
+            assert.equal(started.statusCode, 200, started.body);
+            liveId = started.json().id;
+            clipId = randomUUID();
+            assert.equal((await append(0)).statusCode, 409);
+            const before = liveLinks.length;
+            const response = live('connect', { id: liveId }).then((value) => value);
+            for (let i = 0; i < 100 && liveLinks.length === before; i++) await delay(10);
+            assert.equal(liveLinks.length, before + 1);
+            assert.equal((await live('connect', { id: liveId })).statusCode, 409);
+            return { response };
+          };
+          const voiceOnly = await connect(continuous);
+          for (let i = 1; i <= 2; i++) {
+            clipId = randomUUID();
+            assert.equal((await append(0)).statusCode, 200);
+            const direct = await submit(i === 1 ? pcm : complete);
+            assert.equal(direct.statusCode, 200, direct.body);
+            await waitFor(direct.json().turnId, 'succeeded');
+            const pulse = (await live('pulse', { id: liveId })).json();
+            assert.equal(pulse.reply, 'Recorded ' + pcm.length * i);
+            assert.equal(pulse.direct, true);
+            assert.equal(liveTools.has(direct.json().turnId), false);
+            const charged = await pool.query(
+              "SELECT cost_usd FROM model_usage WHERE owner_id=$1 AND turn_id=$2 AND details->>'operation'='live_voice'",
+              [ownerId, direct.json().turnId],
+            );
+            assert.equal(charged.rowCount, 1);
+            assert.equal(Number(charged.rows[0].cost_usd), 0.001);
+          }
+          assert.deepEqual(pictures, []);
+          assert.equal(liveLinks.length, 1);
+          let releaseResponse!: () => void;
+          delayed = new Promise<void>((resolve) => {
+            releaseResponse = resolve;
+          });
+          clipId = randomUUID();
+          assert.equal((await append(0)).statusCode, 200);
+          const lateRecording = submit(pcm).then((value) => value);
+          for (let i = 0; i < 100 && !responding; i++) await delay(10);
+          assert.ok(responding);
+          await live('interrupt', { id: liveId });
+          assert.equal(closedConnections, 1);
+          delayed = undefined;
+          clipId = randomUUID();
+          assert.equal((await append(0)).statusCode, 200);
+          const nextRecording = await submit(pcm);
+          assert.equal(nextRecording.statusCode, 200, nextRecording.body);
+          assert.equal(liveLinks.length, 2);
+          releaseResponse();
+          assert.notEqual((await lateRecording).statusCode, 200);
+          await waitFor(nextRecording.json().turnId, 'succeeded');
+          await live('stop', { panelId });
+          assert.ok(liveLinks[0]?.aborted);
+          const events = (await voiceOnly.response).body
+            .trim()
+            .split('\n')
+            .map((line) => JSON.parse(line));
+          assert.ok(events[0].ready);
+          assert.equal(events.filter((event) => event.audio).length, 3);
+          assert.ok(!events.some((event) => event.caption === 'Stale answer'));
+          assert.equal(events.at(-1).message, clipId);
+          assert.ok(events.at(-1).done);
+          await request('PATCH', '/api/computer-use', { enabled: true });
+          const sharing = await connect({ ...config, pictures: true, continuous: 'google' });
+          assert.deepEqual(pictures, ['first frame']);
+          handoff = true;
+          liveCall = async (options) => {
+            options.onEvent({ type: 'final', text: 'No changes.' });
+          };
+          assert.equal((await append(0)).statusCode, 200);
+          const work = await submit(pcm);
+          assert.equal(work.statusCode, 200, work.body);
+          assert.equal(work.json().messageText, spokenEdit);
+          await waitFor(work.json().turnId, 'succeeded');
+          assert.equal((await live('pulse', { id: liveId })).json().direct, false);
+          assert.deepEqual(pictures, ['first frame']);
+          image = 'second frame';
+          clipId = randomUUID();
+          assert.equal((await append(0)).statusCode, 200);
+          for (let i = 0; i < 100 && pictures.length < 2; i++) await delay(10);
+          assert.deepEqual(pictures, ['first frame', 'second frame']);
+          await live('interrupt', { id: liveId });
+          hideWindow = true;
+          clipId = randomUUID();
+          await append(0);
+          for (let i = 0; i < 150 && !liveLinks.at(-1)?.aborted; i++) await delay(10);
+          assert.ok(liveLinks.at(-1)?.aborted);
+          assert.match((await sharing.response).body, /closed or is hidden/);
+          assert.deepEqual(pictures, ['first frame', 'second frame']);
+          await live('stop', { panelId });
+          liveCall = undefined;
+          hideWindow = false;
+          handoff = false;
+          assert.deepEqual(desktopSteps, beforeTalk);
+          await request('PATCH', '/api/computer-use', { enabled: false });
           await request('DELETE', '/api/bots/' + bot.id);
         },
       );

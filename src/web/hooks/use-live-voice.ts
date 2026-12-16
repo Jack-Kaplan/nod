@@ -7,9 +7,9 @@ import { microphoneError, savedMicrophone } from '../lib/recording';
 export function useLiveVoice(options: {
   enabled: boolean;
   suspended: boolean;
-  ready(): void;
+  ready(): void | (() => void);
   realtime: boolean;
-  prepare(): Promise<string | undefined>;
+  prepare(clientMessageId: string): Promise<string | undefined>;
   send(file: File, session: string, clientMessageId: string): Promise<void>;
   fail(reason: string): void;
 }) {
@@ -24,6 +24,7 @@ export function useLiveVoice(options: {
   useEffect(() => {
     if (!active) return;
     let closed = false;
+    let disconnect: (() => void) | void;
     let stream: MediaStream | undefined;
     let context: AudioContext | undefined;
     let node: AudioWorkletNode | undefined;
@@ -48,6 +49,7 @@ export function useLiveVoice(options: {
     const close = () => {
       if (closed) return;
       closed = true;
+      disconnect?.();
       discard();
       node?.port.close();
       node?.disconnect();
@@ -67,8 +69,9 @@ export function useLiveVoice(options: {
       start() {
         discard();
         setTalking(true);
-        const ready = latest.current.prepare();
-        const current = { clientMessageId: crypto.randomUUID(), ready, queue: ready };
+        const clientMessageId = crypto.randomUUID();
+        const ready = latest.current.prepare(clientMessageId);
+        const current = { clientMessageId, ready, queue: ready };
         phrase = current;
         void ready.catch((reason) => {
           if (phrase === current) fail(errorMessage(reason));
@@ -149,7 +152,7 @@ export function useLiveVoice(options: {
       };
       context.createMediaStreamSource(input).connect(node).connect(context.destination);
       setOpen(true);
-      latest.current.ready();
+      disconnect = latest.current.ready();
     }
     void openMic().catch((error) =>
       fail(stream ? 'Voice input failed. ' + String(error) : microphoneError(error)),

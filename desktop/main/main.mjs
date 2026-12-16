@@ -178,6 +178,16 @@ const computerOverlay = createComputerOverlay({
   focusSelf: () => (livePanel && !livePanel.isDestroyed() ? livePanel.focus() : showEngine()),
 });
 const computerHelper = createComputerHelper({
+  liveImage(bytes) {
+    const image = nativeImage.createFromBuffer(bytes);
+    const { width, height } = image.getSize();
+    if (!width || !height) throw new Error('The selected window has no image.');
+    return (
+      Math.max(width, height) > 1280
+        ? image.resize(width > height ? { width: 1280 } : { height: 1280 })
+        : image
+    ).toJPEG(72);
+  },
   presence: computerOverlay,
   binary: join(
     agentDesktop,
