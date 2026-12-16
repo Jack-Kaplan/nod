@@ -140,6 +140,7 @@ body.lp {
   gap: 12px;
 }
 .lp-header-link {
+  white-space: nowrap;
   margin-right: 24px;
   padding: 12px 4px;
   font-size: 16px;
@@ -2146,6 +2147,36 @@ body.lp {
   }
 }
 
+@media (max-width: 859px) {
+  .lp-header-github {
+    display: none;
+  }
+}
+
+@media (max-width: 459px) {
+  .lp-header {
+    gap: 6px;
+  }
+  .lp-header .lp-brand-badge {
+    display: none;
+  }
+  .lp-header .lp-brand-logo img {
+    width: 62px;
+    height: auto;
+  }
+  .lp-header .lp-header-right {
+    gap: 7px;
+  }
+  .lp-header .lp-header-right .lp-header-link {
+    padding-inline: 2px;
+    font-size: 12px;
+  }
+  .lp-header .lp-header-right .lp-header-download {
+    font-size: 12px;
+    padding-inline: 9px;
+  }
+}
+
 @media (max-width: 639px) {
   .lp-brand {
     gap: 10px;
@@ -2163,9 +2194,6 @@ body.lp {
   .lp-header-link {
     margin-right: 0;
     font-size: 14px;
-  }
-  .lp-header-github {
-    display: none;
   }
   .lp-header .lp-header-download {
     padding: 9px 16px;

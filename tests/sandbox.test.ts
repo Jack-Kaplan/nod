@@ -2949,6 +2949,186 @@ test('computer use refuses blocked apps, keeps browsers view-only and acts only 
   );
 });
 
+test('live computer use confines reads and input to one visible window and revokes old work on Stop', async (t) => {
+  const app = { pid: 11, name: 'Board', bundle: 'org.example.board' };
+  const browser = { pid: 12, name: 'Chrome', bundle: 'com.google.Chrome' };
+  const terminal = { pid: 13, name: 'Terminal', bundle: 'com.apple.Terminal' };
+  const first = { id: 'w-1', title: 'Draft' };
+  let liveId: string | undefined;
+  const pool = {
+    query: async (sql: string) => {
+      if (sql.startsWith('SELECT computer_use'))
+        return { rows: [{ computer_use: true, computer_keep_out: [] }] };
+      if (sql.startsWith('WITH RECURSIVE'))
+        return {
+          rows: [{ id: 'owner-request', source: 'user', message_id: 'message', live_id: liveId }],
+        };
+      if (sql.startsWith('SELECT 1 FROM threads')) return { rowCount: 1 };
+      assert.fail(sql);
+    },
+  } as unknown as Pool;
+  const calls: string[] = [];
+  let revision = 0;
+  let version = 0;
+  const ref = '@sbutton1:e1';
+  const control = { role: 'button', name: 'Save', ref_id: ref };
+  let release!: () => void;
+  let enter!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  let hold = false;
+  const computer = createComputerUse(pool, 'owner', {
+    platform: 'darwin',
+    desktop: {
+      request: async (input) => {
+        calls.push(input.op);
+        if (input.op === 'apps') return { apps: [app, browser, terminal] };
+        if (input.op === 'windows')
+          return {
+            windows: [
+              first,
+              { id: 'w-2', title: 'Other' },
+              { id: 'w-3', title: 'Hidden', hidden: true },
+            ],
+          };
+        if (input.op === 'snapshot') {
+          if (hold) {
+            enter();
+            await gate;
+          }
+          assert.equal(input.window, first.id);
+          if (input.ref) return { tree: control };
+          return {
+            tree: {
+              role: 'window',
+              name: 'Draft',
+              children: [
+                control,
+                {
+                  role: 'textfield',
+                  name: 'Text',
+                  value: String(revision),
+                  ref_id: `@srename${version++}:e2`,
+                },
+                {
+                  role: 'password',
+                  name: 'private-label',
+                  children: [{ role: 'text', value: 'private-value', ref_id: '@sblocked:e3' }],
+                },
+              ],
+            },
+          };
+        }
+        if (input.op === 'point') return { highlighted: true };
+        if (input.op === 'inspect') return { state: 'a'.repeat(64), context: 'Draft' };
+        assert.fail(input.op);
+      },
+    },
+  });
+  const server = Fastify();
+  computer.registerRoutes(server);
+  t.after(() => server.close());
+  const turn = { turnId: randomUUID(), threadId: randomUUID() };
+  const config = {
+    threadId: turn.threadId,
+    panelId: randomUUID(),
+    pid: app.pid,
+    bundle: app.bundle,
+    window: first.id,
+    pictures: false,
+    mode: 'guide',
+    pace: 'fast',
+  };
+  const start = (other: object = {}) =>
+    server.inject({
+      method: 'POST',
+      url: '/api/computer-use/live/start',
+      payload: { ...config, ...other },
+    });
+  assert.equal((await start({ window: 'w-3' })).statusCode, 409);
+  assert.equal((await start({ pid: terminal.pid, bundle: terminal.bundle })).statusCode, 403);
+  assert.equal(
+    (await start({ pid: browser.pid, bundle: browser.bundle, mode: 'act' })).statusCode,
+    403,
+  );
+  liveId = (await start()).json().id;
+  const view = await computer.liveWindow(turn, new AbortController().signal);
+  assert.ok(view.view.tree.includes(ref));
+  assert.doesNotMatch(view.view.tree, /private-|@sblocked/);
+  for (const [action, args] of [
+    ['COMPUTER_SCREENSHOT', {}],
+    ['COMPUTER_SNAPSHOT', { window: 'w-2' }],
+    ['COMPUTER_FIND', { pid: browser.pid, text: 'x' }],
+    ['COMPUTER_SNAPSHOT', { menu: true }],
+    ['COMPUTER_OPEN', { bundle: app.bundle }],
+    ['COMPUTER_PRESS', { ref }],
+    ['COMPUTER_TYPE', { ref, text: 'change' }],
+    ['COMPUTER_KEY', { keys: 'cmd+n' }],
+    ['COMPUTER_FOCUS', { ref }],
+    ['COMPUTER_POINT', { ref: '@sblocked:e3' }],
+  ] as const)
+    await assert.rejects(computer.prepare(turn, action, args));
+  const point = await computer.prepare(turn, 'COMPUTER_POINT', { ref });
+  await computer.execute(turn, 'COMPUTER_POINT', point);
+  const watching = computer.execute(
+    turn,
+    'COMPUTER_WATCH',
+    await computer.prepare(turn, 'COMPUTER_WATCH', {}),
+  );
+  setTimeout(() => revision++, 100);
+  const change = (await watching) as { tree: string; changed: boolean };
+  assert.ok(change.changed);
+  assert.match(change.tree, /Text" = "1"/);
+  hold = true;
+  const pending = computer.execute(turn, 'COMPUTER_POINT', point);
+  await entered;
+  const stop = await server.inject({
+    method: 'POST',
+    url: '/api/computer-use/live/stop',
+    payload: { panelId: config.panelId },
+  });
+  assert.equal(stop.statusCode, 200);
+  release();
+  await assert.rejects(pending, /ended/);
+  await assert.rejects(computer.execute(turn, 'COMPUTER_POINT', point), /ended/);
+  assert.equal(calls.filter((op) => op === 'point').length, 1);
+  liveId = (await start({ mode: 'act' })).json().id;
+  await computer.liveWindow(turn, new AbortController().signal);
+  const press = await computer.prepare(turn, 'COMPUTER_PRESS', { ref });
+  computer.liveIntake(liveId!, { threadId: turn.threadId, clientMessageId: randomUUID() });
+  await assert.rejects(computer.execute(turn, 'COMPUTER_PRESS', press), /changed the instruction/);
+  assert.equal(calls.includes('press'), false);
+  const intake = computer.liveIntake(liveId!, {
+    threadId: turn.threadId,
+    clientMessageId: randomUUID(),
+  });
+  const late = await server.inject({
+    method: 'POST',
+    url: '/api/computer-use/live/stop',
+    payload: { panelId: randomUUID() },
+  });
+  assert.equal(late.statusCode, 200);
+  assert.equal(intake.signal.aborted, false);
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  await server.inject({
+    method: 'POST',
+    url: '/api/computer-use/live/stop',
+    payload: { panelId: config.panelId },
+  });
+  liveId = (await start()).json().id;
+  const current = computer.liveIntake(liveId!, {
+    threadId: turn.threadId,
+    clientMessageId: randomUUID(),
+  });
+  t.mock.timers.tick(13_000);
+  assert.ok(current.signal.aborted);
+  await assert.rejects(computer.liveWindow(turn, new AbortController().signal), /ended/);
+});
+
 test('turning computer use off cancels input waiting on a read, even if that read ignores cancellation', async () => {
   let enabled = true;
   const pool = {

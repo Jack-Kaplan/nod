@@ -1,0 +1,250 @@
+---
+import mark from '../assets/landing/nod-mark.svg?url';
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+const guide = `${base}connect/computer-use/#nod-live`;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nod Live · Work with a bot in your window</title>
+    <meta name="description" content="Ask a Nod bot to point to a control or do the work in one desktop window. Try both modes in an interactive demo." />
+    <link rel="icon" href={`${base}favicon.png`} />
+  </head>
+  <body>
+    <header>
+      <a href={base}><img src={mark} width="26" height="26" alt="" />Nod</a>
+      <nav><a href={guide}>Setup guide</a><a class="ink" href={`${base}get-started/install-desktop/`}>Get Nod <span>↗</span></a></nav>
+    </header>
+    <main>
+      <div class="intro">
+        <div class="eyebrow"><i></i> Nod Live</div>
+        <h1>Work side by side<br />with your bot.</h1>
+        <p>Pick a window. Ask by voice or text. Your bot can show you where to click or do the work while you watch.</p>
+      </div>
+      <section class="demo" aria-label="Interactive demo">
+        <div class="stage">
+          <svg class="land" viewBox="0 0 1100 480" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+            <defs>
+              <linearGradient id="sky" x2="0" y2="1">
+                <stop stop-color="#9acfe2"/><stop offset=".5" stop-color="#ffdeb9"/><stop offset="1" stop-color="#ff9d79"/>
+              </linearGradient>
+              <filter id="texture"><feTurbulence baseFrequency=".69" numOctaves="3" stitchTiles="stitch" /></filter>
+            </defs>
+            <rect width="1100" height="480" fill="url(#sky)"/>
+            <circle cx="613" cy="135" r="87" fill="#fff8d9" />
+            <path d="M0 244L170 166 300 252 437 206 488 220 545 195 613 223 741 132 854 225 1017 147 1100 197V480H0" fill="#bb96a1"/>
+            <path d="M0 122Q119 160 215 226T500 296L664 251 713 266 860 193 980 216 1100 154V480H0" fill="#7c89a0"/>
+            <path d="M0 260L55 228 230 306 393 281 582 334 799 256 879 265 1100 195V480H0" fill="#476e81"/>
+            <path d="M0 245Q307 391 601 366T1100 278V480H0" fill="#214e5a"/>
+            <path d="M0 314Q224 449 590 431T1100 324V480H0" fill="#143943"/>
+            <rect width="1100" height="480" opacity=".21" filter="url(#texture)"/>
+          </svg>
+          <div class="board">
+            <div class="bar"><span aria-hidden="true">● ● ●</span>Launch board</div>
+            <article>
+              <div class="overline">Issue 04 <b id="status">Draft</b></div>
+              <h2 id="draft">Field notes</h2>
+              <p>A short walk through the hills at sunrise.</p>
+              <button id="ready" class="ink" disabled>Mark ready</button>
+            </article>
+          </div>
+          <div class="panel">
+            <div class="bot"><img src={mark} width="22" height="22" alt="" />Pip <span>· Editor bot</span></div>
+            <div class="modes">
+              <button id="guide" aria-pressed="true">Guide me</button>
+              <button id="act" aria-pressed="false">Act for me</button>
+            </div>
+            <div id="ask">Show me how to mark this issue ready.</div>
+            <div id="reply" aria-live="polite">Try a request. I can point to a control while you make the change.</div>
+            <div class="actions">
+              <button id="run" class="ink">Send request ↑</button>
+              <button id="change" hidden>Use “Sunrise”</button>
+            </div>
+          </div>
+        </div>
+        <div class="caption"><span><strong>Interactive demo</strong> · Sample data only. This stays in your browser.</span><button id="reset">↺ Reset demo</button></div>
+        <noscript>Turn on JavaScript to try this demo.</noscript>
+      </section>
+      <section class="details">
+        <h2>How Nod Live works</h2>
+        <div>
+          <h3>Choose the view</h3>
+          <p>Open Live from a bot chat in the desktop app. Choose an app and a window. The bot reads its text and controls. Pictures are optional.</p>
+        </div>
+        <div>
+          <h3>Follow each step</h3>
+          <p>In Guide mode, the bot can point and wait for a change. In Act mode, Nod checks each input against your instructions and reads the result.</p>
+        </div>
+        <div>
+          <h3>Change direction</h3>
+          <p>Give the bot a new instruction or select Stop. Close Live from any app with <kbd>⌘ ⇧ L</kbd> on Mac or <kbd>Ctrl Shift L</kbd> on Windows and Linux.</p>
+        </div>
+      </section>
+    </main>
+    <footer><a href={guide}>Set up Nod Live →</a><a href={`${base}trust/approvals/`}>How approvals work →</a></footer>
+  </body>
+</html>
+
+<script>
+  const button = (id: string) => document.getElementById(id) as HTMLButtonElement;
+  const guide = button('guide');
+  const act = button('act');
+  const run = button('run');
+  const change = button('change');
+  const ready = button('ready');
+  const draft = document.getElementById('draft')!;
+  const status = document.getElementById('status')!;
+  const ask = document.getElementById('ask')!;
+  const reply = document.getElementById('reply')!;
+  let acting = false;
+  let phase: 'idle' | 'running' | 'end' = 'idle';
+  let timer: number;
+
+  const clear = () => {
+    clearTimeout(timer);
+    change.hidden = true;
+    ready.disabled = true;
+    draft.classList.remove('point');
+    ready.classList.remove('point');
+  };
+
+  const reset = (mode = acting) => {
+    clear();
+    phase = 'idle';
+    acting = mode;
+    guide.setAttribute('aria-pressed', String(!mode));
+    act.setAttribute('aria-pressed', String(mode));
+    draft.textContent = 'Field notes';
+    status.textContent = 'Draft';
+    ask.textContent = mode ? 'Rename this issue “First light” and mark it ready.' : 'Show me how to mark this issue ready.';
+    reply.textContent = mode ? 'You can change the title or stop me as I work.' : 'Try a request. I can point to a control while you make the change.';
+    run.textContent = 'Send request ↑';
+  };
+
+  const finish = (stopped = false) => {
+    clear();
+    phase = 'end';
+    run.textContent = 'Try again ↺';
+    if (stopped) {
+      reply.textContent = 'Stopped. The issue is still a draft.';
+      return;
+    }
+    status.textContent = '✓ Ready';
+    reply.textContent = (acting ? 'I marked' : 'You marked') + ' “' + draft.textContent + '” ready. I can see its new status.';
+  };
+
+  const edit = (title: string) => {
+    clear();
+    draft.classList.add('point');
+    draft.textContent = title;
+    reply.textContent = 'The new title is in place. I’ll mark the issue ready next.';
+    if (title === 'First light') change.hidden = false;
+    timer = window.setTimeout(() => {
+      clear();
+      ready.classList.add('point');
+      reply.textContent = 'I checked the title. I’ll select Mark ready.';
+      timer = window.setTimeout(finish, 1800);
+    }, 4200);
+  };
+
+  guide.onclick = () => reset(false);
+  act.onclick = () => reset(true);
+  button('reset').onclick = () => reset();
+  ready.onclick = () => finish();
+  change.onclick = () => {
+    ask.textContent = 'Use “Sunrise” instead. Then mark it ready.';
+    edit('Sunrise');
+  };
+  run.onclick = () => {
+    if (phase === 'end') return reset();
+    if (phase === 'running') return finish(true);
+    phase = 'running';
+    run.textContent = '■ Stop';
+    if (acting) edit('First light');
+    else {
+      ready.classList.add('point');
+      ready.disabled = false;
+      reply.textContent = 'Select Mark ready below the title in the launch board. It has a pink outline.';
+    }
+  };
+</script>
+
+<style>
+  @font-face {font-family:Geist;src:url('../../../public/fonts/Geist-Variable.woff2') format('woff2');font-weight:100 900;font-display:swap}
+  * {box-sizing:border-box}
+  body {background:#fbfaf7;color:#172326;font:16px/1.5 Geist,system-ui,sans-serif;margin:0 auto;width:min(1120px,92%)}
+  a,button {color:inherit;text-decoration:none;font:inherit;font-weight:550;cursor:pointer}
+  button {border:none;background:none;padding:0}
+  a:hover,button:enabled:hover {text-decoration:underline;text-underline-offset:4px}
+  button:disabled {cursor:default}
+  :focus-visible {outline:3px solid #b51d68;outline-offset:4px}
+  .ink {display:inline-flex;align-items:center;gap:14px;background:#172326;color:white;padding:11px 20px;border-radius:30px;font-size:15px}
+  header,footer,header>a,nav,.caption,.bot,.bar,.overline,.actions,.eyebrow {display:flex;align-items:center}
+  header,footer,.caption,.overline {justify-content:space-between}
+  header {padding:26px 0}
+  header>a {gap:8px;font-size:26px;font-weight:650;letter-spacing:-1.4px}
+  nav {gap:32px;font-size:15px}
+  .intro {display:grid;grid-template-columns:1.65fr 1fr;align-items:end;margin:46px 2% 48px;gap:16px 6%}
+  .eyebrow {grid-column:1/-1;gap:10px;font-size:17px;font-weight:550}
+  i {background:#ed4378;box-shadow:0 0 0 4px #ef3c7920;width:10px;height:10px;border-radius:50%;margin-left:4px}
+  h1,h2,h3,p {margin:0}
+  h1 {font-size:clamp(44px,6.15vw,80px);font-weight:540;line-height:1;letter-spacing:-.065em}
+  .intro p {font-size:clamp(18px,1.7vw,23px);letter-spacing:-.024em;max-width:380px;padding-bottom:4px}
+  p,.caption,.bot span {color:#4e5c60}
+  .stage {position:relative;isolation:isolate;display:flex;align-items:center;justify-content:center;gap:10%;border-radius:30px;padding:46px 4%;overflow:hidden}
+  .land {position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+  .board,.panel {background:#fff;box-shadow:0 25px 50px #14253e36,0 1px 5px #14253e20;border-radius:19px;overflow:hidden;flex-shrink:0}
+  .board {width:45%;align-self:flex-start;margin-top:16px}
+  .bar {background:#f5f5f5;border-bottom:1px solid #e9e9e9;justify-content:center;font-size:14px;font-weight:540;position:relative;padding:12px}
+  .bar span {position:absolute;left:16px;letter-spacing:2px;color:#bdc5c9;font-size:11px}
+  article {padding:34px}
+  .overline {font-size:14px;color:#637074}
+  b {border-radius:20px;background:#ecf0ee;color:#405755;font-size:13px;padding:4px 12px;font-weight:500}
+  article h2 {font-size:clamp(30px,3vw,44px);letter-spacing:-.05em;font-weight:570;margin:6px 0}
+  article button {margin-top:32px}
+  .panel {width:min(36%,360px);padding:20px;margin-top:48px;display:flex;flex-direction:column;gap:16px;font-size:15px}
+  .bot {gap:7px;font-weight:620;font-size:16px}
+  .bot span {font-weight:450;font-size:14px}
+  .modes {display:flex;background:#f3f3f3;padding:4px;border-radius:14px;font-size:14px}
+  .modes button {flex:1;padding:7px 0}
+  [aria-pressed=true] {background:white;border-radius:10px;box-shadow:0 1px 4px #0002}
+  #ask {align-self:flex-end;background:#e4f2f5;padding:10px 14px;border-radius:16px 16px 3px;max-width:92%}
+  #reply {min-height:4.5em}
+  .actions {gap:14px;font-size:14px}
+  .actions .ink {background:#a82358}
+  .point {outline:3px solid #f74888;outline-offset:5px;box-shadow:0 0 0 13px #f7488826}
+  .caption {padding:14px 6px;gap:14px;font-size:14px}
+  .caption button {flex-shrink:0}
+  .details {margin:96px 2% 62px;display:grid;grid-template-columns:repeat(3,1fr);gap:34px 6%}
+  .details h2 {grid-column:1/-1;font-size:clamp(32px,4vw,56px);font-weight:550;letter-spacing:-.05em;line-height:1.1}
+  h3 {font-size:22px;letter-spacing:-.035em;font-weight:560;margin-bottom:10px}
+  footer {border-top:1px solid #d5dada;padding:24px 2% 56px;gap:16px;flex-wrap:wrap}
+  @media(max-width:920px) {
+    .stage {gap:5%}
+    .board {width:50%}
+    .panel {width:45%}
+    .intro {grid-template-columns:1.3fr 1fr}
+  }
+  @media(max-width:740px) {
+    header {padding:18px 0}
+    nav {gap:16px;font-size:14px}
+    .ink {padding:10px 15px;font-size:14px;gap:6px}
+    .intro,.details {grid-template-columns:1fr;margin:32px 2%}
+    .intro p {max-width:510px}
+    h1 {font-size:clamp(33px,10.9vw,64px)}
+    .stage {padding:24px 5%;flex-direction:column;gap:18px}
+    .board,.panel {width:min(100%,380px);margin:0;align-self:center}
+    article,.panel {padding:17px}
+    article button {margin-top:14px}
+    article h2 {margin:0;font-size:28px}
+    .panel {gap:10px;font-size:14px}
+    .bar {padding:7px}
+    #reply {min-height:3em}
+    .caption {font-size:12px}
+    .details {gap:22px;margin-top:54px}
+    footer {font-size:14px}
+  }
+</style>

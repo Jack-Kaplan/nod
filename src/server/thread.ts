@@ -263,6 +263,7 @@ interface EnqueueTurnOptions {
   client?: PoolClient;
 }
 interface SubmitUserMessageOptions {
+  live?: { id: string; signal: AbortSignal };
   chatClearedAt?: string | null;
   threadId?: string;
   sourceId?: string;
@@ -372,6 +373,10 @@ export interface ThreadDependencies {
   connectedApps?: () => Promise<NonNullable<RuntimeContext['connectedApps']>>;
   localFiles?: boolean;
   computerUse?: boolean;
+  liveWindow?: (
+    turn: TurnRef,
+    signal: AbortSignal,
+  ) => Promise<NonNullable<RuntimeContext['liveWindow']>>;
   mcpServers?: () => Promise<NonNullable<RuntimeContext['mcpServers']>>;
   memoryContext?: () => Promise<RuntimeContext['memory']>;
   recall?: (
@@ -999,6 +1004,7 @@ export async function submitUserMessage(
     const thread = await lockThread(client);
     if (options.threadId !== undefined && options.threadId !== thread.id)
       throw httpError('This conversation has been reset. Reload it before continuing.');
+    options.live?.signal.throwIfAborted();
     const botId = options.botId ?? null;
     const session = botId ?? thread.id;
     if (
@@ -1014,14 +1020,18 @@ export async function submitUserMessage(
     if (options.clientMessageId) {
       const previous = (
         await client.query(
-          'SELECT id,owner_id,role,text,display_text,audio_caption,thread_id,turn_id,bot_id,attachments,reply_to_message_id,reply_quote,question_answer,card_choice,approval_answer,(SELECT a.id FROM approvals a WHERE a.execution_turn_id=messages.turn_id AND a.owner_id=messages.owner_id LIMIT 1) AS approval_id FROM messages WHERE id=$1',
-          [options.clientMessageId],
+          `SELECT id,owner_id,role,text,display_text,audio_caption,thread_id,turn_id,bot_id,attachments,reply_to_message_id,reply_quote,question_answer,card_choice,approval_answer,
+             (SELECT to_jsonb(u)->>'live_id' FROM turns u WHERE u.id=messages.turn_id AND u.owner_id=messages.owner_id) AS live_id,
+             (SELECT a.id FROM approvals a WHERE a.execution_turn_id=messages.turn_id AND a.owner_id=messages.owner_id LIMIT 1) AS approval_id
+           FROM messages WHERE id=$1 AND owner_id=$2`,
+          [options.clientMessageId, ownerId],
         )
       ).rows[0];
       if (previous) {
         if (
           previous.owner_id !== ownerId ||
           previous.role !== 'user' ||
+          (!options.approvalAnswer && (previous.live_id ?? null) !== (options.live?.id ?? null)) ||
           previous.thread_id !== thread.id ||
           (previous.bot_id ?? null) !== botId ||
           previous.text !== text ||
@@ -1143,6 +1153,7 @@ export async function submitUserMessage(
     const sessionId = question?.session_id ?? session;
     const coalesce =
       live &&
+      !options.live &&
       burstCoalesceMs > 0 &&
       !question &&
       !options.questionAnswer &&
@@ -1169,6 +1180,14 @@ export async function submitUserMessage(
         botId,
       ],
     );
+    if (options.live) {
+      options.live.signal.throwIfAborted();
+      await client.query('UPDATE turns SET live_id=$1 WHERE id=$2 AND owner_id=$3', [
+        options.live.id,
+        turnId,
+        ownerId,
+      ]);
+    }
     if (taskTarget) await taskTarget.record(turnId);
     if (live) {
       await confirmAction?.close(client, sessionId, turnId);
@@ -1187,6 +1206,7 @@ export async function submitUserMessage(
         await cardInteractions.supersedeSession(client, sessionId, turnId, 'superseded');
       }
     }
+    options.live?.signal.throwIfAborted();
     const prepared = (await options.prepareAttachments?.(client, thread.id)) ?? [];
     await client.query(
       "INSERT INTO messages(id,owner_id,role,text,display_text,thread_id,turn_id,attachments,reply_to_message_id,reply_quote,audio_caption,question_answer,card_choice,bot_id) VALUES($1,$2,'user',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
@@ -1265,6 +1285,7 @@ export async function cancelTurns(
   threadId: string,
   scope: {
     sessionId?: string;
+    liveId?: string;
     background?: boolean;
     botId?: string | null;
     all?: boolean;
@@ -1275,7 +1296,7 @@ export async function cancelTurns(
   actor: 'owner' | 'agent' = 'owner',
 ) {
   const capture = snapshotAnalytics(analytics);
-  if (scope.all || (!scope.sessionId && !scope.background && !scope.botId)) {
+  if (scope.all || (!scope.liveId && !scope.sessionId && !scope.background && !scope.botId)) {
     nextStop.abort();
     nextStop = new AbortController();
   }
@@ -1286,9 +1307,10 @@ export async function cancelTurns(
     scope.background ?? false,
     scope.botId ?? null,
     scope.all ?? false,
+    ...(scope.liveId ? [scope.liveId] : []),
   ];
   const scoped = (alias: string) =>
-    `($6 OR $3::uuid IS NOT NULL OR ${alias}bot_id IS NOT DISTINCT FROM $5::uuid)
+    `${scope.liveId ? `${alias}live_id=$7 AND ` : ''}($6 OR $3::uuid IS NOT NULL OR ${alias}bot_id IS NOT DISTINCT FROM $5::uuid)
      AND (NOT $4 OR ${alias}session_id NOT IN ($1,COALESCE($5::uuid,$1)))`;
   const candidates = await client.query<{ id: string; live: boolean }>(
     `SELECT u.id,u.status<>'waiting' OR NOT ${laterSupersedingTurnSql} AS live FROM turns u
@@ -1356,7 +1378,7 @@ export function abortTurns(ids: string[]) {
 
 export async function stopThread(
   analytics?: CaptureAnalytics,
-  scope: { botId?: string; all?: boolean } = {},
+  scope: { botId?: string; all?: boolean; liveId?: string } = {},
 ) {
   const capture = snapshotAnalytics(analytics);
   const cancelled = await cancellationTransaction(
@@ -2157,15 +2179,20 @@ async function takeQueuedMessages(turnId: string, sessionId: string, channel: st
   return transaction(async (client) => {
     const thread = await lockThread(client);
     const { rows } = await client.query(
-      `SELECT u.id,u.status,u.source,u.channel,u.message_id,u.prompt,to_jsonb(u)->>'task_id' AS task_id,(to_jsonb(u)->>'task_revision')::integer AS task_revision FROM turns u
+      `SELECT u.id,u.status,u.source,u.channel,u.message_id,u.prompt,to_jsonb(u)->>'live_id' AS live_id,to_jsonb(u)->>'task_id' AS task_id,(to_jsonb(u)->>'task_revision')::integer AS task_revision FROM turns u
        WHERE u.thread_id=$1 AND u.owner_id=$2 AND u.session_id=$4 AND (u.status='queued' OR u.id=$3)
        ORDER BY u.created_at,u.id FOR UPDATE OF u`,
       [thread.id, ownerId, turnId, sessionId],
     );
     if (!rows.some((row) => row.id === turnId && row.status === 'running')) throw turnStopped();
+    const liveId = rows.find((row) => row.id === turnId)!.live_id;
     const queued = rows.filter((row) => row.status === 'queued');
     const end = queued.findIndex(
-      (row) => !['user', 'task'].includes(row.source) || row.channel !== channel || !row.message_id,
+      (row) =>
+        row.live_id !== liveId ||
+        !['user', 'task'].includes(row.source) ||
+        row.channel !== channel ||
+        !row.message_id,
     );
     const taken = end < 0 ? queued : queued.slice(0, end);
     if (!taken.length) return [];
@@ -2193,16 +2220,25 @@ async function takeQueuedMessages(turnId: string, sessionId: string, channel: st
   }, pool);
 }
 
-async function hasQueuedMessages(sessionId: string, channel: string) {
-  const { rows } = await pool.query<{ source: string; channel: string; message_id: string | null }>(
-    `SELECT u.source,u.channel,u.message_id FROM turns u
+async function hasQueuedMessages(sessionId: string, channel: string, liveId?: string) {
+  const { rows } = await pool.query<{
+    source: string;
+    channel: string;
+    message_id: string | null;
+    live_id: string | null;
+  }>(
+    `SELECT u.source,u.channel,u.message_id,to_jsonb(u)->>'live_id' AS live_id FROM turns u
      WHERE u.owner_id=$1 AND u.session_id=$2 AND u.status='queued'
      ORDER BY u.created_at,u.id LIMIT 1`,
     [ownerId, sessionId],
   );
   const next = rows[0];
   return Boolean(
-    next && ['user', 'task'].includes(next.source) && next.channel === channel && next.message_id,
+    next &&
+    next.live_id === (liveId ?? null) &&
+    ['user', 'task'].includes(next.source) &&
+    next.channel === channel &&
+    next.message_id,
   );
 }
 
@@ -2590,7 +2626,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
   };
   const ensureCurrent = () => current(async () => {});
   const intentLine =
-    dependencies.activityLine && !turn.background && providerChannel === 'web'
+    dependencies.activityLine && !turn.live_id && !turn.background && providerChannel === 'web'
       ? dependencies.activityLine
       : undefined;
   const intentFailed = (error: unknown) => {
@@ -3117,6 +3153,9 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
               ).rowCount,
             )));
     if (routeError) throw routeError;
+    if (turn.live_id && !dependencies.liveWindow)
+      throw new Error('This live session is unavailable.');
+    const liveWindow = turn.live_id ? await dependencies.liveWindow!(ref, signal) : undefined;
     const result = await dependencies.runTurn({
       threadId,
       turnId,
@@ -3129,6 +3168,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       ...(routed ? { model: routed.selection } : {}),
       channel: String(turn.channel).split(':')[0],
       ...loaded.context,
+      ...(liveWindow ? { liveWindow, computerUse: true } : {}),
       speech,
       ...(proactivity ? { proactivity } : {}),
       taskContext,
@@ -3347,7 +3387,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           ? undefined
           : async () =>
               !(await Promise.resolve(dependencies.spendingLimit?.()).catch(() => true)) &&
-              hasQueuedMessages(turn.session_id, turn.channel),
+              hasQueuedMessages(turn.session_id, turn.channel, turn.live_id),
       currentLanguage:
         turn.background && ownerTask
           ? () =>

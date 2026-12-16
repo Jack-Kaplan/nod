@@ -15,7 +15,7 @@ import { registerCompression } from './compression.ts';
 import type { PoolClient } from 'pg';
 import type { createAccountSession } from './account.ts';
 import type { SpeechService } from './speech.ts';
-import { messageInput, registerAudioMessages } from './audio-messages.ts';
+import { liveMessage, messageInput, registerAudioMessages } from './audio-messages.ts';
 import { messageTooLongError } from '../shared/message-limits.ts';
 import type { ServerResponse } from 'node:http';
 import { z } from 'zod';
@@ -295,6 +295,10 @@ export interface AppDependencies {
   speech?: SpeechService;
   attributeAudioUsage?: (client: PoolClient, ids: string[], turnId: string) => Promise<void>;
   submitMessage?: typeof submitUserMessage;
+  liveIntake?: (
+    id: string,
+    input: { botId?: string; threadId?: string; clientMessageId?: string },
+  ) => { id: string; signal: AbortSignal };
   reactToMessage?: (
     messageId: string,
     reaction: MessageReaction | null,
@@ -1081,6 +1085,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
             value.attachmentIds.length === 0),
       )
       .parse(request.body);
+    const live = liveMessage(dependencies, input);
     const clientMessageId = input.clientMessageId ?? randomUUID();
     if (
       input.text.trim().toLowerCase() === '/clear' &&
@@ -1130,6 +1135,7 @@ export async function createApp(dependencies: AppDependencies = {}) {
       ),
       {
         channel: 'web',
+        ...(live ? { live, skipConfirmation: true } : {}),
         displayText: input.displayText,
         replyToMessageId: input.replyToMessageId,
         replyQuote: input.replyQuote,

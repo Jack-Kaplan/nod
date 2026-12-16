@@ -98,9 +98,14 @@ export async function initializeDatabase() {
     CREATE INDEX IF NOT EXISTS turns_withdrawn_message ON turns(message_id) WHERE withdrawn;
     CREATE INDEX IF NOT EXISTS turns_reaction_message ON turns(owner_id,message_id) WHERE starts_with(source_id,'reaction-reply:');
     ALTER TABLE turns ADD COLUMN IF NOT EXISTS bot_id uuid;
+    ALTER TABLE turns ADD COLUMN IF NOT EXISTS live_id uuid;
+    CREATE INDEX IF NOT EXISTS turns_live ON turns(owner_id,live_id) WHERE live_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS turns_session_bot ON turns(session_id) WHERE bot_id IS NOT NULL;
     CREATE OR REPLACE FUNCTION turns_session() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
       NEW.session_id := COALESCE(NEW.session_id, CASE WHEN NEW.background THEN NEW.id ELSE NEW.thread_id END);
+      IF NEW.source='resume' AND NEW.parent_turn_id IS NOT NULL THEN
+        NEW.live_id := (SELECT p.live_id FROM turns p WHERE p.id=NEW.parent_turn_id AND p.owner_id=NEW.owner_id AND p.thread_id=NEW.thread_id);
+      END IF;
       IF NEW.bot_id IS NULL AND to_regclass('bots') IS NOT NULL THEN
         NEW.bot_id := COALESCE(
           (SELECT p.bot_id FROM turns p WHERE p.id=NEW.parent_turn_id AND p.owner_id=NEW.owner_id),

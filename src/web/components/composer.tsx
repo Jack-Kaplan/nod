@@ -27,6 +27,7 @@ import {
 import type { Artifact, Message } from '../../shared/contracts';
 import { fileBytes } from '../../shared/files';
 import { messageTextLimit, messageTooLongError } from '../../shared/message-limits';
+import { liveDesktop } from '../lib/desktop';
 import { api, errorMessage } from '../lib/api';
 import { isEditingTarget, shortcutLabel } from '../lib/navigation';
 import { Tooltip } from './tooltip';
@@ -78,6 +79,7 @@ export type ComposerSendResult =
 interface ComposerProps {
   active?: boolean;
   name?: string;
+  botId?: string;
   placeholder?: string;
   draftKey?: string;
   privateReply?: boolean;
@@ -108,6 +110,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   {
     active = true,
     name = 'Nod',
+    botId,
     placeholder: emptyPlaceholder,
     ready: readyProp,
     allowClearWithoutModel = false,
@@ -1224,6 +1227,35 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         </span>
         <div className="composer-tools">
           <div className="composer-left">
+            {liveDesktop()?.openLive && !privateReply && !hasRecording && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                title={`Use a window with ${name}`}
+                shortcut={mac ? '⌘⇧L' : 'Ctrl+Shift+L'}
+                onClick={() =>
+                  void liveDesktop()
+                    ?.openLive?.(botId)
+                    .catch((error) => setError(errorMessage(error)))
+                }
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="3" width="20" height="15" rx="3" />
+                  <path d="M9 10l4 12 2-5 5-2z" fill="var(--surface)" />
+                </svg>
+                Live
+              </Button>
+            )}
             {active && hasRecording && (
               <VoiceRecorder
                 recorder={recorder}

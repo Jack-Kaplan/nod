@@ -587,6 +587,18 @@ export function firstInstruction(
   imageAnalysis?: string,
   compact = false,
 ) {
+  if (context.liveWindow) {
+    const { view } = context.liveWindow;
+    const request = {
+      bot: context.bot,
+      rules: context.rules,
+      recentConversation: context.history
+        .slice(-8)
+        .map(({ role, text }) => ({ role, text: text.slice(0, 2000) })),
+      currentInstruction: context.prompt,
+    };
+    return `Request data (JSON):\n${JSON.stringify(request)}\n${untrustedBlock('selected window', JSON.stringify(view))}`;
+  }
   const parts = requestParts(context, resumed, omittedImages, imageAnalysis);
   const format =
     context.scheduledRun || resumed || compact

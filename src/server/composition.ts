@@ -227,6 +227,7 @@ import {
   runningTurnFence,
   startThreadWorkers,
   stopSignal,
+  stopThread,
   stopThreadWorkers,
   sweepTurns,
   turnStreamedReply,
@@ -3059,6 +3060,7 @@ async function initializeApplication(
       },
       localFiles: localFiles.available,
       computerUse: computerUse.available,
+      liveWindow: computerUse.liveWindow,
       integration: async (turn, action, args, options) => {
         if (action === 'CONNECTED_HTTP') args = structuredClone(args);
         if (isComputerAction(action)) {
@@ -3386,6 +3388,7 @@ async function initializeApplication(
     admission,
     artifacts,
     submitMessage: userMessages.submit,
+    liveIntake: computerUse.liveIntake,
     reactToMessage,
     speech,
     attributeAudioUsage: ledger.attributeMediaUsage,
@@ -3478,7 +3481,7 @@ async function initializeApplication(
   adapters.integrationBrowser?.registerRoutes(app);
   integrations.registerRoutes(app);
   localFiles.registerRoutes(app);
-  computerUse.registerRoutes(app);
+  computerUse.registerRoutes(app, (scope) => stopThread(captureAnalytics, scope));
   personal.registerRoutes(app);
   scheduleIdeas.registerRoutes(app);
   phoneOffer.registerRoutes(app);

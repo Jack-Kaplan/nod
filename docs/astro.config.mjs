@@ -118,7 +118,7 @@ export default defineConfig({
         section('Contribute', 'contribute'),
       ],
       plugins: [
-        starlightLinksValidator(),
+        starlightLinksValidator({ exclude: [`${base}live/`] }),
         starlightLlmsTxt({
           projectName: 'Nod',
           description:

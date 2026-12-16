@@ -170,6 +170,10 @@ export const approvalCases = inParts(
     const ids: string[] = [];
     const asked = new Set<string>();
     const desktopSteps: string[] = [];
+    const spokenEdit = 'Replace the title with First light.';
+    let titleValue = 'Draft';
+    const liveTools = new Map<string, AgentSessionOptions>();
+    let liveCall: ((options: AgentSessionOptions) => Promise<void>) | undefined;
     const cleared = new Set<string>();
     const ownerWords: string[] = [];
     let decisionsEnabled = true;
@@ -488,6 +492,10 @@ export const approvalCases = inParts(
               async prompt(text) {
                 const firstStep = step++ === 0;
                 if (firstStep) prompts.set(options.turnId, text);
+                if (options.restricted && options.ephemeral) {
+                  liveTools.set(options.turnId, options);
+                  if (liveCall) return liveCall(options);
+                }
                 const tool = (name: string) => options.tools.find((item) => item.name === name)!;
                 if (
                   repeatAfterConfirm &&
@@ -677,15 +685,23 @@ export const approvalCases = inParts(
             const tree = {
               role: 'window',
               name: 'Notes',
-              children: [{ role: 'button', name: 'Delete', ref_id: '@snotes01:e7' }],
+              children: [
+                { role: 'button', name: 'Delete', ref_id: '@snotes01:e7' },
+                { role: 'textfield', name: 'Title', value: titleValue, ref_id: '@snotes01:e8' },
+              ],
             };
-            if (input.op === 'snapshot') return { tree: input.ref ? tree.children[0] : tree };
+            if (input.op === 'snapshot')
+              return {
+                tree: input.ref ? tree.children.find((item) => item.ref_id === input.ref) : tree,
+              };
             if (input.op === 'inspect')
               return {
                 tree,
                 context: JSON.stringify(tree),
                 state: createHash('sha256').update(JSON.stringify(tree)).digest('hex'),
               };
+            if (input.op === 'set_value' && input.ref === '@snotes01:e8')
+              titleValue = String(input.text);
             desktopSteps.push(input.op);
             return { disposition: { delivery: 'delivered_verified' } };
           },
@@ -842,6 +858,8 @@ export const approvalCases = inParts(
         ],
         speech: {
           id: 'fixture',
+          transcriptionConfigured: true,
+          transcribe: async () => spokenEdit,
           configured: false,
           synthesize: async () => ({
             bytes: Buffer.alloc(0),
@@ -7488,6 +7506,208 @@ export const approvalCases = inParts(
           assert.deepEqual(desktopSteps, ['press']);
           const disabled = await request('PATCH', '/api/computer-use', { enabled: false });
           assert.equal(disabled.json().enabled, false);
+        },
+      );
+      await inPart(
+        'live sessions bind the selected bot, window, mode and approval to the active panel',
+        async () => {
+          desktopSteps.length = 0;
+          const panelId = randomUUID();
+          const state = (await request('GET', '/api/state')).json<AppState>();
+          const threadId = state.threadId;
+          const bot = (await request('POST', '/api/bots', { name: 'Window helper' })).json();
+          assert.ok(bot.id);
+          const config = {
+            threadId,
+            botId: bot.id,
+            panelId,
+            pid: 41,
+            bundle: 'com.apple.TextEdit',
+            window: 'w-41',
+            mode: 'guide',
+            pictures: false,
+            pace: 'fast',
+          };
+          const live = (name: string, data: Record<string, unknown>) =>
+            request('POST', '/api/computer-use/live/' + name, data);
+          const start = () => live('start', config);
+          assert.equal((await start()).statusCode, 403);
+          await request('PATCH', '/api/computer-use', { enabled: true });
+          assert.equal((await live('start', { ...config, window: 'another' })).statusCode, 409);
+          assert.equal(
+            (await live('start', { ...config, threadId: randomUUID() })).statusCode,
+            409,
+          );
+          const started = await start();
+          assert.equal(started.statusCode, 200, started.body);
+          let liveId = started.json().id;
+          assert.equal((await start()).statusCode, 409);
+          const send = (text: string, other: Record<string, unknown> = {}) =>
+            request('POST', '/api/messages', {
+              threadId,
+              botId: bot.id,
+              liveId,
+              clientMessageId: randomUUID(),
+              text,
+              ...other,
+            });
+          assert.equal((await send('Wrong chat', { botId: undefined })).statusCode, 409);
+          assert.equal((await send('Wrong session', { liveId: randomUUID() })).statusCode, 409);
+          const ref = '@snotes01:e7';
+          const guide = 'Show the delete button in this window.';
+          batches.set(guide, {
+            subagents: false,
+            sequential: true,
+            calls: [{ tool: 'computer', action: 'point', args: { ref } }],
+          });
+          const first = await send(guide);
+          assert.equal(first.statusCode, 200, first.body);
+          const id = first.json().turnId;
+          await waitFor(id, 'succeeded');
+          assert.equal(liveTools.get(id)?.sessionId, bot.id);
+          assert.deepEqual(
+            liveTools.get(id)?.tools.map((tool) => tool.name),
+            ['computer'],
+          );
+          assert.deepEqual(desktopSteps, ['point']);
+          assert.equal((await approvalsFor(id)).length, 0);
+          await live('stop', { panelId });
+          assert.equal((await send(guide)).statusCode, 409);
+          config.mode = 'act';
+          liveId = (await start()).json().id;
+          const remove = 'Press Delete in this window.';
+          batches.set(remove, {
+            subagents: false,
+            sequential: true,
+            calls: [{ tool: 'computer', action: 'press', args: { ref } }],
+          });
+          const action = (await send(remove)).json();
+          await waitFor(action.turnId, 'waiting');
+          const [approval] = await approvalsFor(action.turnId);
+          assert.equal(approval.status, 'pending');
+          assert.equal((await live('pulse', { id: liveId })).json().waiting, 'approval');
+          assert.deepEqual(desktopSteps, ['point']);
+          const accept = () =>
+            request('POST', '/api/messages', {
+              text: 'Yes',
+              botId: bot.id,
+              clientMessageId: randomUUID(),
+              replyToMessageId: approval.confirmation_message_id,
+              approvalAnswer: { approvalId: approval.id, approved: true },
+            });
+          const resume = await accept();
+          assert.equal(resume.statusCode, 200, resume.body);
+          await waitFor(resume.json().turnId, 'succeeded');
+          assert.ok(liveTools.has(resume.json().turnId));
+          assert.equal((await accept()).statusCode, 409);
+          assert.deepEqual(desktopSteps, ['point', 'press']);
+          const blocked = (await send(remove)).json();
+          await waitFor(blocked.turnId, 'waiting');
+          const [pending] = await approvalsFor(blocked.turnId);
+          await live('stop', { panelId });
+          assert.equal((await live('pulse', { id: liveId })).statusCode, 409);
+          const late = await request('POST', '/api/messages', {
+            botId: bot.id,
+            text: 'Yes',
+            replyToMessageId: pending.confirmation_message_id,
+            approvalAnswer: { approvalId: pending.id, approved: true },
+          });
+          assert.equal(late.statusCode, 409);
+          assert.deepEqual(desktopSteps, ['point', 'press']);
+          liveId = (await start()).json().id;
+          asked.add(spokenEdit);
+          liveCall = async (options) => {
+            const result = await options.tools[0]!.execute({
+              action: 'set_value',
+              ref: '@snotes01:e8',
+              text: 'First light',
+            });
+            results.set(options.turnId, result);
+            options.onEvent({ type: 'final', text: 'The title has changed.' });
+          };
+          const clientMessageId = randomUUID();
+          const message = JSON.stringify({ clientMessageId, threadId, botId: bot.id, liveId });
+          const recording = () =>
+            application.app.inject({
+              method: 'POST',
+              url: '/api/messages/audio',
+              headers: { ...headers, 'content-type': 'multipart/form-data; boundary=clip' },
+              payload: Buffer.from(
+                `--clip\r\nContent-Disposition: form-data; name="message"\r\n\r\n${message}\r\n--clip\r\nContent-Disposition: form-data; name="file"; filename="test.webm"\r\nContent-Type: audio/webm\r\n\r\nsynthetic\r\n--clip--\r\n`,
+              ),
+            });
+          const audio = await recording();
+          assert.equal(audio.statusCode, 200, audio.body);
+          const edit = audio.json().turnId;
+          await waitFor(edit, 'succeeded');
+          liveCall = undefined;
+          assert.equal((await recording()).json().turnId, edit);
+          assert.deepEqual(desktopSteps, ['point', 'press', 'set_value']);
+          assert.match(JSON.stringify(results.get(edit)), /First light/);
+          assert.equal(liveTools.get(edit)?.sessionId, bot.id);
+          assert.deepEqual(
+            (
+              await pool.query(
+                'SELECT text,attachments FROM messages WHERE id=$1 AND owner_id=$2',
+                [clientMessageId, ownerId],
+              )
+            ).rows,
+            [{ text: spokenEdit, attachments: [] }],
+          );
+          assert.equal(
+            (await live('pulse', { id: liveId })).json().reply,
+            'The title has changed.',
+          );
+          assert.equal(
+            (await send(spokenEdit, { clientMessageId, liveId: undefined })).statusCode,
+            409,
+          );
+          let ready!: () => void;
+          let release!: () => void;
+          const entered = new Promise<void>((resolve) => {
+            ready = resolve;
+          });
+          const next = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          const original = 'Replace the title with Noon.';
+          const correction = 'Wait. Leave the title alone.';
+          asked.add(original);
+          const heard: string[] = [];
+          liveCall = async (options) => {
+            ready();
+            await next;
+            await options.tools[0]!.execute({
+              action: 'set_value',
+              ref: '@snotes01:e8',
+              text: 'Noon',
+            }).catch(() => {});
+            heard.push(...((await options.nextMessages?.()) ?? []).map((m) => m.text));
+            options.onEvent({ type: 'final', text: 'I stopped.' });
+          };
+          const changing = (await send(original)).json().turnId;
+          try {
+            await Promise.race([
+              entered,
+              delay(4000).then(() => assert.fail('The bot did not start the edit.')),
+            ]);
+            const change = await send(correction);
+            assert.equal(change.statusCode, 200, change.body);
+            const separate = await send('Ordinary chat message.', { liveId: undefined });
+            assert.equal(separate.statusCode, 200, separate.body);
+          } finally {
+            release();
+          }
+          await waitFor(changing, 'succeeded');
+          liveCall = undefined;
+          assert.equal(heard.length, 1);
+          assert.ok(heard[0]?.includes(correction));
+          assert.equal(titleValue, 'First light');
+          assert.deepEqual(desktopSteps, ['point', 'press', 'set_value']);
+          assert.equal((await live('pulse', { id: liveId })).json().reply, 'I stopped.');
+          await request('PATCH', '/api/computer-use', { enabled: false });
+          assert.equal((await send(guide)).statusCode, 409);
+          await request('DELETE', '/api/bots/' + bot.id);
         },
       );
       section = 3;

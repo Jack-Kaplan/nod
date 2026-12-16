@@ -55,6 +55,10 @@ ipcRenderer.on('nod:feedback:open', () => {
 });
 
 const remote = process.argv.includes('--nod-remote');
+const argument = (prefix) =>
+  process.argv.find((value) => value.startsWith(prefix))?.slice(prefix.length);
+const panelId = argument('--nod-live=');
+const botId = argument('--nod-live-bot=');
 const localRuntime = remote
   ? undefined
   : {
@@ -80,6 +84,22 @@ contextBridge.exposeInMainWorld('nodDesktop', {
   ...(localRuntime
     ? {
         localRuntime,
+        openLive: (botId) => invoke('nod:live:open', botId),
+        ...(uuid.test(panelId)
+          ? {
+              livePanel: {
+                panelId,
+                botId,
+                showChat: (id, settings) => invoke('nod:live:chat', id, settings),
+                voiceShortcut: (enabled) => invoke('nod:live:voice', enabled),
+                onRecord: (listener) => {
+                  const receive = () => listener();
+                  ipcRenderer.on('nod:live:record', receive);
+                  return () => ipcRenderer.removeListener('nod:live:record', receive);
+                },
+              },
+            }
+          : {}),
         status: localRuntime.status,
         prepare: localRuntime.prepare,
         onStatus: localRuntime.subscribeStatus,

@@ -1187,6 +1187,34 @@ export function connectedTools(
   });
 }
 
+function liveComputer({ mode, pictures }: NonNullable<RuntimeContext['liveWindow']>) {
+  const actions = ['snapshot', 'find', 'point', 'watch'];
+  if (pictures) actions.push('screenshot');
+  if (mode === 'act') actions.push('press', 'type', 'set_value', 'select', 'key');
+  return defineTool(
+    'computer',
+    [
+      'Use the selected window only. Use a ref from the current view. point {ref} highlights a control without input. snapshot {ref?} reads the window or a subtree. find {text?,role?} locates controls. watch {} waits up to five seconds for a change.',
+      pictures ? 'screenshot {} reads an image of this window.' : '',
+      mode === 'act'
+        ? 'press {ref} clicks. type {ref,text} enters text. set_value {ref,text} replaces text. select {ref,option} chooses an option. key {keys} sends a shortcut. Changes return a fresh view when available. Never repeat a change to get the view.'
+        : '',
+    ].join(' '),
+    Type.Object(
+      {
+        action: literals(actions),
+        ref: Type.Optional(Type.String()),
+        text: Type.Optional(Type.String()),
+        role: Type.Optional(Type.String()),
+        keys: Type.Optional(Type.String()),
+        option: Type.Optional(Type.String()),
+      },
+      { additionalProperties: false },
+    ),
+    true,
+  );
+}
+
 export function nodTools(
   turn: Turn,
   skills?: SkillLibrary,
@@ -1869,30 +1897,50 @@ export function nodTools(
       : []),
     ...(context.computerUse && !turn.execution.parentRunId
       ? [
-          bind(toolDefinitions.computer, async ({ action, ...args }) => {
-            const result = await context.integration(
-              `COMPUTER_${action.toUpperCase()}`,
-              args,
-              signal,
-            );
-            signal.throwIfAborted();
-            if (
-              result &&
-              typeof result === 'object' &&
-              typeof (result as { image?: unknown }).image === 'string'
-            )
-              return {
-                content: [
-                  {
-                    type: 'image',
-                    data: (result as { image: string }).image,
-                    mimeType: 'image/png',
-                  },
-                ],
-                details: {},
-              };
-            return confirm(result);
-          }),
+          bind(
+            context.liveWindow ? liveComputer(context.liveWindow) : toolDefinitions.computer,
+            async ({ action, ...args }) => {
+              const result = await context.integration(
+                `COMPUTER_${action.toUpperCase()}`,
+                args,
+                signal,
+              );
+              signal.throwIfAborted();
+              if (
+                result &&
+                typeof result === 'object' &&
+                typeof (result as { image?: unknown }).image === 'string'
+              )
+                return {
+                  content: [
+                    {
+                      type: 'image',
+                      data: (result as { image: string }).image,
+                      mimeType: 'image/png',
+                    },
+                  ],
+                  details: {},
+                };
+              if (
+                context.liveWindow &&
+                result &&
+                typeof result === 'object' &&
+                'done' in result &&
+                result.done === true
+              ) {
+                const view = await context
+                  .integration('COMPUTER_SNAPSHOT', {}, signal)
+                  .catch((error: unknown) => {
+                    signal.throwIfAborted();
+                    return {
+                      error: `The input ran. Nod could not read the result. ${error instanceof Error ? error.message : String(error)}`,
+                    };
+                  });
+                return { ...result, view };
+              }
+              return confirm(result);
+            },
+          ),
         ]
       : []),
     bind(toolDefinitions.apps, async (p) => {

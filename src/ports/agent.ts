@@ -131,6 +131,11 @@ export interface RuntimeContext {
   connectedApps?: ConnectedApp[];
   localFiles?: boolean;
   computerUse?: boolean;
+  liveWindow?: {
+    mode: 'guide' | 'act';
+    pictures: boolean;
+    view: { window: string; tree: string };
+  };
   computerUseOff?: boolean;
   mcpServers?: ConnectedMcpServer[];
   currentMessageId?: string;

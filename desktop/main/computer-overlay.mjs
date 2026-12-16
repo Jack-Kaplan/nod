@@ -76,6 +76,46 @@ function overlayWindow(options) {
 }
 
 export function createComputerOverlay({ onStop, focusSelf }) {
+  let marker;
+  let markerReady;
+  let markerTimer;
+  let markerVersion = 0;
+  function clearPoint() {
+    markerVersion++;
+    clearTimeout(markerTimer);
+    marker?.hide();
+  }
+  async function point(rect, duration) {
+    if (wayland)
+      throw new Error('ACTION_NOT_SUPPORTED: This Wayland desktop cannot place a highlight.');
+    clearPoint();
+    const version = markerVersion;
+    if (!marker) {
+      marker = overlayWindow({ width: 100, height: 100 });
+      marker.setIgnoreMouseEvents(true);
+      markerReady = marker.loadURL(
+        page(`<!doctype html><style>
+      html{background:transparent;overflow:hidden}
+      body{position:fixed;inset:5px;margin:0;border:3px solid #ec266a;border-radius:12px;
+      box-shadow:0 0 0 2px white,inset 0 0 0 1px white,0 0 8px #da275f88;background:#ff458114}
+      body:after{content:"";position:absolute;right:-5px;top:-5px;width:9px;height:9px;border-radius:50%;background:#ec266a;border:2px solid white}
+      </style><body></body>`),
+      );
+    }
+    await markerReady;
+    if (version !== markerVersion) return;
+    const rounded = {
+      x: Math.round(rect.x),
+      y: Math.round(rect.y),
+      width: Math.ceil(rect.width),
+      height: Math.ceil(rect.height),
+    };
+    const { x, y, width, height } =
+      process.platform === 'win32' ? screen.screenToDipRect(null, rounded) : rounded;
+    marker.setBounds({ x: x - 10, y: y - 10, width: width + 20, height: height + 20 });
+    marker.showInactive();
+    markerTimer = setTimeout(clearPoint, duration);
+  }
   let glow;
   let pill;
   let ready;
@@ -178,6 +218,8 @@ export function createComputerOverlay({ onStop, focusSelf }) {
 
   return {
     ownPid: process.pid,
+    point,
+    clearPoint,
     show: (state) => void show(state),
     hide,
     focusSelf,
@@ -199,6 +241,8 @@ export function createComputerOverlay({ onStop, focusSelf }) {
     },
     destroy() {
       hide();
+      clearPoint();
+      marker?.destroy();
       glow?.destroy();
       pill?.destroy();
     },

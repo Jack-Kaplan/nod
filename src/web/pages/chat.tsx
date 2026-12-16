@@ -3482,6 +3482,7 @@ export function Chat({
               key={`${ownerId}.${threadId}.${chat?.id ?? ''}`}
               active={visible}
               name={chat?.name ?? 'Nod'}
+              botId={chat?.id}
               placeholder={chat ? `Message ${chat.name}` : undefined}
               ref={composer}
               draftKey={`nod.chat-draft.${ownerId}.${threadId}${chat ? `.${chat.id}` : ''}`}

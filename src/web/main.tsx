@@ -1,7 +1,8 @@
 import { accessReady } from './bootstrap';
 import { configureAnalytics } from './lib/analytics';
 import { sessionStore } from './lib/session';
-import { StrictMode } from 'react';
+import { lazy, StrictMode, Suspense } from 'react';
+import { liveDesktop } from './lib/desktop';
 import { createRoot } from 'react-dom/client';
 import { App, loadWorkspace } from './app';
 import { AppRoot } from './components/app-boundary';
@@ -54,13 +55,31 @@ function updateAnalytics() {
   configureAnalytics(needsSurveys ? { ...next, surveys: false } : next);
   if (next?.enabled && !loading && (!client || needsSurveys)) void loadAnalytics();
 }
-sessionStore.subscribe(updateAnalytics);
-updateAnalytics();
+const panel = liveDesktop()?.livePanel;
+const LivePanel = lazy(() => import('./pages/live'));
+if (!panel) {
+  sessionStore.subscribe(updateAnalytics);
+  updateAnalytics();
+}
 
 void accessReady.finally(() =>
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <AppRoot>{(sessionState) => <App sessionState={sessionState} />}</AppRoot>
+      <AppRoot>
+        {(sessionState) =>
+          panel ? (
+            <Suspense>
+              {sessionState.session?.user ? (
+                <LivePanel panel={panel} />
+              ) : (
+                <p>{sessionState.error || 'Opening Nod Live…'}</p>
+              )}
+            </Suspense>
+          ) : (
+            <App sessionState={sessionState} />
+          )
+        }
+      </AppRoot>
     </StrictMode>,
   ),
 );

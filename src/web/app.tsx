@@ -247,6 +247,7 @@ function AuthenticatedApp({
       openPage(destination);
     }
     return subscribeDesktopNavigation((path) => {
+      if (!onboarding && botIdOf(path)) return navigate(path);
       const destination = appPagePath(path);
       if (!destination) return;
       if (onboarding) {

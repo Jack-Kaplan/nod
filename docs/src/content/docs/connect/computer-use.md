@@ -21,6 +21,23 @@ Windows needs no permission. On Linux, the desktop's accessibility service must 
 
 Turning computer use off stops it at once and forgets every app Nod opened.
 
+## Nod Live
+
+[Try the interactive demo](/live/) with a sample window. The demo runs in your browser.
+
+In the local desktop app, you can work with one bot in one open window. Turn on computer use and connect a model first.
+
+1. Select **Live** in a chat, or press Cmd+Shift+L on Mac or Ctrl+Shift+L on Windows or Linux. If the shortcut is in use, use the chat button.
+2. Select Nod or one of your bots. Select the app and a visible window. Move the panel so that you can see the controls.
+3. Select **Guide me** to let the bot read and point. You make the changes. In **Act for me**, the bot can also use controls and enter text. The [trust check](/trust/approvals/) still applies to each change. Review requests for approval in the bot's chat.
+4. To let the bot take pictures of this window, select **Allow window pictures**. This is off at the start. Check the window for private content first.
+5. Type a request and press Enter. For voice, set up transcription first. Select the microphone to record. Select it again to send. In an active session, you can turn on the voice shortcut. Press Cmd+Shift+Space on Mac or Ctrl+Shift+Space on Windows or Linux to start recording from another app. Press it again to send. Stop or close the panel to turn off the shortcut. The audio goes to your transcription provider. Nod saves the transcript in chat and does not attach an audio file.
+6. Send a new instruction to change direction. Select **Pause and take over** to cancel the current work and keep your selection. If you start recording while the bot works, Nod pauses first. Send a new instruction to start work again. To end the session, select **Stop**, close the panel, or use the same shortcut again. With the panel in focus, you can also press Escape twice. Stop cannot undo input that already reached the app.
+
+Nod reads the window when your bot starts work. The bot can check for a change or point to a control. In Act mode, Nod reads the window again after input. A highlight before input gives you time to follow the bot. You can turn it off for faster input. Some controls have no location information. A highlight can also appear behind or over another window.
+
+Only the selected bot can use this session. Live work has no tools for other apps, files, or the sandbox. Window text goes to your model provider. There is no continuous screen or microphone recording. The session ends if the panel loses contact for 12 seconds. Start a new session to change the bot, window or mode. After Stop, Nod returns to Guide mode and turns pictures off.
+
 ## Start with a request
 
 Tell Nod which app to use and what to do:
@@ -89,7 +106,7 @@ The checks and refusals on Windows and Linux are the same as on macOS. What diff
 
 - **App IDs.** Nod names apps by their program name on Windows, such as `notepad.exe`, and by their desktop ID on Linux, such as `org.gnome.TextEditor`. On Linux it opens only installed desktop apps, never a command, a terminal, or a system, settings or file manager app; an app that's already open is checked only against Nod's list. On Windows it starts only windowed programs, never a command-line tool.
 - **Windows:** Nod can read but not operate an app that runs as administrator.
-- **Linux on Wayland:** Nod can't bring a window to the front, so steps that need it don't run, and it shows only the pill, without the glow. The Ctrl+Alt+Shift+Esc shortcut may not work there; select **Stop** on the pill instead.
+- **Linux on Wayland:** Nod Live cannot show a highlight. Turn off **Highlight controls before input** to use Act mode. Nod can't bring a window to the front, so steps that need it don't run, and it shows only the pill, without the glow. The Ctrl+Alt+Shift+Esc shortcut may not work there; select **Stop** on the pill instead.
 - **Linux Flatpak:** computer use doesn't work in the Flatpak app yet. agent-desktop identifies the desktop's accessibility service through the host's process list, which the Flatpak sandbox hides, so it can't reach other apps ([agent-desktop issue #593](https://github.com/vercel-labs/agent-desktop/issues/593)). Settings shows this when you turn computer use on.
 
 ## Keep Nod out of an app

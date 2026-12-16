@@ -97,6 +97,14 @@ type DesktopAppOpening = {
 type DesktopWindow = Window & {
   nodDesktop?: {
     protocolVersion?: number;
+    openLive?(botId?: string): Promise<void>;
+    livePanel?: {
+      panelId: string;
+      botId?: string;
+      showChat(botId?: string, settings?: 'models' | 'voice' | 'computer-use'): Promise<void>;
+      voiceShortcut(enabled: boolean): Promise<boolean>;
+      onRecord(listener: () => void): () => void;
+    };
     mode?: 'local' | 'remote';
     localRuntime?: LocalRuntime;
     remote?: boolean;
@@ -147,6 +155,10 @@ type DesktopWindow = Window & {
     setChatReadCursor?(ownerId: string, threadId: string, cursor: ChatReadCursor): Promise<void>;
   };
 };
+
+export function liveDesktop() {
+  return typeof window === 'undefined' ? undefined : (window as DesktopWindow).nodDesktop;
+}
 
 export function desktopRendererReady() {
   void (window as DesktopWindow).nodDesktop?.ready?.();

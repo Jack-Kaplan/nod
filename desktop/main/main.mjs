@@ -4,6 +4,7 @@ import {
   BrowserWindow,
   clipboard,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   nativeImage,
@@ -165,6 +166,7 @@ const systemAwake =
     : undefined;
 const computerOverlay = createComputerOverlay({
   onStop: () => {
+    livePanel?.destroy();
     void computerHelper.cancel();
     void engineRequest('/api/thread/stop', {
       method: 'POST',
@@ -172,7 +174,7 @@ const computerOverlay = createComputerOverlay({
       body: JSON.stringify({ all: true }),
     }).catch(() => {});
   },
-  focusSelf: () => showEngine(),
+  focusSelf: () => (livePanel && !livePanel.isDestroyed() ? livePanel.focus() : showEngine()),
 });
 const computerHelper = createComputerHelper({
   presence: computerOverlay,
@@ -360,6 +362,7 @@ const startupFeedback = createStartupFeedbackClient({
   },
 });
 const engineWindows = new Set();
+let livePanel;
 const overlayWindows = new WeakSet();
 const zoomStates = new WeakMap();
 let lastZoomWindow;
@@ -1575,6 +1578,100 @@ function showSettings(section = 'general', loading = false) {
   return setupWindowLoaded;
 }
 
+const liveShortcut = 'CommandOrControl+Shift+L';
+const voiceShortcut = 'CommandOrControl+Shift+Space';
+function liveVoice(enabled) {
+  globalShortcut.unregister(voiceShortcut);
+  if (!enabled) return false;
+  let last = 0;
+  const ok = globalShortcut.register(voiceShortcut, () => {
+    const time = Date.now();
+    const held = time - last < 600;
+    last = time;
+    if (!held && livePanel?.isVisible() && !livePanel.webContents.isLoadingMainFrame())
+      livePanel.webContents.send('nod:live:record');
+  });
+  if (!ok) throw new Error('The voice shortcut is in use. Use the microphone button.');
+  return true;
+}
+function closeLive() {
+  globalShortcut.unregister(liveShortcut);
+  livePanel?.destroy();
+}
+function toggleLive() {
+  if (livePanel) livePanel.destroy();
+  else if (engineReady && engineBound && !remoteConnection && onboardingCompleted && !quitting)
+    void openLivePanel().catch((error) => void writeDiagnostic(error.message).catch(() => {}));
+}
+
+async function openLivePanel(botId) {
+  if (quitting || !engineReady || !engineBound || remoteConnection || !onboardingCompleted)
+    throw new Error('Nod Live needs a local desktop session.');
+  if (livePanel && !livePanel.isDestroyed()) {
+    livePanel.show();
+    livePanel.focus();
+    return;
+  }
+  const panelId = randomUUID();
+  const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+  const width = Math.min(394, area.width);
+  const height = Math.min(518, area.height);
+  const panel = new BrowserWindow({
+    title: 'Nod Live',
+    width,
+    height,
+    minWidth: Math.min(340, width),
+    minHeight: Math.min(280, height),
+    x: area.x + Math.max(0, area.width - width - 20),
+    y: area.y + Math.max(0, area.height - height - 24),
+    frame: false,
+    show: false,
+    alwaysOnTop: true,
+    fullscreenable: false,
+    minimizable: false,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191919' : '#fafafa',
+    webPreferences: {
+      preload: join(desktopRoot, 'preload', 'engine.cjs'),
+      ...rendererSecurity,
+      partition: clientPartition,
+      additionalArguments: [`--nod-live=${panelId}`, ...(botId ? [`--nod-live-bot=${botId}`] : [])],
+      backgroundThrottling: false,
+    },
+  });
+  livePanel = panel;
+  engineWindows.add(panel);
+  protectWindow(panel, engineOrigin);
+  panel.setVisibleOnAllWorkspaces(true, {
+    visibleOnFullScreen: true,
+    skipTransformProcessType: true,
+  });
+  const end = () => {
+    liveVoice(false);
+    computerOverlay.clearPoint();
+    if (!remoteConnection && engineBound)
+      void engineRequest('/api/computer-use/live/stop', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ panelId }),
+      }).catch(() => {});
+  };
+  panel.on('closed', () => {
+    if (livePanel === panel) livePanel = undefined;
+    engineWindows.delete(panel);
+    end();
+  });
+  panel.webContents.on('render-process-gone', () => panel.destroy());
+  panel.webContents.on('will-navigate', (event) => event.preventDefault());
+  panel.webContents.once('did-finish-load', () => panel.webContents.on('did-start-loading', end));
+  try {
+    await panel.loadURL(engineOrigin);
+    if (!panel.isDestroyed()) panel.show();
+  } catch (error) {
+    panel.destroy();
+    throw error;
+  }
+}
+
 function showEngine({ focus = true } = {}) {
   if (quitting) return;
   void app.dock?.show();
@@ -2548,6 +2645,7 @@ async function updateWhenIdle(current) {
 }
 
 async function stopEngine() {
+  closeLive();
   void computerHelper.cancel().catch(() => {});
   waiting = undefined;
   stayAwake(false);
@@ -2725,6 +2823,10 @@ async function reconcileLocalSetup(required = false) {
   if (quitting || engine !== activeEngine || remoteConnection)
     throw new Error(engineFailure || 'Local setup stopped before it could be checked.');
   onboardingCompleted = completed && preferencesComplete;
+  if (onboardingCompleted) {
+    if (!globalShortcut.isRegistered(liveShortcut))
+      globalShortcut.register(liveShortcut, toggleLive);
+  } else closeLive();
   nativePreferencesPending = completed && !preferencesComplete;
   if (nativePreferencesPending) {
     welcomePassed = true;
@@ -3640,6 +3742,7 @@ async function startEngine({ database, signal }) {
           durationMs: Date.now() - started,
         },
       ).catch(() => {});
+    closeLive();
     engine = undefined;
     enginePreferencesReady = false;
     engineOrigin = '';
@@ -3948,6 +4051,7 @@ else {
     .whenReady()
     .then(async () => {
       app.setName(appName);
+      app.once('will-quit', closeLive);
       await recordStart().catch(() => {});
       const setupSession = session.fromPartition('nod-settings');
       setupSession.setPermissionCheckHandler(() => false);
@@ -4258,6 +4362,40 @@ else {
         pendingRenderers.delete(window);
         present?.();
         if (engineWindows.has(window)) remindWslOnce();
+      });
+      ipcMain.handle('nod:live:open', (event, botId) => {
+        if (
+          !isEngine(event) ||
+          (botId !== undefined && (typeof botId !== 'string' || !/^[0-9a-f-]{36}$/.test(botId)))
+        )
+          throw new Error('This action is unavailable.');
+        return openLivePanel(botId);
+      });
+      ipcMain.handle('nod:live:voice', (event, enabled) => {
+        if (
+          !isEngine(event) ||
+          livePanel?.webContents !== event.sender ||
+          remoteConnection ||
+          typeof enabled !== 'boolean'
+        )
+          throw new Error('This action is unavailable.');
+        return liveVoice(enabled);
+      });
+      ipcMain.handle('nod:live:chat', (event, botId, settings) => {
+        if (
+          !isEngine(event) ||
+          livePanel?.webContents !== event.sender ||
+          remoteConnection ||
+          (settings !== undefined && !['computer-use', 'voice', 'models'].includes(settings)) ||
+          (botId !== undefined && (typeof botId !== 'string' || !/^[0-9a-f-]{36}$/.test(botId)))
+        )
+          throw new Error('This action is unavailable.');
+        showEngine();
+        if (engineWindow)
+          engineWindow.webContents.send(
+            'nod:navigate',
+            settings ? `/settings/${settings}` : botId ? `/bot/${botId}` : '/',
+          );
       });
       ipcMain.handle('nod:status', (event) => {
         if (!isSetup(event) && !isEngine(event)) throw new Error('This action is unavailable.');

@@ -1,10 +1,13 @@
+import { createHash } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createLiveDesktop } from './live-desktop.ts';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { DesktopControl } from '../ports/desktop.ts';
 import { IntegrationError } from './integration-connection.ts';
 import { addKeepOut, removeKeepOut } from './keep-out.ts';
-import { assertStartedByOwner as startedByOwner, type OwnedTurn } from './owner-started.ts';
+import { ownerRequest, type OwnedTurn } from './owner-started.ts';
 import { redactSecretText } from './redaction.ts';
 
 type Query = Pick<Pool, 'query'>;
@@ -42,6 +45,8 @@ const schemas = {
     .strict()
     .refine((input) => input.text || input.role, 'Name the text or role to find.'),
   COMPUTER_SCREENSHOT: z.object({ pid, window }).strict(),
+  COMPUTER_POINT: z.object({ ref }).strict(),
+  COMPUTER_WATCH: z.object({ pid, window }).strict(),
   COMPUTER_PRESS: z.object({ ref }).strict(),
   COMPUTER_FOCUS: z.object({ ref }).strict(),
   COMPUTER_SELECT: z.object({ ref, option: z.string().min(1).max(200) }).strict(),
@@ -56,9 +61,12 @@ const observing = new Set<Action>([
   'COMPUTER_SNAPSHOT',
   'COMPUTER_FIND',
   'COMPUTER_SCREENSHOT',
+  'COMPUTER_WATCH',
+  'COMPUTER_POINT',
 ]);
 const findLimit = 40;
 const targeted = new Set<Action>([
+  'COMPUTER_POINT',
   'COMPUTER_PRESS',
   'COMPUTER_FOCUS',
   'COMPUTER_SELECT',
@@ -68,7 +76,7 @@ const targeted = new Set<Action>([
 const beforeDelivery =
   /^(OWNER_ACTIVE|STALE_REF|ACTION_NOT_SUPPORTED|POLICY_DENIED|AMBIGUOUS_TARGET|PERM_DENIED|STOPPED|INVALID):/;
 const step = (action: Action) => action.slice('COMPUTER_'.length).toLowerCase();
-export const computerInternalArgs = ['pid', 'ref', 'window', 'windowBinding'];
+export const computerInternalArgs = ['pid', 'ref', 'window', 'windowBinding', 'liveRevision'];
 export const computerRequestArgs = [
   ...computerInternalArgs,
   'windowContext',
@@ -294,7 +302,8 @@ function secure(node: Node) {
   return (node.states?.includes('secure') ?? false) || /secure|password/i.test(node.role ?? '');
 }
 
-function renderComputerTree(tree: Node | undefined, menuBar = false, mac = true) {
+function renderComputerTree(tree: Node | undefined, menuBar = false, mac = true, track = false) {
+  const digest = track ? createHash('sha256') : undefined;
   const lines: string[] = [];
   const refs: Array<Node & { ref_id: string }> = [];
   let length = 0;
@@ -307,10 +316,15 @@ function renderComputerTree(tree: Node | undefined, menuBar = false, mac = true)
       return;
     const hidden = secure(node);
     let line = `${'  '.repeat(depth)}- ${node.role ?? 'element'}`;
-    if (node.name) line += ` "${node.name.replaceAll('\n', ' ').slice(0, 120)}"`;
+    if (!hidden && node.name) line += ` "${node.name.replaceAll('\n', ' ').slice(0, 120)}"`;
     if (hidden) line += ' [password, hidden]';
-    else if (node.value != null && node.value !== '')
+    else if (
+      node.value != null &&
+      node.value !== '' &&
+      !(track && node.role === 'statictext' && node.value === node.name && node.value.length <= 120)
+    )
       line += ` = "${String(node.value).replaceAll('\n', '⏎').slice(0, 300)}"`;
+    const label = line;
     if (node.ref_id && !hidden) {
       line += ` ${node.ref_id}`;
       refs.push({ ...node, children: undefined, ref_id: node.ref_id });
@@ -319,13 +333,14 @@ function renderComputerTree(tree: Node | undefined, menuBar = false, mac = true)
     if (states?.length) line += ` (${states.join(', ')})`;
     if (node.children_count && !node.children?.length) line += ` [${node.children_count} inside]`;
     if (node.role || node.name || node.ref_id) {
+      digest?.update(JSON.stringify([label, states, node.children_count]));
       lines.push(line);
       length += line.length + 1;
     }
-    node.children?.forEach((child, position) => walk(child, depth + 1, position));
+    if (!hidden) node.children?.forEach((child, position) => walk(child, depth + 1, position));
   };
   if (tree) walk(tree, 0, 0);
-  return { text: lines.join('\n'), refs, truncated: length > treeChars };
+  return { text: lines.join('\n'), refs, truncated: length > treeChars, digest };
 }
 
 export function createComputerUse(
@@ -334,6 +349,7 @@ export function createComputerUse(
   options: { desktop?: DesktopControl; platform?: string },
 ) {
   const { desktop, platform = process.platform } = options;
+  const sessions = createLiveDesktop(pool, ownerId);
   const mac = platform === 'darwin';
   const identity = (app: { bundle?: string; pid?: number }) =>
     app.bundle ? `id:${appKey(app.bundle)}` : app.pid ? `pid:${app.pid}` : '';
@@ -360,7 +376,7 @@ export function createComputerUse(
   }
 
   async function lineage(turn: OwnedTurn, database: Query = pool) {
-    return startedByOwner(
+    return ownerRequest(
       database,
       ownerId,
       turn,
@@ -372,7 +388,7 @@ export function createComputerUse(
     signal?.throwIfAborted();
     if (!desktop) throw unavailable();
     if (
-      !['apps', 'windows', 'locate', 'snapshot', 'inspect', 'screenshot'].includes(
+      !['apps', 'windows', 'locate', 'snapshot', 'inspect', 'screenshot', 'point'].includes(
         String(request.op),
       )
     )
@@ -478,12 +494,13 @@ export function createComputerUse(
     }
   }
 
-  async function live(found: Control, ref: string, signal?: AbortSignal) {
+  async function live(found: Control, ref: string, signal?: AbortSignal, passive = false) {
     const { tree } = (await ask(
       {
         op: 'snapshot',
         app: found.app,
         bundle: found.bundle,
+        ...(passive ? { passive, full: true } : {}),
         ref,
         ...(found.windowId ? { window: found.windowId } : {}),
       },
@@ -577,11 +594,11 @@ export function createComputerUse(
     return found;
   }
 
-  function targetOf(root: string, refId: string, keptOut: string[]) {
+  function targetOf(root: string, refId: string, keptOut: string[], acting = true) {
     const found = shown(root, refId);
     if (found.secure) throw new IntegrationError('Nod never uses password fields.', 403);
     const app = { bundle: found.bundle, program: found.program, pid: found.pid, name: found.app };
-    allowed(app, keptOut, true);
+    allowed(app, keptOut, acting);
     granted(root, app);
     return found;
   }
@@ -627,15 +644,110 @@ export function createComputerUse(
     };
   }
 
-  async function ready(turn: OwnedTurn) {
+  async function selected(
+    input: { pid: number; bundle: string; window?: string },
+    acting: boolean,
+    signal?: AbortSignal,
+  ) {
     if (!desktop) throw unavailable();
-    const [{ enabled, keptOut }, root] = await Promise.all([settings(), lineage(turn)]);
+    const { enabled, keptOut } = await settings();
+    if (!enabled) throw new IntegrationError('Turn on Computer use in Settings first.', 403);
+    const apps = await running(signal);
+    const app = apps.find((item) => item.pid === input.pid && item.bundle === input.bundle);
+    if (!app) throw new IntegrationError('That app closed. Select an open app.', 409);
+    allowed(app, keptOut, acting);
+    unique(apps, app);
+    const windows = (await windowsOf(app, signal)).windows?.filter((item) => !item.hidden) ?? [];
+    if (input.window && !windows.some((item) => item.id === input.window))
+      throw new IntegrationError(
+        'The selected window closed or is hidden. Select a visible window.',
+        409,
+      );
+    return windows;
+  }
+
+  async function ready(
+    turn: OwnedTurn,
+    action: Action,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) {
+    if (!desktop) throw unavailable();
+    const [{ enabled, keptOut }, { id: root, live_id }] = await Promise.all([
+      settings(),
+      lineage(turn),
+    ]);
     if (!enabled)
       throw new IntegrationError(
         'Computer use is off. The owner can turn it on in Settings, Computer use.',
         403,
       );
-    return { root, keptOut };
+    if (!live_id) {
+      if (action === 'COMPUTER_POINT' || action === 'COMPUTER_WATCH')
+        throw new IntegrationError('Start a live session first.', 403);
+      return { root, keptOut, signal };
+    }
+    const session = sessions.get(live_id);
+    const acting = !observing.has(action);
+    if (
+      (acting && session.mode !== 'act') ||
+      action === 'COMPUTER_FOCUS' ||
+      action === 'COMPUTER_OPEN' ||
+      action === 'COMPUTER_APPS' ||
+      action === 'COMPUTER_KEEP_OUT' ||
+      (action === 'COMPUTER_SCREENSHOT' && !session.pictures) ||
+      args.menu ||
+      (args.pid !== undefined && args.pid !== session.pid) ||
+      (args.window !== undefined && args.window !== session.window)
+    )
+      throw new IntegrationError('This step is outside the selected window or live mode.', 403);
+    if (typeof args.ref === 'string') {
+      const found = shown(root, args.ref);
+      if (
+        found.pid !== session.pid ||
+        found.bundle !== session.bundle ||
+        found.windowId !== session.window ||
+        found.menu
+      )
+        throw new IntegrationError('This control is outside the selected window.', 403);
+    }
+    signal = signal
+      ? AbortSignal.any([signal, session.controller.signal])
+      : session.controller.signal;
+    if (acting || action === 'COMPUTER_WATCH' || action === 'COMPUTER_POINT')
+      signal = AbortSignal.any([signal, session.input.signal]);
+    const apps = await running(signal);
+    signal.throwIfAborted();
+    const app = apps.find((item) => item.pid === session.pid && item.bundle === session.bundle);
+    if (!app) throw new IntegrationError('The selected app closed. Stop this session.', 409);
+    allowed(app, keptOut, acting);
+    unique(apps, app);
+    grant(root, app);
+    session.step = step(action);
+    return { root, keptOut, session, signal };
+  }
+
+  async function liveWindow(turn: OwnedTurn, signal: AbortSignal) {
+    const {
+      root,
+      session,
+      keptOut,
+      signal: active,
+    } = await ready(turn, 'COMPUTER_SNAPSHOT', {}, signal);
+    if (!session) throw new IntegrationError('This live session ended.', 409);
+    const app = await appFor(root, session.pid, keptOut, false, active);
+    const win = (await windowsOf(app, active)).windows?.find(
+      (item) => item.id === session.window && !item.hidden,
+    );
+    if (!win) throw new IntegrationError('The selected window closed or is hidden.', 409);
+    const view = await snapshot(
+      root,
+      app,
+      { window: win.id, windowTitle: win.title },
+      active,
+      session,
+    );
+    return { mode: session.mode, pictures: session.pictures, view };
   }
 
   async function prepare(
@@ -645,8 +757,15 @@ export function createComputerUse(
     signal?: AbortSignal,
   ): Promise<ComputerPrepared> {
     signal = signal ? AbortSignal.any([signal, access.signal]) : access.signal;
-    const { root, keptOut } = await ready(turn);
-    const input = validate(action, args);
+    const { root, keptOut, session, signal: active } = await ready(turn, action, args, signal);
+    signal = active;
+    const revision = session && needsCheck(action) ? { liveRevision: session.revision } : {};
+    const input = validate(
+      action,
+      session && !targeted.has(action)
+        ? { ...args, pid: session.pid, window: session.window }
+        : args,
+    );
     if (action === 'COMPUTER_APPS') return input;
     if (action === 'COMPUTER_OPEN') {
       const app =
@@ -662,9 +781,12 @@ export function createComputerUse(
       };
     }
     if (targeted.has(action)) {
-      const found = targetOf(root, input.ref!, keptOut);
-      const node = await live(found, input.ref!, signal);
-      const app = await appFor(root, found.pid!, keptOut, true, signal);
+      const found = targetOf(root, input.ref!, keptOut, !observing.has(action));
+      const node =
+        action === 'COMPUTER_POINT'
+          ? undefined
+          : await live(found, input.ref!, signal, Boolean(session));
+      const app = await appFor(root, found.pid!, keptOut, !observing.has(action), signal);
       const chosen = found.menu
         ? undefined
         : (found.windowId ?? shownWindow(await windowsOf(app, signal))?.id);
@@ -672,12 +794,13 @@ export function createComputerUse(
         throw new IntegrationError(`${found.app} has no open window.`, 409);
       return {
         ...input,
+        ...revision,
         app: { bundle: found.bundle, name: found.app },
         control: { role: found.role, name: found.name, window: found.window },
-        ...(['COMPUTER_SET_VALUE', 'COMPUTER_TYPE'].includes(action)
+        ...(node && ['COMPUTER_SET_VALUE', 'COMPUTER_TYPE'].includes(action)
           ? { replacesText: replacesText(action, node, selectedByNod(root, found.bundle)) }
           : {}),
-        ...(action !== 'COMPUTER_FOCUS'
+        ...(needsCheck(action)
           ? await windowContext(app, chosen, signal, false, !chosen && found.menu, {
               role: found.role,
               name: found.name,
@@ -691,7 +814,7 @@ export function createComputerUse(
         403,
       );
     const app = await appFor(root, input.pid!, keptOut, !observing.has(action), signal);
-    const base = { ...input, app: { bundle: app.bundle, name: app.name } };
+    const base = { ...input, ...revision, app: { bundle: app.bundle, name: app.name } };
     if (input.ref) {
       const part = shown(root, input.ref);
       if (identity(part) !== identity(app))
@@ -704,11 +827,12 @@ export function createComputerUse(
       };
     }
     if (input.menu) return { ...base, menu: true, windowTitle: 'menu bar' };
+    if (session && (action === 'COMPUTER_SNAPSHOT' || action === 'COMPUTER_WATCH')) return base;
     const listed = await windowsOf(app, signal);
     const chosen = input.window
       ? listed.windows?.find((item) => item.id === input.window)
       : shownWindow(listed);
-    if (!chosen)
+    if (!chosen || (session && chosen.hidden))
       throw new IntegrationError(
         input.window
           ? `${app.name} has no window ${input.window}.`
@@ -740,27 +864,33 @@ export function createComputerUse(
     app: App,
     prepared: ComputerPrepared,
     signal?: AbortSignal,
+    session?: { lastView?: string },
   ) {
+    const full = Boolean(session);
     const menu = Boolean(prepared.menu);
     const request = {
       op: 'snapshot',
+      ...(full ? { full: true, passive: true } : {}),
       app: app.name,
       bundle: app.bundle,
       ...(prepared.window ? { window: prepared.window } : {}),
       ...(prepared.ref ? { ref: prepared.ref } : {}),
       ...(menu && !prepared.ref ? { menu: true } : {}),
     };
-    let rendered = renderComputerTree(
-      ((await ask(request, signal)) as { tree?: Node }).tree,
-      Boolean(request.menu),
-      mac,
-    );
+    const data = (await ask(request, signal)) as { tree?: Node; windowTitle?: string };
+    if (full && !prepared.ref)
+      prepared = {
+        ...prepared,
+        windowTitle: data.windowTitle ?? prepared.windowTitle ?? data.tree?.name,
+      };
+    let rendered = renderComputerTree(data.tree, Boolean(request.menu), mac, full);
     let note = '';
     if (rendered.truncated && !prepared.ref && !menu) {
       rendered = renderComputerTree(
         ((await ask({ ...request, skeleton: true }, signal)) as { tree?: Node }).tree,
         false,
         mac,
+        full,
       );
       note =
         'This window is large, so this is its outline. Snapshot again with the ref of one part to read it.\n';
@@ -769,7 +899,13 @@ export function createComputerUse(
       root,
       rendered.refs.map((node) => [node.ref_id, control(app, prepared, node, menu)]),
     );
-    return { window: prepared.windowTitle ?? '', tree: note + redactSecretText(rendered.text) };
+    const window = redactSecretText(String(prepared.windowTitle ?? ''));
+    const view = { window, tree: note + redactSecretText(rendered.text) };
+    if (!session || prepared.ref || !rendered.digest) return view;
+    const signature = rendered.digest.update(window).digest('hex');
+    const changed = session.lastView !== signature;
+    session.lastView = signature;
+    return { ...view, changed };
   }
 
   function control(app: App, prepared: ComputerPrepared, node: Node, menu = false): Control {
@@ -787,10 +923,17 @@ export function createComputerUse(
     };
   }
 
-  async function find(root: string, app: App, prepared: ComputerPrepared, signal?: AbortSignal) {
+  async function find(
+    root: string,
+    app: App,
+    prepared: ComputerPrepared,
+    signal?: AbortSignal,
+    passive = false,
+  ) {
     const { matches = [] } = (await ask(
       {
         op: 'find',
+        ...(passive ? { passive } : {}),
         app: app.name,
         bundle: app.bundle,
         ...(prepared.window ? { window: prepared.window } : {}),
@@ -826,7 +969,10 @@ export function createComputerUse(
     signal?: AbortSignal,
   ): Promise<() => Promise<unknown>> {
     signal?.throwIfAborted();
-    const { root, keptOut } = await ready(turn);
+    const { root, keptOut, session, signal: active } = await ready(turn, action, prepared, signal);
+    signal = active;
+    if (session && needsCheck(action) && prepared.liveRevision !== session.revision)
+      throw new IntegrationError('The owner changed the instruction. This step did not run.', 409);
     if (action === 'COMPUTER_APPS') {
       const apps = await Promise.all(
         (await running(signal)).map((app) =>
@@ -898,7 +1044,7 @@ export function createComputerUse(
       };
     }
     if (targeted.has(action)) {
-      const found = targetOf(root, String(prepared.ref), keptOut);
+      const found = targetOf(root, String(prepared.ref), keptOut, !observing.has(action));
       if (
         found.role !== prepared.control?.role ||
         found.name !== prepared.control?.name ||
@@ -906,16 +1052,35 @@ export function createComputerUse(
       )
         throw new IntegrationError('That control changed since this step was checked.', 409);
       unique(await running(signal), { bundle: found.bundle, name: found.app });
-      const current = await live(found, String(prepared.ref), signal);
+      const current =
+        session && ['COMPUTER_SET_VALUE', 'COMPUTER_SELECT', 'COMPUTER_PRESS'].includes(action)
+          ? undefined
+          : await live(found, String(prepared.ref), signal, Boolean(session));
+      if (action === 'COMPUTER_POINT')
+        return () =>
+          ask(
+            {
+              op: 'point',
+              ref: prepared.ref,
+              app: found.app,
+              bundle: found.bundle,
+              window: found.windowId,
+              pid: found.pid,
+            },
+            signal,
+          );
       const unsettable =
         action === 'COMPUTER_TYPE' &&
-        current.role === 'textfield' &&
+        current?.role === 'textfield' &&
         current.available_actions &&
         !current.available_actions.some((name) => ['SetValue', 'TypeText'].includes(name)) &&
         !current.states?.includes('readonly');
       if (needsCheck(action)) checkedWindow(prepared);
       const appending =
-        action === 'COMPUTER_TYPE' && prepared.replacesText === false && current.value !== '';
+        action === 'COMPUTER_TYPE' &&
+        prepared.replacesText === false &&
+        current &&
+        current.value !== '';
       if (appending && replacesText(action, current, selectedByNod(root, found.bundle)))
         throw new IntegrationError(
           "That field's text or keyboard focus changed since this step was checked, so Nod typed nothing.",
@@ -925,6 +1090,7 @@ export function createComputerUse(
         const result = (await ask(
           {
             op: step(action),
+            ...(session ? { pace: session.pace, pid: session.pid, noSecureFocus: true } : {}),
             ref: prepared.ref,
             app: found.app,
             bundle: found.bundle,
@@ -957,11 +1123,40 @@ export function createComputerUse(
     const app = await appFor(root, Number(prepared.pid), keptOut, !observing.has(action), signal);
     if (app.bundle !== prepared.app?.bundle)
       throw new IntegrationError('That app closed or changed since this step was checked.', 409);
-    if (action === 'COMPUTER_SNAPSHOT') return () => snapshot(root, app, prepared, signal);
-    if (action === 'COMPUTER_FIND') return () => find(root, app, prepared, signal);
-    const scope = { app: app.name, bundle: app.bundle, window: prepared.window };
+    if (session && (action === 'COMPUTER_WATCH' || action === 'COMPUTER_SNAPSHOT') && !prepared.ref)
+      return async () => {
+        const until = Date.now() + 5_000;
+        for (;;) {
+          const view = await snapshot(root, app, prepared, signal, session);
+          if (
+            action === 'COMPUTER_SNAPSHOT' ||
+            ('changed' in view && view.changed) ||
+            Date.now() >= until
+          )
+            return view;
+          await delay(350, undefined, { signal });
+        }
+      };
+    if (action === 'COMPUTER_SNAPSHOT') return () => snapshot(root, app, prepared, signal, session);
+    if (action === 'COMPUTER_FIND')
+      return () => find(root, app, prepared, signal, session?.mode === 'guide');
+    const scope = {
+      app: app.name,
+      bundle: app.bundle,
+      window: prepared.window,
+      ...(session ? { pace: session.pace, pid: session.pid } : {}),
+    };
     if (action === 'COMPUTER_SCREENSHOT')
-      return () => ask({ op: 'screenshot', ...scope, noSecureFocus: true }, signal);
+      return () =>
+        ask(
+          {
+            op: 'screenshot',
+            ...scope,
+            ...(session?.mode === 'guide' ? { passive: true } : {}),
+            noSecureFocus: true,
+          },
+          signal,
+        );
     checkedWindow(prepared);
     return async () => {
       await ask(
@@ -998,7 +1193,8 @@ export function createComputerUse(
 
   async function keepOut(turn: OwnedTurn, bundleId: string, database: Query) {
     if (!desktop) throw unavailable();
-    await lineage(turn, database);
+    if ((await lineage(turn, database)).live_id)
+      throw new IntegrationError('Change app access in chat outside the live session.', 403);
     const input = validate('COMPUTER_KEEP_OUT', { bundle: bundleId });
     if (
       mac
@@ -1039,7 +1235,45 @@ export function createComputerUse(
     };
   }
 
-  function registerRoutes(app: FastifyInstance) {
+  function registerRoutes(
+    app: FastifyInstance,
+    stop?: (scope: { liveId: string; botId?: string }) => Promise<unknown>,
+  ) {
+    sessions.registerRoutes(
+      app,
+      async (input) => {
+        await selected(input, input.mode === 'act');
+      },
+      stop,
+    );
+    app.get('/api/computer-use/live/apps', async () => {
+      if (!desktop) throw unavailable();
+      const { enabled, keptOut } = await settings();
+      if (!enabled) throw new IntegrationError('Turn on Computer use in Settings first.', 403);
+      listing = undefined;
+      return (await running()).flatMap((item) => {
+        const rule = ruleFor(item, keptOut);
+        return rule.kind === 'blocked'
+          ? []
+          : [
+              {
+                pid: item.pid,
+                bundle: item.bundle,
+                name: item.name,
+                viewOnly: rule.kind === 'view',
+              },
+            ];
+      });
+    });
+    app.post('/api/computer-use/live/windows', async (request) =>
+      selected(
+        z
+          .object({ pid, bundle: z.string().max(255) })
+          .strict()
+          .parse(request.body),
+        false,
+      ),
+    );
     app.get('/api/computer-use', status);
     app.patch('/api/computer-use', async (request, reply) => {
       if (!desktop) return reply.code(503).send({ error: unavailable().message });
@@ -1054,6 +1288,7 @@ export function createComputerUse(
         access.abort(
           new IntegrationError('Computer use was turned off, so this step did not run.', 403),
         );
+        await sessions.end();
         grants.clear();
         controls.clear();
         await desktop.request({ op: 'cancel' }).catch(() => {});
@@ -1087,6 +1322,8 @@ export function createComputerUse(
 
   return {
     available: Boolean(desktop),
+    liveWindow,
+    liveIntake: sessions.intake,
     prepare,
     needsCheck,
     checked,

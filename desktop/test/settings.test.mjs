@@ -669,6 +669,7 @@ async function runningDesktop(
   if (packaged && (existingProfileRoot || storedProfile || initialState !== 'fresh'))
     await mkdir(join(dirname(storage.path), 'nod', 'profiles', 'local'), { recursive: true });
   const windows = [];
+  const shortcuts = new Map();
   const children = [];
   const nativeAnalytics = [];
   const helpers = [];
@@ -796,6 +797,14 @@ async function runningDesktop(
       getSystemVersion: () => '0.0.0',
     },
     ipcMain: ipc,
+    globalShortcut: {
+      register: (name, handler) => {
+        shortcuts.set(name, handler);
+        return true;
+      },
+      unregister: (name) => shortcuts.delete(name),
+      isRegistered: (name) => shortcuts.has(name),
+    },
     startWindowsInstall,
     autoUpdater: Object.assign(new EventEmitter(), {
       quitAndInstall() {
@@ -805,6 +814,8 @@ async function runningDesktop(
     }),
     session: { fromPartition },
     screen: {
+      getCursorScreenPoint: () => ({ x: 100, y: 100 }),
+      getDisplayNearestPoint: () => displays[0],
       getAllDisplays: () => displays,
       getPrimaryDisplay: () => displays[0],
       getDisplayMatching: () => displays[0],
@@ -901,7 +912,7 @@ async function runningDesktop(
     }),
     createChatReadCursorStore,
     createComputerHelper: () => ({ request: async () => ({}), cancel: async () => {} }),
-    createComputerOverlay: () => ({}),
+    createComputerOverlay: () => ({ clearPoint() {} }),
     createArtifactFiles: createFiles,
     saveArtifactDownload,
     createReadinessNotice,
@@ -1113,6 +1124,7 @@ async function runningDesktop(
       setBounds(bounds) {
         this.bounds = { ...bounds };
       }
+      setVisibleOnAllWorkspaces() {}
       setBackgroundColor() {}
       setTitleBarOverlay(overlay) {
         if (!this.options.titleBarOverlay) throw new Error('Titlebar overlay is not enabled');
@@ -1231,6 +1243,7 @@ async function runningDesktop(
     openLink: (value) => appEvents.emit('open-url', { preventDefault() {} }, value),
     secondInstance: (argv) => appEvents.emit('second-instance', {}, argv),
     windows,
+    shortcuts,
     children,
     nativeAnalytics,
     helpers,
@@ -3326,6 +3339,42 @@ test('engine start and computer readiness respect closed, minimized and backgrou
         await f.close();
       }
     });
+  }
+});
+
+test('only the live panel can start voice control and closing it ends access', async (t) => {
+  const stops = [];
+  const f = await runningDesktop(t, async (url, options) => {
+    if (String(url).endsWith('/computer-use/live/stop')) stops.push(JSON.parse(options.body));
+    return Response.json({ ok: true });
+  });
+  const frame = ({ webContents: sender }) => ({ sender, senderFrame: sender.mainFrame });
+  try {
+    f.showEngine();
+    const chat = f.windows.at(-1);
+    const open = f.handlers.get('nod:live:open');
+    const voice = f.handlers.get('nod:live:voice');
+    assert.throws(() => open({ ...frame(chat), senderFrame: {} }), /unavailable/);
+    await open(frame(chat), randomUUID());
+    const panel = f.windows.at(-1);
+    assert.notEqual(panel, chat);
+    assert.throws(() => voice(frame(chat), true), /unavailable/);
+    assert.equal(voice(frame(panel), true), true);
+    const talk = f.shortcuts.get('CommandOrControl+Shift+Space');
+    talk();
+    assert.ok(panel.sent.some(([key]) => key === 'nod:live:record'));
+    assert.ok(!chat.sent.some(([key]) => key === 'nod:live:record'));
+    panel.destroy();
+    assert.equal(f.shortcuts.has('CommandOrControl+Shift+Space'), false);
+    assert.throws(() => voice(frame(panel), true), /unavailable/);
+    assert.equal(stops.length, 1);
+    assert.equal(
+      '--nod-live=' + stops[0].panelId,
+      panel.options.webPreferences.additionalArguments[0],
+    );
+  } finally {
+    f.crash();
+    await f.close();
   }
 });
 
@@ -11586,6 +11635,44 @@ const refused = (code, message, delivery) => ({
   error: { code, message, ...(delivery ? { disposition: { delivery } } : {}) },
 });
 const fieldRead = (states) => ({ ok: true, data: { tree: { role: 'textfield', states } } });
+
+test('live highlights use verified bounds without clicking and a stopped preview cannot deliver input', async (t) => {
+  const desktop = await fakeDesktop(t, {
+    'list-windows': mailWindow,
+    get: [
+      { ok: true, data: { live: true, value: { x: 0, y: 20, width: 120, height: 36 } } },
+      { ok: true, data: { live: true, value: { x: 700, y: 20, width: 120, height: 36 } } },
+      { ok: true, data: { live: false, value: { x: 15, y: 20, width: 120, height: 36 } } },
+      { ok: true, data: { live: true, value: { x: 15, y: 20, width: 120, height: 36 } } },
+    ],
+    snapshot: { ok: true, data: { window: { id: 'wrong' }, tree: { role: 'window' } } },
+  });
+  const points = [];
+  const target = { app: 'Mail', pid: process.pid, window: 'w-1', ref: '@ssample1:e1' };
+  desktop.presence.point = (rect) => points.push(rect);
+  const point = () => desktop.helper.request({ ...target, op: 'point' });
+  await point();
+  assert.deepEqual(points, [{ x: 10, y: 20, width: 110, height: 36 }]);
+  await assert.rejects(point(), /STALE_REF/);
+  await assert.rejects(point(), /STALE_REF/);
+  await assert.rejects(
+    desktop.helper.request({ op: 'snapshot', app: 'Mail', window: 'w-1', full: true }),
+    /STALE_REF/,
+  );
+  const shown = Promise.withResolvers();
+  desktop.presence.point = () => shown.resolve();
+  const pending = desktop.helper.request({
+    ...target,
+    op: 'press',
+    pace: 'follow',
+    control: { role: 'button', name: 'Save' },
+    step: 'preview',
+  });
+  await shown.promise;
+  await desktop.helper.cancel('preview');
+  await assert.rejects(pending, /STOPPED/);
+  assert.ok(!(await desktop.calls()).some((call) => call.startsWith('click')));
+});
 
 test('computer use binds current window content and hides password content', async (t) => {
   const window = (value, ref, focused = false) => ({

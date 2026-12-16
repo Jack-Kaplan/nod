@@ -34,6 +34,7 @@ const activation = ['focused', 'hovered', 'disabled'];
 const pasteRoles = new Set(['scrollarea', 'webarea', 'group', 'document']);
 const appSteps = new Set([
   'open',
+  'point',
   'snapshot',
   'inspect',
   'find',
@@ -532,8 +533,24 @@ export function createComputerHelper({
         )
           throw new Error('POLICY_DENIED: A password field has focus, so this step did not run.');
       }
+      const readTarget = () =>
+        read([
+          'snapshot',
+          '--root',
+          check(request.ref, ref, 'ref'),
+          '--max-depth',
+          '50',
+          ...deadline,
+        ]);
+      let target;
       if (request.expected) {
-        const data = await read(inspectArgs(request));
+        const [data, control] = await Promise.all([
+          read(inspectArgs(request)),
+          request.pace && request.control ? readTarget() : undefined,
+        ]);
+        target = control;
+        if (request.pace && data.window?.id !== request.window)
+          throw new Error('STALE_REF: The selected window changed.');
         const inspected = inspectResult(
           data,
           platform === 'darwin' && Boolean(request.menu),
@@ -547,14 +564,9 @@ export function createComputerHelper({
           throw new Error('POLICY_DENIED: A password field has focus, so this step did not run.');
       }
       if (request.control) {
-        const data = await read([
-          'snapshot',
-          '--root',
-          check(request.ref, ref, 'ref'),
-          '--max-depth',
-          '50',
-          ...deadline,
-        ]);
+        const data = target ?? (await readTarget());
+        if (request.pace && data.window?.id !== request.window)
+          throw new Error('STALE_REF: The control left the selected window.');
         inspectResult(data);
         const node = data.tree;
         if (secure(node)) throw new Error('POLICY_DENIED: Nod never uses password fields.');
@@ -708,7 +720,13 @@ export function createComputerHelper({
   async function windowOf(target) {
     if (!target.window) return undefined;
     const windows = await run(['list-windows', '--app', appArg(target)]);
-    return windows.find((window) => window.id === target.window);
+    const window = windows.find((window) => window.id === target.window);
+    if (
+      target.pid !== undefined &&
+      (!window || window.pid !== target.pid || window.visible === false || window.minimized)
+    )
+      throw new Error('STALE_REF: The selected window is no longer visible in this app.');
+    return window;
   }
 
   let followed;
@@ -853,6 +871,7 @@ export function createComputerHelper({
   }
 
   async function cancel(step) {
+    presence.clearPoint?.();
     if (step !== undefined) {
       const current = active.get(step);
       if (!current) return;
@@ -938,7 +957,7 @@ export function createComputerHelper({
 
   async function type(request) {
     const target = { app: request.app, bundle: request.bundle, window: request.window };
-    const window = await windowOf(target);
+    const window = await windowOf(request);
     if (window && (pasteRoles.has(request.role) || (await chromium(window.pid))))
       return paste(request, target, window);
     if (pasteRoles.has(request.role))
@@ -987,6 +1006,7 @@ export function createComputerHelper({
   }
 
   async function observe(request, work) {
+    if (request.passive) return work();
     const target = { app: request.app, bundle: request.bundle, window: request.window };
     if (!stale.has(target.window))
       try {
@@ -1001,8 +1021,37 @@ export function createComputerHelper({
     return result;
   }
 
+  async function point(request, duration = 4500) {
+    const at = check(request.ref, ref, 'ref');
+    const { value, live } = await run(['get', at, '--property', 'bounds']);
+    const window = await windowOf(request);
+    const bounds = window?.bounds;
+    if (
+      !live ||
+      !bounds ||
+      ![value, bounds].every(
+        (rect) =>
+          rect &&
+          [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite) &&
+          rect.width > 0 &&
+          rect.height > 0,
+      )
+    )
+      throw new Error('STALE_REF: Nod cannot locate the control in the visible window.');
+    const x = Math.max(value.x, bounds.x);
+    const y = Math.max(value.y, bounds.y);
+    const width = Math.min(value.x + value.width, bounds.x + bounds.width) - x;
+    const height = Math.min(value.y + value.height, bounds.y + bounds.height) - y;
+    if (width <= 0 || height <= 0) throw new Error('STALE_REF: The control is outside the window.');
+    const current = steps.getStore();
+    alive(current.generation, current);
+    await presence.point({ x, y, width, height }, duration);
+    return { highlighted: true };
+  }
+
   const operations = {
     permissions,
+    point: (request) => point(request),
     request: async (request) => {
       if (platform === 'darwin' && requestPermission)
         await requestPermission(request.which === 'screen' ? 'screen' : 'accessibility');
@@ -1035,7 +1084,7 @@ export function createComputerHelper({
         .map((window) => ({
           id: window.id,
           title: window.title ?? '',
-          ...(window.visible === false ? { hidden: true } : {}),
+          ...(window.visible === false || window.minimized ? { hidden: true } : {}),
         })),
     }),
     locate: async (request) => {
@@ -1073,8 +1122,15 @@ export function createComputerHelper({
               ...(request.menu ? ['--surface', await menuBar()] : []),
               ...(request.skeleton ? ['--skeleton'] : []),
             ];
-        const data = await run([...args, '-i', '--compact', ...deadline]);
-        return { tree: data.tree };
+        const data = await run([
+          ...args,
+          ...(request.full ? [] : ['-i']),
+          '--compact',
+          ...deadline,
+        ]);
+        if (request.full && data.window?.id !== request.window)
+          throw new Error('STALE_REF: Nod could not verify the selected window.');
+        return { tree: data.tree, ...(request.full ? { windowTitle: data.window?.title } : {}) };
       }),
     inspect: async (request) => {
       const read = async () =>
@@ -1231,6 +1287,15 @@ export function createComputerHelper({
     const operation = operations[request?.op];
     if (!operation) throw new Error(`Unknown computer use step ${String(request?.op)}.`);
     try {
+      if (request.pace && request.control) {
+        const duration = request.pace === 'follow' ? 650 : 0;
+        if (duration) {
+          await point(request, duration + 600);
+          await delay(duration);
+        }
+        const current = steps.getStore();
+        alive(current.generation, current);
+      }
       return await (appSteps.has(request.op)
         ? shown(request, () => operation(request))
         : operation(request));

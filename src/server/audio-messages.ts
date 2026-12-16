@@ -36,11 +36,32 @@ export const messageInput = z
     seenMessageId: z.uuid().optional(),
     botId: z.uuid().optional(),
     clientMessageId: z.uuid().optional(),
+    liveId: z.uuid().optional(),
     threadId: z.uuid().optional(),
     chatClearedAt: z.iso.datetime().nullable().optional(),
     verificationRequestId: z.uuid().optional(),
   })
   .strict();
+
+export function liveMessage(dependencies: AppDependencies, input: z.infer<typeof messageInput>) {
+  if (!input.liveId) return;
+  if (
+    !dependencies.liveIntake ||
+    !input.threadId ||
+    !input.clientMessageId ||
+    input.attachmentIds.length ||
+    input.replyToMessageId ||
+    input.replyQuote ||
+    input.questionAnswer ||
+    input.approvalAnswer ||
+    input.cardChoice ||
+    input.verificationRequestId ||
+    input.displayText ||
+    input.text.trim().toLowerCase() === '/clear'
+  )
+    throw invalid('Send only a live instruction from the selected chat.');
+  return dependencies.liveIntake(input.liveId, input);
+}
 
 const conflict = () =>
   Object.assign(
@@ -132,6 +153,8 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
               !value.verificationRequestId),
         )
         .parse(rawMessage);
+      const live = liveMessage(dependencies, input);
+      if (live) signal = AbortSignal.any([signal, live.signal]);
       active.set(controller, input.threadId);
       if (input.text.trim().toLowerCase() === '/clear')
         throw invalid('Send /clear as a text message without a recording.');
@@ -268,22 +291,24 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
         {
           ...input,
           displayText,
-          audioCaption: input.text,
+          ...(live ? { live, skipConfirmation: true } : { audioCaption: input.text }),
           channel: 'web',
           stopSignal: arrival,
-          prepareAttachments: async (client, threadId) => {
-            signal.throwIfAborted();
-            const clip = await artifacts.storeArtifact(
-              recording.bytes,
-              recording.name,
-              recording.mimeType,
-              threadId,
-              client,
-              (remove) => cleanup.push(remove),
-            );
-            signal.throwIfAborted();
-            return [clip];
-          },
+          prepareAttachments: live
+            ? undefined
+            : async (client, threadId) => {
+                signal.throwIfAborted();
+                const clip = await artifacts.storeArtifact(
+                  recording.bytes,
+                  recording.name,
+                  recording.mimeType,
+                  threadId,
+                  client,
+                  (remove) => cleanup.push(remove),
+                );
+                signal.throwIfAborted();
+                return [clip];
+              },
           persistSubmission: (client, result) =>
             persist(client, {
               ...result,

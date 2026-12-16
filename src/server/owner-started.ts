@@ -8,7 +8,11 @@ import {
 
 export type OwnedTurn = { turnId: string; threadId: string };
 
-export async function assertStartedByOwner(
+export async function assertStartedByOwner(...args: Parameters<typeof ownerRequest>) {
+  return (await ownerRequest(...args)).id;
+}
+
+export async function ownerRequest(
   database: Pick<Pool, 'query'>,
   ownerId: string,
   turn: OwnedTurn | undefined,
@@ -21,11 +25,12 @@ export async function assertStartedByOwner(
         source: string;
         message_id: string | null;
         proactive: boolean;
+        live_id?: string;
       }>(
         `WITH RECURSIVE lineage AS (
-          SELECT id,parent_turn_id,source,message_id,proactive,0 AS depth FROM turns WHERE id=$1 AND owner_id=$2 AND thread_id=$3
-          UNION ALL SELECT p.id,p.parent_turn_id,p.source,p.message_id,p.proactive,c.depth+1 FROM turns p JOIN lineage c ON c.parent_turn_id=p.id WHERE p.owner_id=$2 AND p.thread_id=$3 AND c.depth<100
-        ) SELECT id,parent_turn_id,source,message_id,bool_or(proactive) OVER () AS proactive FROM lineage ORDER BY depth DESC LIMIT 1`,
+          SELECT id,parent_turn_id,source,message_id,proactive,live_id,0 AS depth FROM turns WHERE id=$1 AND owner_id=$2 AND thread_id=$3
+          UNION ALL SELECT p.id,p.parent_turn_id,p.source,p.message_id,p.proactive,p.live_id,c.depth+1 FROM turns p JOIN lineage c ON c.parent_turn_id=p.id WHERE p.owner_id=$2 AND p.thread_id=$3 AND c.depth<100
+        ) SELECT id,parent_turn_id,source,message_id,live_id,bool_or(proactive) OVER () AS proactive FROM lineage ORDER BY depth DESC LIMIT 1`,
         [turn.turnId, ownerId, turn.threadId],
       )
     : { rows: [] };
@@ -46,5 +51,5 @@ export async function assertStartedByOwner(
     ((root.source === 'user' && root.message_id) || hasOwnerInstructions(schedule?.authority));
   if (owned && schedule?.authority) validateSavedInstructions(schedule.authority);
   if (!owned) throw new IntegrationError(refusal, 403);
-  return root.id;
+  return root;
 }
