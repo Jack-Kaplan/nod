@@ -736,6 +736,7 @@ export function createComputerUse(
     signal = signal
       ? AbortSignal.any([signal, shared.controller.signal])
       : shared.controller.signal;
+    await sessions.resumed(shared.id, signal);
     if (acting || action === 'COMPUTER_WATCH' || action === 'COMPUTER_POINT')
       signal = AbortSignal.any([signal, shared.input.signal]);
     if (!session) return { root: shared.id, limits, shared, signal };
@@ -1457,6 +1458,7 @@ export function createComputerUse(
         error.notRun = true;
         throw error;
       });
+      if (liveId && !observing.has(action)) sessions.setStep(liveId, step(action), true);
       return await run().catch((error: Refusal) => {
         if (beforeDelivery.test(error.message)) error.notRun = true;
         throw error;

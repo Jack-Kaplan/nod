@@ -35,7 +35,7 @@ export function useLiveVoice(options: {
     const discard = () => {
       const old = phrase;
       phrase = undefined;
-      if (!old || !realtime) return;
+      if (!old) return;
       void old.queue
         .catch(() => {})
         .then(() => old.ready)
@@ -103,14 +103,9 @@ export function useLiveVoice(options: {
         void current.queue
           .then(async () => {
             const id = await current.ready;
-            if (
-              closed ||
-              phrase !== current ||
-              !id ||
-              !latest.current.enabled ||
-              latest.current.suspended
-            )
-              return;
+            if (phrase !== current) return;
+            if (closed || !id || !latest.current.enabled || latest.current.suspended)
+              return discard();
             phrase = undefined;
             await latest.current.send(file, id, current.clientMessageId);
           })

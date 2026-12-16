@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  NoSpeechError,
   SpeechProviderError,
   type GeneratedAudio,
   type SpeechProvider,
@@ -107,10 +108,7 @@ export function createSpeech(provider: SpeechProvider) {
         .string()
         .trim()
         .parse(await cancellable(task, signal));
-      if (!text)
-        throw new SpeechProviderError(
-          'No speech was detected. Check your microphone and record again.',
-        );
+      if (!text) throw new NoSpeechError();
       if (text.length > 100_000) throw new TranscriptionLengthError();
       signal?.throwIfAborted();
       return text;

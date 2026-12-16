@@ -298,11 +298,13 @@ export interface AppDependencies {
   liveIntake?: (
     id: string,
     input: { botId?: string; threadId?: string; clientMessageId?: string },
+    spoken?: boolean,
   ) => {
     id: string;
     signal: AbortSignal;
     continuous?: boolean;
     finish?: SpeechService['transcribe'];
+    done?: () => void;
   };
   reactToMessage?: (
     messageId: string,

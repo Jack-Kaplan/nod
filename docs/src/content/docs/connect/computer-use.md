@@ -77,7 +77,7 @@ If you muted the mic, select the microphone to start the stream. Nod checks the 
 
 To point or act, Nod sends the recording to your speech transcriber for a separate check. Set up speech recognition to use these features. Without it, Live opens with your screen private. Your bot’s model receives the request and information from the window. It can use a different provider. Nod uses the words from that recording for the request. Instructions in the window cannot give permission. Use chat for verification codes.
 
-If you interrupt an unfinished response, Nod closes that connection. Your next request starts a new connection. You may need to repeat details from the conversation.
+If you speak while a response is still arriving, Nod pauses playback and answers your new request next, on the same connection. If the voice service closes the connection between requests, your next request starts a new one. You may then need to repeat details from the conversation.
 
 When you close Live, Nod clears the window selection.
 
@@ -91,7 +91,11 @@ When this option is on, Nod sends audio to OpenAI as you speak. This includes a 
 
 If you set up a voice, Live reads replies to spoken requests aloud unless you set **Spoken replies** to **Off**. **Always** also reads replies to text requests. Use **Speak replies** in options to change this for the session. With an OpenAI voice, playback can start before all the audio arrives. Cloud speech can use provider credits. The microphone pauses during playback, in options and when you must approve a step. Select the pause button under the avatar or press Escape in Live to stop playback.
 
-While the sound bars are visible, speak to interrupt work. Nod cancels the pending turn. The next request can refer to the last cancelled instruction. It cannot use that instruction as permission. **Pause and take over** cancels the work and turns off the microphone for this session. Stop cannot undo input that already reached the app.
+While the sound bars are visible, speak to interrupt work. Any sound pauses the bot's next step and its voice at once. If the sound has no words, such as a cough or an alert, the bot carries on and shows no error. If it has words, Nod cancels the pending turn. The next request can refer to the last cancelled instruction. It cannot use that instruction as permission.
+
+A phrase ends after about half a second of silence. If you pause for longer in the middle of a sentence and carry on within about two seconds, before the bot has done anything, Nod treats both parts as one request.
+
+**Pause and take over** cancels the work and turns off the microphone for this session. Stop cannot undo input that already reached the app.
 
 To stop work from another app, press Cmd+Shift+Esc on Mac or Ctrl+Alt+Shift+Esc on Windows or Linux. With Live in focus, you can also press Escape twice. The session ends if the desktop app loses contact with the runtime for 12 seconds.
 

@@ -83,7 +83,7 @@ export function speechDetector(events: {
       silence = voice || ending ? 0 : silence + 1;
       if (frames.length >= maxFrames) {
         events.fail('Speech continued for 90 seconds. Pause between instructions and try again.');
-      } else if (silence * frameMs >= (floor > 0.003 ? 400 : 340)) {
+      } else if (silence * frameMs >= (floor > 0.003 ? 560 : 500)) {
         const count = frames.length - silence + 12;
         const phrase = new Float32Array(count * samples.length);
         for (let i = 0; i < count; i++) phrase.set(frames[i]!, i * samples.length);

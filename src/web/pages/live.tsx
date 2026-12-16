@@ -149,6 +149,9 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const opening = useRef<Promise<string | undefined> | null>(null);
   const liveTurns = useRef(new Set<string>());
   const speechAbort = useRef<AbortController | null>(null);
+  const audio = useRef<AudioContext | null>(null);
+  const voiced = useRef('');
+  const sending = useRef(0);
   const spokenId = useRef<string | null>(null);
 
   const bot = state?.bots?.find((item) => item.id === botId);
@@ -204,27 +207,13 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     },
     realtime: Boolean(realtime || continuous),
     prepare: async (clientMessageId) => {
-      stopSpeech();
+      void audio.current?.suspend().catch(() => {});
       clip.current = clientMessageId;
       if (stopping || waiting || answering) return;
       if (working || pending) {
         if (!session) return;
-        const version = ++generation.current;
-        setPaused(true);
-        setPending(false);
-        setStream(null);
-        setProgress((prev) => ({ messages: prev.messages }));
-        liveTurns.current.clear();
-        try {
-          await post(route + 'interrupt', { id: session });
-          return version === generation.current ? session : undefined;
-        } catch (cause) {
-          if (version === generation.current) {
-            setError(errorMessage(cause));
-            await stop();
-          }
-          return;
-        }
+        await post(route + 'hold', { id: session, clientMessageId });
+        return session;
       }
       return continuous ? link.current?.ready : ensureSession();
     },
@@ -242,8 +231,13 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   }
 
   function receive(event: VoiceEvent) {
-    if (!clip.current || event.message !== clip.current) return;
-    if (event.heard !== undefined) showWords(event.heard);
+    const hearing = event.message === clip.current;
+    if (!event.message || (!hearing && event.message !== voiced.current)) return;
+    if (hearing && event.heard !== undefined) showWords(event.heard);
+    if ((event.caption || event.audio) && voiced.current !== event.message) {
+      silence();
+      voiced.current = event.message;
+    }
     if (event.caption) {
       setPeek(true);
       setPartial(event.caption);
@@ -257,7 +251,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
             playback.current = c;
           },
         });
-        void playLiveAudio(body, controller.signal, 'audio/pcm', () => setSpeaking(true))
+        void play(body, controller.signal, 'audio/pcm')
           .catch((cause) => {
             if (!controller.signal.aborted) {
               stopSpeech();
@@ -274,9 +268,11 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       playback.current?.enqueue(Uint8Array.from(atob(event.audio), (ch) => ch.charCodeAt(0)));
     }
     if (event.done) {
-      clip.current = '';
-      playback.current?.close();
-      playback.current = undefined;
+      if (hearing) clip.current = '';
+      if (voiced.current === event.message) {
+        playback.current?.close();
+        playback.current = undefined;
+      }
     }
   }
 
@@ -361,16 +357,38 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     setListening(true);
   }
 
-  function stopSpeech() {
-    clip.current = '';
-    setPartial('');
-    setHeard('');
-    directTurn.current = undefined;
+  function play(body: ReadableStream<Uint8Array>, signal: AbortSignal, type: string) {
+    let mine: AudioContext | undefined;
+    return playLiveAudio(
+      body,
+      signal,
+      type,
+      () => setSpeaking(true),
+      (context) => {
+        mine = context;
+        audio.current = context;
+      },
+    ).finally(() => {
+      if (audio.current === mine) audio.current = null;
+    });
+  }
+
+  function silence() {
     playback.current?.close();
     playback.current = undefined;
     speechAbort.current?.abort();
     speechAbort.current = null;
+    audio.current = null;
     setSpeaking(false);
+  }
+
+  function stopSpeech() {
+    clip.current = '';
+    voiced.current = '';
+    setPartial('');
+    setHeard('');
+    directTurn.current = undefined;
+    silence();
   }
 
   async function arm(enabled: boolean) {
@@ -756,8 +774,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         body: JSON.stringify({ id: session, messageId: progress.replyId, stream: true }),
         signal: controller.signal,
       },
-      (body, signal, type) =>
-        playLiveAudio(body, signal ?? controller.signal, type, () => setSpeaking(true)),
+      (body, signal, type) => play(body, signal ?? controller.signal, type),
     )
       .catch((cause) => {
         if (!controller.signal.aborted) setError(errorMessage(cause));
@@ -902,14 +919,14 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     if (
       !state ||
       !ready ||
-      pending ||
       stopping ||
       waiting ||
-      (!file && (voice.talking || !text.trim()))
+      (!file && (pending || voice.talking || !text.trim()))
     )
       return;
-    const version = ++generation.current;
-    if (!continuous || !file) stopSpeech();
+    const version = file ? generation.current : ++generation.current;
+    if (!file) stopSpeech();
+    sending.current++;
     setPending(true);
     setError('');
     setDraft(undefined);
@@ -917,7 +934,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       const { threadId, chatClearedAt } = state;
       const liveId = prepared ?? (await ensureSession());
       if (!liveId || version !== generation.current) return;
-      setPaused(false);
+      if (!file) setPaused(false);
       const message = {
         threadId,
         botId,
@@ -926,17 +943,30 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         clientMessageId,
         text: file ? '' : text.trim(),
       };
-      let result: SubmitMessageResponse;
+      let result: SubmitMessageResponse | { dropped: true };
       if (file) {
         const form = new FormData();
         form.set('message', JSON.stringify(message));
         form.set('file', file);
-        result = await api<SubmitMessageResponse>('/api/messages/audio', {
+        result = await api<SubmitMessageResponse | { dropped: true }>('/api/messages/audio', {
           method: 'POST',
           body: form,
         });
       } else result = await post<SubmitMessageResponse>('/api/messages', message);
       if (version !== generation.current) return;
+      if ('dropped' in result) {
+        if (clip.current === clientMessageId) {
+          clip.current = '';
+          setHeard('');
+          void audio.current?.resume().catch(() => {});
+        }
+        return;
+      }
+      if (file && voiced.current !== clientMessageId) {
+        silence();
+        if (!continuous) setPartial('');
+        setPaused(false);
+      }
       if (result.turnId) liveTurns.current.add(result.turnId);
 
       if (continuous && file) directTurn.current = result.turnId;
@@ -955,7 +985,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         setError(errorMessage(cause));
       }
     } finally {
-      if (version === generation.current) setPending(false);
+      if (!--sending.current && version === generation.current) setPending(false);
     }
   }
 

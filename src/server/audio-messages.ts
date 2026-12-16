@@ -43,7 +43,11 @@ export const messageInput = z
   })
   .strict();
 
-export function liveMessage(dependencies: AppDependencies, input: z.infer<typeof messageInput>) {
+export function liveMessage(
+  dependencies: AppDependencies,
+  input: z.infer<typeof messageInput>,
+  spoken = false,
+) {
   if (!input.liveId) return;
   if (
     !dependencies.liveIntake ||
@@ -60,7 +64,7 @@ export function liveMessage(dependencies: AppDependencies, input: z.infer<typeof
     input.text.trim().toLowerCase() === '/clear'
   )
     throw invalid('Send only a live instruction from the selected chat.');
-  return dependencies.liveIntake(input.liveId, input);
+  return dependencies.liveIntake(input.liveId, input, spoken);
 }
 
 const conflict = () =>
@@ -108,6 +112,7 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
     reply.raw.once('close', abort);
     const cleanup: Array<() => Promise<void>> = [];
     let submitting = false;
+    let settle: (() => void) | undefined;
     try {
       const verificationRequests = (await dependencies.verification?.pending('web')) ?? [];
       signal.throwIfAborted();
@@ -153,7 +158,8 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
               !value.verificationRequestId),
         )
         .parse(rawMessage);
-      const live = liveMessage(dependencies, input);
+      const live = liveMessage(dependencies, input, true);
+      settle = live?.done;
       if (live) signal = AbortSignal.any([signal, live.signal]);
       active.set(controller, input.threadId);
       if (input.text.trim().toLowerCase() === '/clear')
@@ -239,6 +245,13 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
         usageIds.add(usage.id),
       );
       signal.throwIfAborted();
+      if (live && !transcript) {
+        await pool.query(
+          'DELETE FROM audio_messages WHERE owner_id=$1 AND message_id=$2 AND response IS NULL',
+          [ownerId, input.clientMessageId],
+        );
+        return { dropped: true };
+      }
       const text = [input.text, transcript].filter(Boolean).join('\n\n');
       const displayText = input.displayText;
       if (text.length > messageTextLimit)
@@ -330,6 +343,7 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
         Object.assign(error, { retryable: true });
       throw error;
     } finally {
+      settle?.();
       active.delete(controller);
       request.raw.off('aborted', abort);
       reply.raw.off('close', abort);

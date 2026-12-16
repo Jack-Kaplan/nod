@@ -181,6 +181,7 @@ export const approvalCases = inParts(
     let image = 'first frame';
     const streams: { bytes: number; signal: AbortSignal }[] = [];
     const spokenEdit = 'Replace the title with First light.';
+    let said: string | undefined;
     let titleValue = 'Draft';
     const liveTools = new Map<string, AgentSessionOptions>();
     let liveCall: ((options: AgentSessionOptions) => Promise<void>) | undefined;
@@ -924,7 +925,7 @@ export const approvalCases = inParts(
         speech: {
           id: 'fixture',
           transcriptionConfigured: true,
-          transcribe: async () => spokenEdit,
+          transcribe: async () => said ?? spokenEdit,
           canStream: () => true,
           async streamTranscribe(input, signal) {
             const current = { bytes: 0, signal };
@@ -7796,45 +7797,120 @@ export const approvalCases = inParts(
           assert.equal(titleValue, 'First light');
           assert.deepEqual(desktopSteps, ['point', 'press', 'set_value']);
           assert.equal((await live('pulse', { id: liveId })).json().reply, 'I stopped.');
+          const speak = (id: string) =>
+            application.app.inject({
+              method: 'POST',
+              url: '/api/messages/audio',
+              headers: { ...headers, 'content-type': 'multipart/form-data; boundary=clip' },
+              payload: Buffer.from(
+                `--clip\r\nContent-Disposition: form-data; name="message"\r\n\r\n${JSON.stringify({ clientMessageId: id, threadId, botId: bot.id, liveId })}\r\n--clip\r\nContent-Disposition: form-data; name="file"; filename="test.webm"\r\nContent-Type: audio/webm\r\n\r\nsynthetic\r\n--clip--\r\n`,
+              ),
+            });
+          const gate = () => {
+            let open!: () => void;
+            const opened = new Promise<void>((resolve) => {
+              open = resolve;
+            });
+            return { open, opened };
+          };
+          const within = (work: Promise<void>, what: string) =>
+            Promise.race([work, delay(4000).then(() => assert.fail(what))]);
           const interrupted = 'Replace the title with Canyon.';
-          const begun = new Promise<void>((resolve) => {
-            ready = resolve;
-          });
-          const held = new Promise<void>((resolve) => {
-            release = resolve;
-          });
+          asked.add(interrupted);
+          const thinking = [gate(), gate(), gate(), gate()];
           liveCall = async (options) => {
-            ready();
-            await held;
-            await options.tools[0]!.execute({
-              action: 'set_value',
-              ref: '@snotes01:e8',
-              text: 'Canyon',
-            }).catch(() => {});
+            const edit = (text: string) =>
+              options.tools[0]!.execute({ action: 'set_value', ref: '@snotes01:e8', text }).catch(
+                () => {},
+              );
+            thinking[0]!.open();
+            await thinking[1]!.opened;
+            await edit('Canyon');
+            thinking[2]!.open();
+            await thinking[3]!.opened;
+            await edit('Dune');
           };
           const previous = (await send(interrupted)).json().turnId;
+          const sound = randomUUID();
+          const speech = randomUUID();
+          let changed: string;
           try {
-            await Promise.race([
-              begun,
-              delay(4000).then(() => assert.fail('The bot did not start the interrupted edit.')),
-            ]);
-            assert.equal((await live('interrupt', { id: randomUUID() })).statusCode, 409);
-            assert.equal((await live('interrupt', { id: liveId })).statusCode, 200);
+            await within(thinking[0]!.opened, 'The bot did not start the interrupted edit.');
+            assert.equal(
+              (await live('hold', { id: randomUUID(), clientMessageId: sound })).statusCode,
+              409,
+            );
+            assert.equal(
+              (await live('hold', { id: liveId, clientMessageId: sound })).statusCode,
+              200,
+            );
+            thinking[1]!.open();
+            await delay(150);
+            assert.equal(titleValue, 'First light');
+            said = '';
+            const unheard = await speak(sound);
+            assert.equal(unheard.statusCode, 200, unheard.body);
+            assert.deepEqual(unheard.json(), { dropped: true });
+            await within(thinking[2]!.opened, 'The held step did not resume after a sound.');
+            assert.equal(titleValue, 'Canyon');
+            assert.equal(
+              (await live('hold', { id: liveId, clientMessageId: speech })).statusCode,
+              200,
+            );
+            thinking[3]!.open();
+            await delay(150);
+            liveCall = async (options) => {
+              options.onEvent({ type: 'final', text: 'No changes.' });
+            };
+            said = 'Keep the old title instead.';
+            const change = await speak(speech);
+            assert.equal(change.statusCode, 200, change.body);
+            assert.equal(change.json().messageText, said);
+            changed = change.json().turnId;
           } finally {
-            release();
+            for (const step of thinking) step.open();
           }
           await waitFor(previous, 'cancelled');
-          liveCall = async (options) => {
-            options.onEvent({ type: 'final', text: 'No changes.' });
-          };
-          const changed = (await send('Keep the old title instead.')).json().turnId;
           await waitFor(changed, 'succeeded');
           assert.ok(prompts.get(changed)?.includes(interrupted));
-          assert.equal(titleValue, 'First light');
-          assert.deepEqual(desktopSteps, ['point', 'press', 'set_value']);
+          assert.equal(titleValue, 'Canyon');
+          assert.deepEqual(desktopSteps, ['point', 'press', 'set_value', 'set_value']);
           const after = (await send('Which issue is this?')).json().turnId;
           await waitFor(after, 'succeeded');
           assert.ok(!prompts.get(after)?.includes(interrupted));
+          const waiting = gate();
+          const stalled = gate();
+          liveCall = async () => {
+            waiting.open();
+            await stalled.opened;
+          };
+          said = 'Replace the title with Dusk.';
+          const opening = await speak(randomUUID());
+          assert.equal(opening.statusCode, 200, opening.body);
+          try {
+            await within(waiting.opened, 'The bot did not start the first half.');
+            const rest = randomUUID();
+            assert.equal(
+              (await live('hold', { id: liveId, clientMessageId: rest })).statusCode,
+              200,
+            );
+            liveCall = async (options) => {
+              options.onEvent({ type: 'final', text: 'No changes.' });
+            };
+            said = 'And make it bold.';
+            const joined = await speak(rest);
+            assert.equal(joined.statusCode, 200, joined.body);
+            assert.equal(
+              joined.json().messageText,
+              'Replace the title with Dusk. And make it bold.',
+            );
+            await waitFor(opening.json().turnId, 'cancelled');
+            await waitFor(joined.json().turnId, 'succeeded');
+          } finally {
+            stalled.open();
+            said = undefined;
+          }
+          assert.equal(titleValue, 'Canyon');
           liveCall = undefined;
           await request('PATCH', '/api/computer-use', { enabled: false });
           assert.equal((await send(guide)).statusCode, 409);
@@ -7901,7 +7977,7 @@ export const approvalCases = inParts(
           liveCall = undefined;
           clipId = randomUUID();
           assert.equal((await append(0)).statusCode, 200);
-          await live('interrupt', { id: liveId });
+          await live('hold', { id: liveId, clientMessageId: randomUUID() });
           assert.ok(streams.at(-1)?.signal.aborted);
           assert.equal((await submit(pcm)).statusCode, 409);
           clipId = randomUUID();
@@ -7959,17 +8035,19 @@ export const approvalCases = inParts(
           const lateRecording = submit(pcm).then((value) => value);
           for (let i = 0; i < 100 && !responding; i++) await delay(10);
           assert.ok(responding);
-          await live('interrupt', { id: liveId });
-          assert.equal(closedConnections, 1);
           delayed = undefined;
+          const lateClip = clipId;
           clipId = randomUUID();
           assert.equal((await append(0)).statusCode, 200);
-          const nextRecording = await submit(pcm);
-          assert.equal(nextRecording.statusCode, 200, nextRecording.body);
-          assert.equal(liveLinks.length, 2);
+          const nextRecording = submit(pcm).then((value) => value);
+          await delay(100);
+          assert.equal(closedConnections, 0);
           releaseResponse();
-          assert.notEqual((await lateRecording).statusCode, 200);
-          await waitFor(nextRecording.json().turnId, 'succeeded');
+          assert.equal((await lateRecording).statusCode, 200, (await lateRecording).body);
+          const followed = await nextRecording;
+          assert.equal(followed.statusCode, 200, followed.body);
+          assert.equal(liveLinks.length, 1);
+          await waitFor(followed.json().turnId, 'succeeded');
           await live('stop', { panelId });
           assert.ok(liveLinks[0]?.aborted);
           const events = (await voiceOnly.response).body
@@ -7977,8 +8055,9 @@ export const approvalCases = inParts(
             .split('\n')
             .map((line) => JSON.parse(line));
           assert.ok(events[0].ready);
-          assert.equal(events.filter((event) => event.audio).length, 3);
-          assert.ok(!events.some((event) => event.caption === 'Stale answer'));
+          assert.equal(events.filter((event) => event.audio).length, 4);
+          const order = events.flatMap((event) => (event.message ? [event.message] : []));
+          assert.ok(order.lastIndexOf(lateClip) < order.indexOf(clipId));
           assert.equal(events.at(-1).message, clipId);
           assert.ok(events.at(-1).done);
           await request('PATCH', '/api/computer-use', { enabled: true });
@@ -8000,7 +8079,7 @@ export const approvalCases = inParts(
           assert.equal((await append(0)).statusCode, 200);
           for (let i = 0; i < 100 && pictures.length < 2; i++) await delay(10);
           assert.deepEqual(pictures, ['first frame', 'second frame']);
-          await live('interrupt', { id: liveId });
+          await live('audio', { id: liveId, clientMessageId: clipId, offset: 0, pcm: null });
           hideWindow = true;
           clipId = randomUUID();
           await append(0);

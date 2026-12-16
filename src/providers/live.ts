@@ -21,7 +21,8 @@ type RealtimeEvent = {
   delta: string;
   transcript: string;
   usage?: Record<string, unknown>;
-  error?: { message: string };
+  error?: { message: string; event_id?: string };
+  item?: { id?: string };
   response: {
     id: string;
     status: string;
@@ -123,6 +124,7 @@ export function createLiveProvider(
       socket.binaryType = 'arraybuffer';
       let ready = false;
       let closed = false;
+      let leaving = false;
       let rejectTurn: ((error: Error) => void) | undefined;
       let receive: ((event: RealtimeEvent) => void) | undefined;
       const images: string[] = [];
@@ -200,7 +202,11 @@ export function createLiveProvider(
               answer = '',
               committed = false,
               complete = false,
-              delegate = false;
+              delegate = false,
+              spoken = google,
+              unheard = false;
+            const waiting: [string | undefined, string | undefined][] = [];
+            const made: string[] = [];
             let itemId: string | undefined, responseId: string | undefined;
             let timeout: ReturnType<typeof setTimeout> | undefined;
             const result = new Promise<LiveResult>((done, refuse) => {
@@ -213,8 +219,16 @@ export function createLiveProvider(
                   ...(delegate ? { handoff: true as const } : { answer: answer.trim() }),
                 });
               };
+              const tidy = (event: object) =>
+                send({ event_id: 'tidy_' + randomUUID().replaceAll('-', ''), ...event });
+              const settle = () => {
+                for (const id of itemId ? [itemId, ...made] : made)
+                  tidy({ type: 'conversation.item.delete', item_id: id });
+                done({ transcript: '', answer: '' });
+              };
               const emit = (audio?: string, delta?: string) => {
-                if (stop.aborted || !committed || delegate) return;
+                if (stop.aborted || !committed || delegate || unheard) return;
+                if (!spoken) return void waiting.push([audio, delta]);
                 if (audio) output({ audio });
                 if (delta) {
                   answer += delta;
@@ -227,6 +241,9 @@ export function createLiveProvider(
                   preview = text;
                   output({ heard: text.slice(-512) });
                 }
+                if (spoken || !text.trim()) return;
+                spoken = true;
+                for (const [audio, delta] of waiting.splice(0)) emit(audio, delta);
               };
               receive = (event) => {
                 if (google) {
@@ -281,13 +298,22 @@ export function createLiveProvider(
                     if (itemId && itemId === event.item_id) {
                       recognition = event.usage;
                       transcript = event.transcript;
-                      if (!transcript?.trim()) return fail('No speech was detected.');
+                      if (!transcript?.trim()) {
+                        unheard = true;
+                        if (complete) return settle();
+                        tidy({ type: 'response.cancel' });
+                        break;
+                      }
                       showInput(transcript);
                       finish();
                     }
                     break;
                   case 'response.created':
                     responseId = event.response.id;
+                    break;
+                  case 'response.output_item.added':
+                    if (responseId && event.response_id === responseId && event.item?.id)
+                      made.push(event.item.id);
                     break;
                   case 'response.output_audio.delta':
                     if (responseId && event.response_id === responseId) emit(event.delta);
@@ -300,6 +326,7 @@ export function createLiveProvider(
                     const result = event.response;
                     if (!responseId || result.id !== responseId) return;
                     if (result.usage) tokens = result.usage;
+                    if (unheard) return settle();
                     if (result.status !== 'completed')
                       return fail(
                         result.status_details?.error?.message ??
@@ -311,9 +338,11 @@ export function createLiveProvider(
                         if (!window || part.name !== work.name || delegate)
                           return fail('Unexpected tool request.');
                         delegate = true;
+                        made.push('result_' + randomUUID().replaceAll('-', '').slice(0, 20));
                         send({
                           type: 'conversation.item.create',
                           item: {
+                            id: made.at(-1),
                             type: 'function_call_output',
                             call_id: part.call_id,
                             output: 'Awaiting the result in Nod.',
@@ -374,6 +403,7 @@ export function createLiveProvider(
               usage.durationMs = Date.now() - start;
               if (tokens) metering(id, tokens, usage, recognition);
               report(usage);
+              if (leaving) fail('The provider ended this session.');
             }
           },
         };
@@ -422,13 +452,18 @@ export function createLiveProvider(
             const event = JSON.parse(
               typeof data === 'string' ? data : Buffer.from(data).toString(),
             );
+            if (event.error?.event_id?.startsWith('tidy_')) return;
             if (event.error && event.type !== 'conversation.item.input_audio_transcription.failed')
               return fail(
                 [event.error.code, event.error.status, event.error.type, event.error.message]
                   .filter(Boolean)
                   .join(' '),
               );
-            if (event.goAway) return fail('The provider ended this session. Start a new session.');
+            if (event.goAway) {
+              if (!receive) return fail('The provider ended this session.');
+              leaving = true;
+              return;
+            }
             if (!ready && (google ? event.setupComplete : event.type === 'session.updated')) {
               clearTimeout(timer);
               ready = true;

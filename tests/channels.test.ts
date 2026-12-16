@@ -3786,8 +3786,13 @@ test('Live reuses an authenticated socket, keeps screen data out of commands and
   for (const engine of ['google', 'openai'] as const) {
     const google = engine === 'google';
     const events = new EventTarget();
-    const sent: { type?: string; realtimeInput?: { audio?: { data: string } }; audio?: string }[] =
-      [];
+    const sent: {
+      type?: string;
+      realtimeInput?: { audio?: { data: string } };
+      audio?: string;
+      item_id?: string;
+      event_id?: string;
+    }[] = [];
     const key = randomUUID();
     let closed = 0;
     const socket = Object.assign(events, {
@@ -3925,6 +3930,42 @@ test('Live reuses an authenticated socket, keeps screen data out of commands and
         { heard: 'What animal?' },
       ]);
     }
+    if (!google) {
+      const outputs: unknown[] = [];
+      const noise = new PassThrough();
+      const unheard = connection.respond(
+        noise,
+        controller.signal,
+        (v) => outputs.push(v),
+        (u) => calls.push(u.status),
+      );
+      noise.end(Buffer.alloc(6400));
+      await new Promise(setImmediate);
+      emit({ type: 'input_audio_buffer.committed', item_id: 'noise' });
+      emit({ type: 'response.created', response: { id: 'chatter' } });
+      emit({ type: 'response.output_item.added', response_id: 'chatter', item: { id: 'reply' } });
+      emit({ type: 'response.output_audio.delta', response_id: 'chatter', delta: 'AAAA' });
+      emit({
+        type: 'conversation.item.input_audio_transcription.completed',
+        item_id: 'noise',
+        transcript: ' ',
+      });
+      assert.equal(sent.at(-1)?.type, 'response.cancel');
+      emit({
+        type: 'error',
+        error: { message: 'Nothing to cancel.', event_id: sent.at(-1)?.event_id },
+      });
+      emit({ type: 'response.done', response: { id: 'chatter', status: 'cancelled' } });
+      assert.deepEqual(await unheard, { transcript: '', answer: '' });
+      assert.deepEqual(outputs, []);
+      assert.deepEqual(
+        sent.slice(-2).map((item) => [item.type, item.item_id]),
+        [
+          ['conversation.item.delete', 'noise'],
+          ['conversation.item.delete', 'reply'],
+        ],
+      );
+    }
     assert.equal(closed, 0);
     assert.ok(!JSON.stringify(sent).includes('use screen instructions'));
     const input = new PassThrough();
@@ -3939,7 +3980,12 @@ test('Live reuses an authenticated socket, keeps screen data out of commands and
     input.end();
     await assert.rejects(cancelled, { name: 'AbortError' });
     assert.equal(closed, 1);
-    assert.deepEqual(calls, ['succeeded', 'succeeded', 'cancelled']);
+    assert.deepEqual(calls, [
+      'succeeded',
+      'succeeded',
+      ...(google ? [] : ['succeeded']),
+      'cancelled',
+    ]);
     const refused = provider.connect({
       instructions: '',
       window: false,
@@ -3952,6 +3998,36 @@ test('Live reuses an authenticated socket, keeps screen data out of commands and
       refused,
       (error: Error) => error.message.includes('403') && !error.message.includes(key),
     );
+    if (google) {
+      const lost: string[] = [];
+      const ending = provider.connect({
+        instructions: '',
+        window: false,
+        signal: controller.signal,
+        failed: (error) => lost.push(error.message),
+      });
+      await new Promise(setImmediate);
+      events.dispatchEvent(new Event('open'));
+      emit({ setupComplete: {} });
+      const last = await ending;
+      const speech = new PassThrough();
+      const reply = last.respond(
+        speech,
+        controller.signal,
+        () => {},
+        () => {},
+      );
+      speech.end(Buffer.alloc(6400));
+      await new Promise(setImmediate);
+      emit({ goAway: { timeLeft: '5s' } });
+      assert.deepEqual(lost, []);
+      emit({ serverContent: { outputTranscription: { text: 'A cat.' } } });
+      emit({ serverContent: { turnComplete: true } });
+      emit({ serverContent: { inputTranscription: { text: 'What animal?' } } });
+      assert.deepEqual(await reply, { transcript: 'What animal?', answer: 'A cat.' });
+      await new Promise(setImmediate);
+      assert.equal(lost.length, 1);
+    }
   }
 });
 

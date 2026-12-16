@@ -3,9 +3,11 @@ export async function playLiveAudio(
   signal: AbortSignal,
   type: string,
   started: () => void,
+  opened?: (context: AudioContext) => void,
 ) {
   signal.throwIfAborted();
   const context = new AudioContext();
+  opened?.(context);
   let next = 0;
   let ended: Promise<void> | undefined;
   const close = () => {

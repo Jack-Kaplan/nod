@@ -4,6 +4,12 @@ export class SpeechProviderError extends Error {
   readonly statusCode = 400;
 }
 
+export class NoSpeechError extends SpeechProviderError {
+  constructor() {
+    super('No speech was detected. Check your microphone and record again.');
+  }
+}
+
 export interface SpeechSynthesisOptions {
   voice?: string;
   onPcm?(chunk: Uint8Array): Promise<void>;

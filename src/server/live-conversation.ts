@@ -24,10 +24,13 @@ export function createLiveConversation(
   const { signal } = lifetime;
   const stream = new PassThrough();
   let connection: LiveConnection | undefined;
+  let opening: Promise<LiveConnection> | undefined;
+  let turns = 0;
+  let last: Promise<void> = Promise.resolve();
   let ready = false;
   let timer: NodeJS.Timeout | undefined;
   let previous: string | undefined;
-  let result: { message: string; answer: string | null } | undefined;
+  const results = new Map<string, { message: string; answer: string | null }>();
   let activity = 0;
   let sampling: Promise<void> | undefined;
   let nextCheck = 0;
@@ -89,7 +92,12 @@ export function createLiveConversation(
       });
     return sampling;
   }
-  async function open() {
+  function open() {
+    return (opening ??= connect().finally(() => {
+      opening = undefined;
+    }));
+  }
+  async function connect() {
     await check();
     if (!connection) {
       const session = await provider.connect({
@@ -104,7 +112,11 @@ export function createLiveConversation(
         ].join('\n'),
         window: Boolean(frame) || whole,
         signal,
-        failed: fail,
+        failed(error) {
+          if (turns) return fail(error);
+          clearTimeout(timer);
+          connection = undefined;
+        },
       });
       if (signal.aborted) {
         session.close();
@@ -131,19 +143,28 @@ export function createLiveConversation(
     if (!ready) return;
     return async (pcm, stop, report) => {
       stop.throwIfAborted();
-      const active = await open();
-      stop.throwIfAborted();
+      const earlier = last;
+      let finished!: () => void;
+      last = new Promise<void>((resolve) => {
+        finished = resolve;
+      });
+      let active: LiveConnection | undefined;
       const release = () => {
-        if (connection !== active) return;
+        if (!active || connection !== active) return;
         connection = undefined;
         clearTimeout(timer);
         active.close();
       };
-      stop.addEventListener('abort', release, { once: true });
-      activity = Infinity;
-      void sample();
       let saving: Promise<void> | undefined;
+      turns++;
       try {
+        await earlier;
+        stop.throwIfAborted();
+        active = await open();
+        stop.throwIfAborted();
+        stop.addEventListener('abort', release, { once: true });
+        activity = Infinity;
+        void sample();
         const reply = await active.respond(
           pcm,
           stop,
@@ -158,12 +179,11 @@ export function createLiveConversation(
         );
         signal.throwIfAborted();
         stop.throwIfAborted();
-        if (
-          !reply.transcript.trim() ||
-          (reply.handoff === true ? !frame && !whole : !reply.answer?.trim())
-        )
+        if (!reply.transcript.trim()) return '';
+        if (reply.handoff === true ? !frame && !whole : !reply.answer?.trim())
           throw new SpeechProviderError('No complete voice reply arrived.');
-        result = { message, answer: reply.handoff === true ? null : reply.answer };
+        if (results.size > 8) results.delete(results.keys().next().value!);
+        results.set(message, { message, answer: reply.handoff === true ? null : reply.answer });
         write({ message, done: true });
         return reply.transcript;
       } catch (error) {
@@ -172,16 +192,18 @@ export function createLiveConversation(
         throw error;
       } finally {
         stop.removeEventListener('abort', release);
-        if (connection === active) activity = Date.now() + 1500;
+        turns--;
+        finished();
+        if (active && connection === active) activity = Date.now() + 1500;
         await saving;
       }
     };
   }
   function take(message: string) {
-    if (signal.aborted || !result || result.message !== message)
+    const reply = results.get(message);
+    if (signal.aborted || !reply)
       throw new IntegrationError('This live reply expired. Speak again.', 409);
-    const reply = result;
-    result = undefined;
+    results.delete(message);
     return reply;
   }
   return { start, stream, transcribe, take, close, signal };

@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { IntegrationError } from './integration-connection.ts';
 import { createLiveConversation, type LiveServices } from './live-conversation.ts';
 import { captureSpeech } from './live-audio.ts';
-import type { SpeechService } from './speech.ts';
+import { NoSpeechError } from '../ports/speech.ts';
+import { SpeechSetupError, type SpeechService } from './speech.ts';
 
 export type LiveSpeech = Pick<SpeechService, 'configured' | 'synthesize'> &
   Partial<
@@ -55,6 +56,11 @@ type Session = Selection & {
   lastMessage?: string;
   capture?: ReturnType<typeof captureSpeech>;
   interrupted?: { text: string; revision: number };
+  acted?: boolean;
+  spoke?: string;
+  heard?: number;
+  settled?: Promise<void>;
+  hold?: { message: string; at: number; released: Promise<void>; release(): void };
   expires: number;
   step?: string;
   lastView?: string;
@@ -62,12 +68,13 @@ type Session = Selection & {
 };
 type Scope = { threadId?: string; botId?: string; clientMessageId?: string };
 const lifetime = 12_000;
+const sameBreath = 1_500;
 const closed = () =>
   new IntegrationError('This live session ended. Start a new session in Nod.', 409);
 
 export function createLiveDesktop(pool: Pool, ownerId: string) {
   let session: Session | undefined;
-  let verifySpeech: SpeechService['transcribe'] | undefined;
+  let voice: LiveSpeech | undefined;
   let startingPanelId: string | undefined;
   let timer: NodeJS.Timeout | undefined;
   let generation = 0;
@@ -80,6 +87,7 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
     if (!session) return;
     const { id, controller, botId } = session;
     session.channel?.close();
+    session.hold?.release();
     session = undefined;
     clearTimeout(timer);
     controller.abort(closed());
@@ -101,15 +109,63 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
     return session?.id === id && session.mode === 'computer' && Date.now() < session.expires;
   }
 
-  function setStep(id: string, value: string | undefined) {
-    if (session && session.id === id) session.step = value;
+  function setStep(id: string, value: string | undefined, acting = false) {
+    if (!session || session.id !== id) return;
+    session.step = value;
+    if (acting) session.acted = true;
   }
 
-  function intake(id: string, scope: Scope) {
+  function hold(current: Session, message: string) {
+    if (current.capture && current.capture.message !== message) {
+      current.capture.cancel();
+      current.capture = undefined;
+    }
+    const previous = current.hold;
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const timer = setTimeout(() => resume(current, message), 100_000).unref();
+    current.hold = {
+      message,
+      at: Date.now(),
+      released,
+      release() {
+        clearTimeout(timer);
+        release();
+      },
+    };
+    previous?.release();
+  }
+
+  function resume(current: Session, message?: string) {
+    if (!current.hold || current.hold.message !== message) return;
+    current.hold.release();
+    current.hold = undefined;
+  }
+
+  async function resumed(id: string, signal: AbortSignal) {
+    for (let current = get(id); current.hold; current = get(id)) {
+      const { released } = current.hold;
+      await new Promise<void>((resolve, reject) => {
+        const stop = () => reject(signal.reason);
+        signal.addEventListener('abort', stop, { once: true });
+        void released.then(() => {
+          signal.removeEventListener('abort', stop);
+          resolve();
+        });
+        if (signal.aborted) stop();
+      });
+    }
+  }
+
+  function intake(id: string, scope: Scope, spoken = false) {
     const current = get(id);
     current.controller.signal.throwIfAborted();
     if (scope.threadId !== current.threadId || scope.botId !== current.botId) throw closed();
-    if (current.lastMessage !== scope.clientMessageId) {
+    const message = scope.clientMessageId;
+    const accept = () => {
+      if (current.lastMessage === message) return;
       current.input.abort(
         new IntegrationError(
           'The owner sent a new instruction. Read it before taking another step.',
@@ -117,46 +173,92 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
         ),
       );
       current.input = new AbortController();
-      current.lastMessage = scope.clientMessageId;
+      current.lastMessage = message;
       current.revision++;
+      current.acted = false;
       if (current.interrupted?.revision !== current.revision) current.interrupted = undefined;
+    };
+    if (!spoken) accept();
+    const arrived = Date.now();
+    const held = spoken && current.hold?.message === message ? current.hold?.at : undefined;
+    const earlier = current.settled;
+    let done = () => {};
+    if (spoken) {
+      current.spoke = message;
+      current.settled = new Promise<void>((resolve) => {
+        done = resolve;
+      });
     }
     const capture = current.capture;
-    if (capture && capture.message !== scope.clientMessageId) {
+    if (capture && capture.message !== message) {
       capture.cancel();
       current.capture = undefined;
     }
-    const finish: SpeechService['transcribe'] | undefined =
-      current.realtime || current.continuous
-        ? async (audio, signal, report) => {
-            if (
-              !signal ||
-              !capture ||
-              current.capture !== capture ||
-              capture.message !== scope.clientMessageId
-            )
-              throw new IntegrationError('The live audio stream ended. Speak again.', 409);
-            current.capture = undefined;
-            const text = await capture.finish(audio, signal, report);
-            if (!current.continuous) return text;
-            signal.throwIfAborted();
-            if (!current.channel || get(id) !== current) throw closed();
-            const reply = current.channel.take(capture.message);
-            if (reply.answer !== null) {
-              current.answer = { message: reply.message, text: reply.answer };
-              return text;
-            }
-            if (current.mode === 'talk' || !verifySpeech)
-              throw new IntegrationError('Set up speech recognition for computer requests.', 409);
-            return verifySpeech(audio, signal, report);
-          }
-        : undefined;
-    return {
-      id,
-      signal: AbortSignal.any([current.controller.signal, current.input.signal]),
-      continuous: Boolean(current.continuous),
-      finish,
+    const listen: SpeechService['transcribe'] = async (audio, signal, report) => {
+      if (!current.realtime && !current.continuous) {
+        if (!voice?.transcribe || !voice.transcriptionConfigured) throw new SpeechSetupError();
+        return voice.transcribe(audio, signal, report);
+      }
+      if (!signal || !capture || current.capture !== capture || capture.message !== message)
+        throw new IntegrationError('The live audio stream ended. Speak again.', 409);
+      current.capture = undefined;
+      const text = await capture.finish(audio, signal, report);
+      if (!current.continuous || !text) return text;
+      signal.throwIfAborted();
+      if (!current.channel || get(id) !== current) throw closed();
+      const reply = current.channel.take(capture.message);
+      if (reply.answer !== null) {
+        current.answer = { message: reply.message, text: reply.answer };
+        return text;
+      }
+      if (current.mode === 'talk' || !voice?.transcribe)
+        throw new IntegrationError('Set up speech recognition for computer requests.', 409);
+      return voice.transcribe(audio, signal, report);
     };
+    const finish: SpeechService['transcribe'] = async (audio, signal, report) => {
+      try {
+        const text = await listen(audio, signal, report).catch((error: unknown) => {
+          if (error instanceof NoSpeechError) return '';
+          throw error;
+        });
+        if (!text) return '';
+        await earlier;
+        signal?.throwIfAborted();
+        if (get(id) !== current) throw closed();
+        await cancel?.({ liveId: id, botId: current.botId });
+        const { rows } = await pool.query<{ text: string }>(
+          `SELECT left(m.text, 2000) AS text FROM messages m
+           JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
+           WHERE m.id=$1 AND m.owner_id=$2 AND m.thread_id=$3 AND u.live_id=$4
+             AND m.role='user' AND m.hidden_at IS NULL AND u.status='cancelled'`,
+          [current.lastMessage ?? null, ownerId, current.threadId, id],
+        );
+        if (get(id) !== current) throw closed();
+        const joins = held !== undefined && held - (current.heard ?? 0) < sameBreath;
+        const unstarted = joins && !current.acted ? rows[0]?.text : undefined;
+        current.step = undefined;
+        accept();
+        current.heard = arrived;
+        current.interrupted =
+          unstarted === undefined && rows[0]
+            ? { text: rows[0].text, revision: current.revision }
+            : undefined;
+        live.signal = AbortSignal.any([current.controller.signal, current.input.signal]);
+        return unstarted === undefined ? text : `${unstarted} ${text}`;
+      } finally {
+        resume(current, message);
+      }
+    };
+    const live = {
+      id,
+      signal: spoken
+        ? current.controller.signal
+        : AbortSignal.any([current.controller.signal, current.input.signal]),
+      continuous: Boolean(current.continuous),
+      finish: spoken ? finish : undefined,
+      done,
+    };
+    return live;
   }
 
   function registerRoutes(
@@ -170,7 +272,7 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
       signal: AbortSignal,
     ) => Promise<string | undefined>,
   ) {
-    verifySpeech = speech?.transcribe;
+    voice = speech;
     cancel = stop;
     app.addHook('preClose', async () => {
       await end();
@@ -285,6 +387,7 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
             current.capture.cancel();
             current.capture = undefined;
           }
+          resume(current, clientMessageId);
           return { ok: true };
         }
         const transcribe = current.continuous
@@ -292,7 +395,11 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
           : current.realtime && speech?.streamingConfigured
             ? speech.streamTranscribe
             : undefined;
-        if (!transcribe || current.lastMessage === clientMessageId)
+        if (
+          !transcribe ||
+          current.lastMessage === clientMessageId ||
+          current.spoke === clientMessageId
+        )
           throw new IntegrationError('This session does not accept streamed audio.', 409);
         const bytes = Buffer.from(pcm, 'base64');
         if (!bytes.length || bytes.length % 640)
@@ -308,33 +415,15 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
         return { ok: true };
       },
     );
-    app.post('/api/computer-use/live/interrupt', async (request) => {
-      const { id } = z.object({ id: z.uuid() }).strict().parse(request.body);
+    app.post('/api/computer-use/live/hold', async (request) => {
+      const { id, clientMessageId } = z
+        .object({ id: z.uuid(), clientMessageId: z.uuid() })
+        .strict()
+        .parse(request.body);
       const current = get(id);
       current.controller.signal.throwIfAborted();
-      current.controller.abort(closed());
-      current.capture = undefined;
-      current.step = undefined;
-      current.revision++;
-      try {
-        await cancel?.({ liveId: id, botId: current.botId });
-        const { rows } = await pool.query<{ text: string }>(
-          `SELECT left(m.text, 2000) AS text FROM messages m
-           JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
-           WHERE m.id=$1 AND m.owner_id=$2 AND m.thread_id=$3 AND u.live_id=$4
-             AND m.role='user' AND m.hidden_at IS NULL AND u.status='cancelled'`,
-          [current.lastMessage ?? null, ownerId, current.threadId, id],
-        );
-        if (get(id) !== current) throw closed();
-        current.interrupted = rows[0] && { text: rows[0].text, revision: current.revision + 1 };
-        current.controller = new AbortController();
-        current.input = new AbortController();
-        renew(current);
-        return { ok: true };
-      } catch (cause) {
-        if (session === current) await end(current.panelId);
-        throw cause;
-      }
+      hold(current, clientMessageId);
+      return { ok: true };
     });
     app.post('/api/computer-use/live/pulse', async (request) => {
       const { id } = z.object({ id: z.uuid() }).strict().parse(request.body);
@@ -466,5 +555,5 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
     });
   }
 
-  return { get, whole, setStep, intake, end, registerRoutes };
+  return { get, whole, setStep, resumed, intake, end, registerRoutes };
 }
