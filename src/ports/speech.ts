@@ -6,6 +6,7 @@ export class SpeechProviderError extends Error {
 
 export interface SpeechSynthesisOptions {
   voice?: string;
+  onPcm?(chunk: Uint8Array): Promise<void>;
 }
 
 export interface GeneratedAudio {
@@ -26,6 +27,12 @@ export interface SpeechProvider {
     report?: (usage: ProviderUsageEvent) => void,
     options?: SpeechSynthesisOptions,
   ): Promise<GeneratedAudio>;
+  canStream?(): boolean;
+  streamTranscribe?(
+    pcm: AsyncIterable<Uint8Array>,
+    signal: AbortSignal,
+    report?: (usage: ProviderUsageEvent) => void,
+  ): Promise<string>;
   transcribe?(
     audio: {
       bytes: Uint8Array;

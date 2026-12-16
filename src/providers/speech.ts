@@ -8,6 +8,7 @@ export async function readSpeechResponse(
   limit: number,
   provider = 'The voice service',
   secrets: string[] = [],
+  onChunk?: (chunk: Uint8Array) => Promise<void>,
 ) {
   if (!response.ok || !response.body) {
     if (response.status === 401 || response.status === 403) {
@@ -36,6 +37,7 @@ export async function readSpeechResponse(
       if (part.done) return Buffer.concat(chunks);
       size += part.value.length;
       if (size > limit) throw new Error('The speech response is too large.');
+      if (onChunk) await onChunk(part.value);
       chunks.push(part.value);
     }
   } finally {

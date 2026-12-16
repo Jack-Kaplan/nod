@@ -1,13 +1,17 @@
+import { PassThrough } from 'node:stream';
+import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { IntegrationError } from './integration-connection.ts';
+import { captureSpeech } from './live-audio.ts';
 import type { SpeechService } from './speech.ts';
 
 const chat = z
   .object({
     panelId: z.uuid(),
+    realtime: z.boolean().optional(),
     threadId: z.uuid(),
     botId: z.uuid().optional(),
   })
@@ -32,6 +36,7 @@ type Session = Selection & {
   input: AbortController;
   revision: number;
   lastMessage?: string;
+  capture?: ReturnType<typeof captureSpeech>;
   interrupted?: { text: string; revision: number };
   expires: number;
   step?: string;
@@ -92,14 +97,37 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
       current.revision++;
       if (current.interrupted?.revision !== current.revision) current.interrupted = undefined;
     }
-    return { id, signal: current.controller.signal };
+    const capture = current.capture;
+    if (capture && capture.message !== scope.clientMessageId) {
+      capture.cancel();
+      current.capture = undefined;
+    }
+    const finish: SpeechService['transcribe'] | undefined = current.realtime
+      ? async (audio, signal, report) => {
+          if (
+            !signal ||
+            !capture ||
+            current.capture !== capture ||
+            capture.message !== scope.clientMessageId
+          )
+            throw new IntegrationError('The live audio stream ended. Speak again.', 409);
+          current.capture = undefined;
+          return capture.finish(audio, signal, report);
+        }
+      : undefined;
+    return {
+      id,
+      signal: AbortSignal.any([current.controller.signal, current.input.signal]),
+      finish,
+    };
   }
 
   function registerRoutes(
     app: FastifyInstance,
     verify: (target: Selection) => Promise<void>,
     stop: typeof cancel,
-    speech?: Pick<SpeechService, 'configured' | 'synthesize'>,
+    speech?: Pick<SpeechService, 'configured' | 'synthesize'> &
+      Partial<Pick<SpeechService, 'streamingConfigured' | 'streamTranscribe'>>,
   ) {
     cancel = stop;
     app.addHook('preClose', async () => {
@@ -107,6 +135,11 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
     });
     app.post('/api/computer-use/live/start', async (request) => {
       const input = selection.parse(request.body);
+      if (input.realtime && !speech?.streamingConfigured)
+        throw new IntegrationError(
+          'Live transcription is unavailable. Check the voice settings.',
+          409,
+        );
       if (session && Date.now() >= session.expires) await end(session.panelId);
       if (session) throw new IntegrationError('Stop the current live session first.', 409);
       const version = ++generation;
@@ -135,11 +168,59 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
         if (generation === version) startingPanelId = undefined;
       }
     });
+    app.post(
+      '/api/computer-use/live/audio',
+      { config: { rateLimit: { max: 700, timeWindow: '1 minute' } }, bodyLimit: 32_768 },
+      async (request) => {
+        const { id, clientMessageId, offset, pcm } = z
+          .object({
+            id: z.uuid(),
+            clientMessageId: z.uuid(),
+            offset: z.number().int().nonnegative(),
+            pcm: z.string().min(4).max(22_000).base64().nullable(),
+          })
+          .strict()
+          .parse(request.body);
+        const current = get(id);
+        current.controller.signal.throwIfAborted();
+        if (pcm === null) {
+          if (current.capture?.message === clientMessageId) {
+            current.capture.cancel();
+            current.capture = undefined;
+          }
+          return { ok: true };
+        }
+        if (
+          !current.realtime ||
+          !speech?.streamingConfigured ||
+          !speech.streamTranscribe ||
+          current.lastMessage === clientMessageId
+        )
+          throw new IntegrationError('This session does not accept streamed audio.', 409);
+        const bytes = Buffer.from(pcm, 'base64');
+        if (!bytes.length || bytes.length % 640)
+          throw new IntegrationError('Invalid live audio frame.', 400);
+        if (!current.capture) {
+          if (offset !== 0)
+            throw new IntegrationError('The start of the recording is missing.', 409);
+          current.capture = captureSpeech(
+            clientMessageId,
+            speech.streamTranscribe,
+            current.controller.signal,
+          );
+        }
+        if (current.capture.message !== clientMessageId)
+          throw new IntegrationError('Finish the current recording first.', 409);
+        await current.capture.write(offset, bytes);
+        return { ok: true };
+      },
+    );
     app.post('/api/computer-use/live/interrupt', async (request) => {
       const { id } = z.object({ id: z.uuid() }).strict().parse(request.body);
       const current = get(id);
       current.controller.signal.throwIfAborted();
       current.controller.abort(closed());
+      current.capture = undefined;
       current.step = undefined;
       current.revision++;
       try {
@@ -238,8 +319,8 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
     app.post('/api/computer-use/live/speak', async (request, reply) => {
       if (!speech?.configured)
         return reply.code(409).send({ error: 'Set up a voice in Settings first.' });
-      const { id, messageId } = z
-        .object({ id: z.uuid(), messageId: z.uuid() })
+      const { id, messageId, stream } = z
+        .object({ id: z.uuid(), messageId: z.uuid(), stream: z.boolean().optional() })
         .strict()
         .parse(request.body);
       const current = get(id);
@@ -255,10 +336,30 @@ export function createLiveDesktop(pool: Pool, ownerId: string) {
       const controller = new AbortController();
       const abort = () => controller.abort();
       reply.raw.once('close', abort);
-      const signal = AbortSignal.any([controller.signal, current.controller.signal]);
+      const signal = AbortSignal.any([
+        controller.signal,
+        current.controller.signal,
+        current.input.signal,
+      ]);
+      let output: PassThrough | undefined;
+      const onPcm = async (chunk: Uint8Array) => {
+        signal.throwIfAborted();
+        if (!output) {
+          output = new PassThrough();
+          reply.type('audio/pcm').send(output);
+        }
+        if (!output.write(chunk)) await once(output, 'drain', { signal });
+      };
+      reply.header('Cache-Control', 'no-store');
       try {
-        const audio = await speech.synthesize(text, signal);
-        return reply.header('Cache-Control', 'no-store').type(audio.mimeType).send(audio.bytes);
+        const audio = await speech.synthesize(text, signal, stream ? { onPcm } : undefined);
+        if (!output) return reply.type(audio.mimeType).send(audio.bytes);
+        output.end();
+        return reply;
+      } catch (cause) {
+        if (!output) throw cause;
+        output.destroy(new Error('The speech stream stopped.'));
+        return reply;
       } finally {
         reply.raw.off('close', abort);
       }

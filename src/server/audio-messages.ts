@@ -233,7 +233,7 @@ export function registerAudioMessages(app: FastifyInstance, dependencies: AppDep
       }, pool);
       if (accepted.response) return accepted.response;
       const usageIds = new Set<string>();
-      const transcript = await speech!.transcribe(recording, signal, (usage) =>
+      const transcript = await (live?.finish ?? speech!.transcribe)(recording, signal, (usage) =>
         usageIds.add(usage.id),
       );
       signal.throwIfAborted();

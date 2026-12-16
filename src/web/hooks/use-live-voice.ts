@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import captureUrl from '../lib/live-capture.js?worker&url';
+import { post, errorMessage } from '../lib/api';
 import { speechDetector } from '../lib/live-voice';
 import { microphoneError, savedMicrophone } from '../lib/recording';
 
@@ -7,8 +8,9 @@ export function useLiveVoice(options: {
   enabled: boolean;
   suspended: boolean;
   ready(): void;
-  interrupt(): Promise<boolean>;
-  send(file: File): Promise<void>;
+  realtime: boolean;
+  prepare(): Promise<string | undefined>;
+  send(file: File, session: string, clientMessageId: string): Promise<void>;
   fail(reason: string): void;
 }) {
   const latest = useRef(options);
@@ -17,6 +19,7 @@ export function useLiveVoice(options: {
   const [talking, setTalking] = useState(false);
   const [level, setLevel] = useState(0);
   const release = useRef<() => void>(() => {});
+  const realtime = options.realtime;
   const active = options.enabled && !options.suspended;
   useEffect(() => {
     if (!active) return;
@@ -24,12 +27,28 @@ export function useLiveVoice(options: {
     let stream: MediaStream | undefined;
     let context: AudioContext | undefined;
     let node: AudioWorkletNode | undefined;
-    let phrase = 0;
-    let allowed: Promise<boolean>;
+    const url = '/api/computer-use/live/audio';
+    let phrase:
+      | { clientMessageId: string; ready: Promise<string | undefined>; queue: Promise<unknown> }
+      | undefined;
+    const discard = () => {
+      const old = phrase;
+      phrase = undefined;
+      if (!old || !realtime) return;
+      void old.queue
+        .catch(() => {})
+        .then(() => old.ready)
+        .then(
+          (id) =>
+            id && post(url, { id, clientMessageId: old.clientMessageId, offset: 0, pcm: null }),
+        )
+        .catch(() => {});
+    };
     let frames = 0;
     const close = () => {
       if (closed) return;
       closed = true;
+      discard();
       node?.port.close();
       node?.disconnect();
       for (const track of stream?.getTracks() ?? []) track.stop();
@@ -46,25 +65,55 @@ export function useLiveVoice(options: {
     };
     const detect = speechDetector({
       start() {
-        phrase++;
+        discard();
         setTalking(true);
-        allowed = latest.current.interrupt();
+        const ready = latest.current.prepare();
+        const current = { clientMessageId: crypto.randomUUID(), ready, queue: ready };
+        phrase = current;
+        void ready.catch((reason) => {
+          if (phrase === current) fail(errorMessage(reason));
+        });
       },
+      chunk: realtime
+        ? (offset, bytes) => {
+            const current = phrase;
+            if (!current) return;
+            current.queue = current.queue.then(async () => {
+              const id = await current.ready;
+              if (!id || phrase !== current || closed) return;
+              await post(url, {
+                id,
+                clientMessageId: current.clientMessageId,
+                offset,
+                pcm: btoa(String.fromCharCode(...bytes)),
+              });
+            });
+            void current.queue.catch((reason) => {
+              if (phrase === current) fail(errorMessage(reason));
+            });
+          }
+        : undefined,
       finish(file) {
         setTalking(false);
-        const token = phrase;
-        void allowed
-          .then((ok) => {
+        const current = phrase;
+        if (!current) return;
+        void current.queue
+          .then(async () => {
+            const id = await current.ready;
             if (
-              ok &&
-              !closed &&
-              phrase === token &&
-              latest.current.enabled &&
-              !latest.current.suspended
+              closed ||
+              phrase !== current ||
+              !id ||
+              !latest.current.enabled ||
+              latest.current.suspended
             )
-              return latest.current.send(file);
+              return;
+            phrase = undefined;
+            await latest.current.send(file, id, current.clientMessageId);
           })
-          .catch((error) => fail(String(error)));
+          .catch((reason) => {
+            if (phrase === current) fail(errorMessage(reason));
+          });
       },
       fail,
     });
@@ -106,6 +155,6 @@ export function useLiveVoice(options: {
       fail(stream ? 'Voice input failed. ' + String(error) : microphoneError(error)),
     );
     return close;
-  }, [active]);
+  }, [active, realtime]);
   return { open, talking, level, close: () => release.current() };
 }

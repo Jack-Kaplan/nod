@@ -1265,7 +1265,8 @@ export function createComputerUse(
   function registerRoutes(
     app: FastifyInstance,
     stop?: (scope: { liveId: string; botId?: string }) => Promise<unknown>,
-    speech?: Pick<SpeechService, 'configured' | 'synthesize'>,
+    speech?: Pick<SpeechService, 'configured' | 'synthesize'> &
+      Partial<Pick<SpeechService, 'streamingConfigured' | 'streamTranscribe'>>,
   ) {
     sessions.registerRoutes(
       app,

@@ -1,4 +1,8 @@
-import type { LocalSpeechControls, SpeechProvider } from '../ports/speech.ts';
+import {
+  SpeechProviderError,
+  type LocalSpeechControls,
+  type SpeechProvider,
+} from '../ports/speech.ts';
 import type { ProviderUsageEvent } from '../ports/provider-usage.ts';
 
 export interface SpeechRouterInput {
@@ -78,6 +82,17 @@ export function createSpeechRouter({
                     ? elevenLabsSpeech
                     : localSpeech;
       return selected.synthesize(text, signal, report, options);
+    },
+    streamTranscribe: async (pcm, signal, report) => {
+      const voice = await selectedVoice();
+      if (
+        voice?.startsWith('local:') ||
+        voice?.startsWith('elevenlabs-direct:') ||
+        !openAISpeech.canStream?.() ||
+        !openAISpeech.streamTranscribe
+      )
+        throw new SpeechProviderError('Live transcription is unavailable for the selected voice.');
+      return openAISpeech.streamTranscribe(pcm, signal, report);
     },
     transcribe: async (audio, signal, report) => {
       const voice = await selectedVoice();

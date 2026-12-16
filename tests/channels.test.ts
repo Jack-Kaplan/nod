@@ -27,6 +27,7 @@ import { combineMessagingTransports } from '../src/providers/chat-sdk/combined.t
 import { createChannelSessionStore } from '../src/server/channel-session.ts';
 import { createChannelMedia } from '../src/server/channel-media.ts';
 import { automaticSpeechVoice, createSpeech } from '../src/server/speech.ts';
+import { liveTranscription } from '../src/providers/openai/live-transcription.ts';
 import { createOpenAISpeechProvider } from '../src/providers/openai/speech.ts';
 import {
   createElevenLabsSpeechProvider,
@@ -3742,11 +3743,138 @@ test('on-device speech starts only when enabled, isolates the worker environment
   await assert.rejects(provider.prepare());
 });
 
+test('Live forwards speech before the provider finishes and stops the stream on cancel', async () => {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const provider = createOpenAISpeechProvider({
+    connection: { key: 'fixture-only' },
+    fetch: async (_url, init) => {
+      assert.equal(JSON.parse(String(init?.body)).response_format, 'pcm');
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(stream) {
+            controller = stream;
+          },
+        }),
+      );
+    },
+  });
+  let first!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    first = resolve;
+  });
+  const abort = new AbortController();
+  const chunks: Uint8Array[] = [];
+  const speech = createSpeech(provider);
+  const playback = speech.synthesize('Hello.', abort.signal, {
+    onPcm: async (chunk) => {
+      chunks.push(chunk);
+      first();
+    },
+  });
+  await new Promise(setImmediate);
+  controller.enqueue(Uint8Array.of(2, 3, 4));
+  await entered;
+  assert.deepEqual(chunks, [Uint8Array.of(2, 3, 4)]);
+  abort.abort();
+  controller.error(abort.signal.reason);
+  await assert.rejects(playback, { name: 'AbortError' });
+  assert.equal(chunks.length, 1);
+});
+
+test('Live waits for the committed audio item, redacts provider errors and closes on Stop', async () => {
+  const events = new EventTarget();
+  const outgoing: { type: string; audio?: string }[] = [];
+  let closed = 0;
+  const socket = Object.assign(events, {
+    readyState: 1,
+    send: (data: string) => outgoing.push(JSON.parse(data)),
+    close: () => {
+      closed++;
+    },
+  });
+  const input = new PassThrough();
+  const controller = new AbortController();
+  const key = randomUUID();
+  const emit = (event: object) =>
+    events.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(event) }));
+  const usage: import('../src/ports/provider-usage.ts').ProviderUsageEvent = {
+    id: randomUUID(),
+    provider: 'openai',
+    category: 'agent',
+    model: 'test',
+    operation: 'transcribe',
+    status: 'failed',
+    pricing: 'unavailable',
+    costUsd: null,
+    durationMs: 0,
+  };
+  const start = () =>
+    liveTranscription(
+      { url: 'https://example.invalid/v1', key },
+      input,
+      controller.signal,
+      usage,
+      () => socket as unknown as import('undici').WebSocket,
+    );
+  const result = start();
+  events.dispatchEvent(new Event('open'));
+  input.write(Buffer.alloc(6400));
+  assert.deepEqual(
+    outgoing.map((e) => e.type),
+    ['session.update'],
+  );
+  emit({ type: 'session.updated' });
+  await new Promise(setImmediate);
+  assert.equal(Buffer.from(outgoing.at(-1)!.audio!, 'base64').length, 9600);
+  assert.ok(usage.costUsd! > 0);
+  emit({
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'wrong',
+    transcript: 'start too soon',
+  });
+  input.end();
+  await new Promise(setImmediate);
+  assert.equal(outgoing.at(-1)!.type, 'input_audio_buffer.commit');
+  emit({ type: 'input_audio_buffer.committed', item_id: 'current' });
+  emit({
+    type: 'conversation.item.input_audio_transcription.delta',
+    item_id: 'current',
+    delta: 'delete it',
+  });
+  emit({
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'other',
+    transcript: 'delete it',
+  });
+  emit({
+    type: 'conversation.item.input_audio_transcription.completed',
+    item_id: 'current',
+    transcript: 'leave it alone',
+  });
+  assert.equal(await result, 'leave it alone');
+  const denied = start();
+  emit({ type: 'error', error: { code: 'denied', message: 'invalid ' + key } });
+  await assert.rejects(
+    denied,
+    (error: Error) => error.message.includes('denied') && !error.message.includes(key),
+  );
+  const stopped = start();
+  controller.abort();
+  await assert.rejects(stopped, { name: 'AbortError' });
+  assert.equal(closed, 3);
+});
+
 test('Live delivers separate speech as playable WAV and ignores silence, clicks and a sustained tone', async () => {
   const files: File[] = [];
   const events: string[] = [];
+  const phrases: Uint8Array[][] = [];
   const frame = speechDetector({
+    chunk(offset, bytes) {
+      assert.equal(offset, Buffer.concat(phrases.at(-1)!).length);
+      phrases.at(-1)!.push(bytes);
+    },
     start() {
+      phrases.push([]);
       events.push('start');
     },
     finish(file) {
@@ -3779,12 +3907,30 @@ test('Live delivers separate speech as playable WAV and ignores silence, clicks 
   run(tone(150, 0.07), 8);
   run(silence, 40);
   assert.deepEqual(events, ['start', 'finish', 'start', 'finish']);
+  for (const [i, file] of files.entries())
+    assert.deepEqual(
+      Buffer.concat(phrases[i]!),
+      Buffer.from(await file.arrayBuffer()).subarray(44),
+    );
   const [long, short] = await Promise.all(
     files.map(async (f) => decodeLocalAudio(new Uint8Array(await f.arrayBuffer()), f.type)),
   );
   assert.ok(long!.length > short!.length);
   assert.ok(long!.filter((v) => Math.abs(v) > 0.02).length > 6000);
   assert.ok(short!.some((v) => Math.abs(v) > 0.1));
+  run(tone(190, 0.06), 3);
+  run(
+    tone(190, 0.06).map((value) => value * 0.01),
+    9,
+  );
+  run(silence, 13);
+  assert.equal(files.length, 2);
+  run(silence, 20);
+  assert.equal(files.length, 3);
+  assert.deepEqual(
+    Buffer.concat(phrases[2]!),
+    Buffer.from(await files[2]!.arrayBuffer()).subarray(44),
+  );
 });
 
 test('on-device speech decodes a real WAV into bounded mono samples and refuses unsupported recordings', async (t) => {

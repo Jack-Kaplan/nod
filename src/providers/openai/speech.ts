@@ -6,6 +6,7 @@ import { readSpeechResponse } from '../speech.ts';
 import { speechVoices } from '../../shared/speech.ts';
 import type { OpenAIRegion } from '../../shared/models.ts';
 import { SpeechProviderError } from '../../ports/speech.ts';
+import { liveTranscription, liveTranscriber } from './live-transcription.ts';
 import { openAIBaseUrl, openAIRequestError } from './api.ts';
 
 type SpeechConnection = { key: string; region?: OpenAIRegion };
@@ -78,6 +79,12 @@ export function createOpenAISpeechProvider(options: {
     defaultVoice,
     get configured() {
       return options.configured?.() ?? Boolean(options.connection);
+    },
+    canStream: () => options.configured?.() ?? Boolean(options.connection),
+    async streamTranscribe(pcm, signal, report) {
+      return measured(liveTranscriber, 'transcribe', signal, report, async (usage) =>
+        liveTranscription(await connection(), pcm, signal, usage),
+      );
     },
     async transcribe(audio, signal, report) {
       signal?.throwIfAborted();
@@ -170,17 +177,24 @@ export function createOpenAISpeechProvider(options: {
             model,
             input: text,
             voice,
-            response_format: 'opus',
+            response_format: synthesis?.onPcm ? 'pcm' : 'opus',
           }),
         });
         if (!response.ok)
           throw new SpeechProviderError((await openAIRequestError(response, key)).message);
-        const bytes = await readSpeechResponse(response, 50 * 1024 * 1024, 'OpenAI');
+        const bytes = await readSpeechResponse(
+          response,
+          50 * 1024 * 1024,
+          'OpenAI',
+          [key],
+          synthesis?.onPcm,
+        );
         if (model === 'tts-1' || model === 'tts-1-hd') {
           usage.costUsd = (Array.from(text).length * (model === 'tts-1' ? 15 : 30)) / 1e6;
           usage.pricing = 'sdk_estimate';
         }
         signal?.throwIfAborted();
+        if (synthesis?.onPcm) return { bytes, mimeType: 'audio/pcm', fileName: 'reply.pcm' };
         return { bytes, mimeType: 'audio/ogg', fileName: 'reply.ogg' };
       });
     },

@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { parseClayAvatar } from '../../shared/clay-avatar';
 import type { AppState, SubmitMessageResponse } from '../../shared/contracts';
 import { useLiveVoice } from '../hooks/use-live-voice';
-import { api, apiResponse, errorMessage, post } from '../lib/api';
+import { playLiveAudio } from '../lib/live-playback';
+import { api, apiStream, errorMessage, post } from '../lib/api';
 import { subscribeAppEvents } from '../lib/app-events';
 import type { liveDesktop } from '../lib/desktop';
 import {
@@ -42,6 +43,7 @@ type Progress = {
 };
 type SpeechInfo = {
   transcription: boolean;
+  streaming?: boolean;
   synthesis?: boolean;
   speechReply?: string;
 };
@@ -63,6 +65,8 @@ type Foreground = { enabled: boolean; target?: Target; window?: Choice };
 
 export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: string }) {
   const consentKey = 'nod.live.voice.' + ownerId;
+  const streamKey = 'nod.live.stream.' + ownerId + '.' + (panel.botId ?? 'nod');
+  const [realtime, setRealtime] = useState(false);
   const [listening, setListening] = useState(false);
   const [options, setOptions] = useState(false);
   const [manual, setManual] = useState(false);
@@ -104,9 +108,9 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const input = useRef<HTMLInputElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const generation = useRef(0);
+  const opening = useRef<Promise<string | undefined> | null>(null);
   const liveTurns = useRef(new Set<string>());
   const speechAbort = useRef<AbortController | null>(null);
-  const audioPlayer = useRef<{ audio: HTMLAudioElement; url: string } | null>(null);
   const spokenId = useRef<string | null>(null);
 
   const bot = state?.bots?.find((item) => item.id === botId);
@@ -128,11 +132,12 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         localStorage.setItem(consentKey, 'yes');
       } catch {}
     },
-    interrupt: async () => {
+    realtime,
+    prepare: async () => {
       stopSpeech();
-      if (stopping || waiting || answering) return false;
+      if (stopping || waiting || answering) return;
       if (working || pending) {
-        if (!session) return stop(true, true);
+        if (!session) return;
         const version = ++generation.current;
         setPaused(true);
         setPending(false);
@@ -141,16 +146,16 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
         liveTurns.current.clear();
         try {
           await post(route + 'interrupt', { id: session });
-          return version === generation.current;
+          return version === generation.current ? session : undefined;
         } catch (cause) {
           if (version === generation.current) {
             setError(errorMessage(cause));
             await stop();
           }
-          return false;
+          return;
         }
       }
-      return true;
+      return ensureSession();
     },
     send,
     fail(reason) {
@@ -196,12 +201,6 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   function stopSpeech() {
     speechAbort.current?.abort();
     speechAbort.current = null;
-    if (audioPlayer.current) {
-      audioPlayer.current.audio.pause();
-      audioPlayer.current.audio.src = '';
-      URL.revokeObjectURL(audioPlayer.current.url);
-      audioPlayer.current = null;
-    }
     setSpeaking(false);
   }
 
@@ -222,6 +221,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     () =>
       panel.onStopped?.(() => {
         generation.current++;
+        opening.current = null;
         setPhase('exit');
         stopSpeech();
         mute();
@@ -242,17 +242,15 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     [panel],
   );
 
+  const avatarReady = Boolean(state) || !loading;
   useLayoutEffect(() => {
     const el = buddy.current;
-    if (!el || phase === 'live' || (loading && phase === 'enter')) return;
+    if (!el || phase === 'live' || (!avatarReady && phase === 'enter')) return;
     let cancelled = false;
     let animation: Animation | undefined;
     const move = async () => {
       const entering = phase === 'enter';
       if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        const path = await panel.motion(phase);
-        if (cancelled) return;
-        if (!path) throw new Error('The desktop did not return an avatar position.');
         if (entering && (!bot || parseClayAvatar(bot.avatar))) {
           const until = performance.now() + 155;
           const tick = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
@@ -262,40 +260,34 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           await tick();
           if (cancelled) return;
         }
+        const path = await panel.motion(phase);
+        if (cancelled) return;
+        if (!path) throw new Error('The desktop did not return an avatar position.');
         const { x, y, origin } = path;
         const start = origin ?? { x, y: y + 20 };
-        const frame = (px: number, py: number, size: number, angle: number, opacity = 1) => ({
-          transform: `translate3d(${px - 48}px,${py - 42}px,0) rotate(${angle}deg) scale(${size})`,
-          opacity,
+        const dx = x - start.x;
+        const dy = y - start.y;
+        const lift = Math.max(
+          0,
+          Math.min(72, Math.min(start.y, y) - 40, Math.hypot(dx, dy) * 0.18),
+        );
+        const frames = Array.from({ length: 41 }, (_, i) => {
+          const t = i / 40;
+          const progress = t * t * (3 - 2 * t);
+          const arc = 4 * progress * (1 - progress);
+          const settle = Math.sin(Math.PI * t);
+          const px = start.x + dx * progress;
+          const py = start.y + dy * progress - lift * arc;
+          const size = 1 - (origin ? 0.7 : 0.3) * (1 - progress) ** 2 + 0.09 * settle * progress;
+          const tilt = Math.sign(dx) * Math.sin(2 * Math.PI * t) * settle * 9;
+          return {
+            transform: `translate3d(${px - 48}px,${py - 42}px,0) rotate(${tilt}deg) scale(${size})`,
+            opacity: Math.min(1, t * 9),
+          };
         });
-        const direction = start.x > x ? 1 : -1;
-        const arc = Math.min(68, Math.hypot(x - start.x, y - start.y) * 0.15);
-        const frames = [
-          { ...frame(start.x, start.y, origin ? 0.3 : 0.7, 0, 0), offset: 0 },
-          {
-            ...frame(
-              start.x + (x - start.x) * 0.18,
-              start.y + (y - start.y) * 0.12 - arc * 0.34,
-              0.62,
-              direction * 7,
-            ),
-            offset: 0.23,
-          },
-          {
-            ...frame(
-              start.x + (x - start.x) * 0.76,
-              start.y + (y - start.y) * 0.76 - arc,
-              1.03,
-              -direction * 6,
-            ),
-            offset: 0.62,
-          },
-          { ...frame(x, y - 4, 1.04, 1), offset: 0.87 },
-          { ...frame(x, y, 1, 0), offset: 1 },
-        ];
         animation = el.animate(frames, {
           duration: origin ? (entering ? 510 : 400) : 230,
-          easing: 'cubic-bezier(.3,0,.23,1)',
+          easing: entering ? 'cubic-bezier(.22,.36,.54,1)' : 'cubic-bezier(.36,.16,.68,.97)',
           direction: entering ? 'normal' : 'reverse',
           fill: 'both',
         });
@@ -320,7 +312,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       cancelled = true;
       animation?.cancel();
     };
-  }, [phase, loading, panel, bot]);
+  }, [phase, avatarReady, panel, bot]);
 
   useEffect(() => () => stopSpeech(), []);
 
@@ -338,8 +330,11 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     let current = true;
     const version = generation.current;
     void Promise.all([
-      api<AppState>('/api/state'),
-      api<SpeechInfo>('/api/speech'),
+      api<AppState>('/api/state').then((next) => {
+        if (current) setState(next);
+        return next;
+      }),
+      api<SpeechInfo>('/api/speech?live=1'),
       api<Foreground>(route + 'foreground').catch((cause) => {
         if (current) setError(errorMessage(cause));
         return { enabled: false };
@@ -347,8 +342,10 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     ])
       .then(([next, audio, front]) => {
         if (!current) return;
-        setState(next);
         setSpeech(audio);
+        try {
+          setRealtime(Boolean(audio.streaming && localStorage.getItem(streamKey) === 'yes'));
+        } catch {}
         selectFront(front);
         if (version === generation.current && audio.transcription && next.configuration.llmReady) {
           try {
@@ -365,7 +362,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     return () => {
       current = false;
     };
-  }, [consentKey]);
+  }, [consentKey, streamKey]);
 
   useEffect(() => {
     if (!options || locked || !computer) return;
@@ -407,11 +404,12 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     };
   }, [options, locked, target]);
 
-  async function stop(pause = false, interrupt = false) {
+  async function stop(pause = false) {
     const version = ++generation.current;
     stopSpeech();
     setPaused(pause);
-    if (!interrupt) mute();
+    opening.current = null;
+    mute();
     setPreparing(false);
     setPending(false);
     setAnswering(false);
@@ -486,7 +484,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       refreshTimer = window.setTimeout(() => {
         refreshTimer = undefined;
         setRefreshPulse((value) => value + 1);
-      }, 60);
+      }, 12);
     };
     const unsubscribe = subscribeAppEvents(undefined, {
       open: () => triggerRefresh(),
@@ -557,39 +555,24 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     stopSpeech();
     const controller = new AbortController();
     speechAbort.current = controller;
-    void apiResponse(route + 'speak', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: session, messageId: progress.replyId }),
-      signal: controller.signal,
-    })
-      .then((response) => response.blob())
-      .then((blob) => {
-        if (controller.signal.aborted) return;
-        const url = URL.createObjectURL(blob);
-        const audio = new Audio(url);
-        audioPlayer.current = { audio, url };
-        setSpeaking(true);
-        const clear = () => {
-          if (audioPlayer.current?.url === url) {
-            URL.revokeObjectURL(url);
-            audioPlayer.current = null;
-            setSpeaking(false);
-          }
-        };
-        audio.onended = clear;
-        audio.onerror = () => {
-          if (!controller.signal.aborted)
-            setError(audio.error?.message || 'Voice playback failed.');
-          clear();
-        };
-        return audio.play().catch((cause) => {
-          clear();
-          if (!controller.signal.aborted) setError(errorMessage(cause));
-        });
-      })
+    void apiStream(
+      route + 'speak',
+      {
+        method: 'POST',
+        body: JSON.stringify({ id: session, messageId: progress.replyId, stream: true }),
+        signal: controller.signal,
+      },
+      (body, signal, type) =>
+        playLiveAudio(body, signal ?? controller.signal, type, () => setSpeaking(true)),
+    )
       .catch((cause) => {
         if (!controller.signal.aborted) setError(errorMessage(cause));
+      })
+      .finally(() => {
+        if (speechAbort.current === controller) {
+          speechAbort.current = null;
+          setSpeaking(false);
+        }
       });
   }, [
     speech?.synthesis,
@@ -663,19 +646,17 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     }
   }
 
-  async function send(file?: File) {
-    if (!state || !ready || pending || stopping || waiting || (!file && !text.trim())) return;
-    const version = ++generation.current;
-    stopSpeech();
-    setPending(true);
-    setError('');
-    setOptions(false);
-    try {
-      const { threadId, chatClearedAt } = state;
+  function ensureSession() {
+    if (session) return Promise.resolve(session);
+    if (opening.current) return opening.current;
+    const version = generation.current;
+    const threadId = state?.threadId;
+    const request = (async () => {
+      if (!threadId) return;
       let app = target;
       let chosenWindow = windowId;
       let access = mode;
-      if (!app && !manual && computer && !session) {
+      if (!app && !manual && computer) {
         const front = await api<Foreground>(route + 'foreground');
         if (version !== generation.current) return;
         if (front.target && front.window) {
@@ -685,34 +666,66 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           access = app.viewOnly ? 'guide' : 'act';
         }
       }
-      const liveId =
-        session ||
-        (
-          await post<{ id: string }>(route + 'start', {
-            panelId: panel.panelId,
-            threadId,
-            botId,
-            ...(app
-              ? {
-                  pid: app.pid,
-                  bundle: app.bundle,
-                  window: chosenWindow,
-                  mode: access,
-                  pictures,
-                  pace: fast ? 'fast' : 'follow',
-                }
-              : { mode: 'talk' }),
-          })
-        ).id;
+      const liveId = (
+        await post<{ id: string }>(route + 'start', {
+          panelId: panel.panelId,
+          realtime,
+          threadId,
+          botId,
+          ...(app
+            ? {
+                pid: app.pid,
+                bundle: app.bundle,
+                window: chosenWindow,
+                mode: access,
+                pictures,
+                pace: fast ? 'fast' : 'follow',
+              }
+            : { mode: 'talk' }),
+        })
+      ).id;
       if (version !== generation.current) return;
-      setPaused(false);
       setSession(liveId);
+      return liveId;
+    })();
+    opening.current = request;
+    const clear = () => {
+      if (opening.current === request) opening.current = null;
+    };
+    void request.then(clear, clear);
+    return request;
+  }
+
+  async function send(
+    file?: File,
+    prepared?: string,
+    clientMessageId: string = crypto.randomUUID(),
+  ) {
+    if (
+      !state ||
+      !ready ||
+      pending ||
+      stopping ||
+      waiting ||
+      (!file && (voice.talking || !text.trim()))
+    )
+      return;
+    const version = ++generation.current;
+    stopSpeech();
+    setPending(true);
+    setError('');
+    setOptions(false);
+    try {
+      const { threadId, chatClearedAt } = state;
+      const liveId = prepared ?? (await ensureSession());
+      if (!liveId || version !== generation.current) return;
+      setPaused(false);
       const message = {
         threadId,
         botId,
         liveId,
         chatClearedAt,
-        clientMessageId: crypto.randomUUID(),
+        clientMessageId,
         text: file ? '' : text.trim(),
       };
       let result: SubmitMessageResponse;
@@ -1020,6 +1033,24 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                     )}
                   </>
                 )}
+                {speech?.streaming && (
+                  <label className="live-check">
+                    <input
+                      type="checkbox"
+                      checked={realtime}
+                      disabled={locked}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        setRealtime(enabled);
+                        try {
+                          if (enabled) localStorage.setItem(streamKey, 'yes');
+                          else localStorage.removeItem(streamKey);
+                        } catch {}
+                      }}
+                    />
+                    Stream speech to OpenAI as you talk. Extra charges can apply.
+                  </label>
+                )}
                 {speech?.synthesis && (
                   <label className="live-check">
                     <input
@@ -1045,8 +1076,8 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                   </label>
                 )}
                 <p>
-                  {locked ? 'Restart Live to change the bot or window. ' : ''}The mic pauses here.
-                  Mute to turn off automatic listening.
+                  {locked ? 'Restart Live to change input settings. ' : ''}The mic pauses here. Mute
+                  to turn off automatic listening.
                 </p>
                 <button className="live-pause" onClick={() => showSettings('voice')}>
                   Voice settings

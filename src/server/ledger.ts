@@ -790,6 +790,18 @@ export function createLedger({
           await finishUsage();
         }
       },
+      async streamTranscribe(pcm, signal, onUsage) {
+        if (!base.streamTranscribe) throw new Error('Live transcription is unavailable.');
+        if (await limitReached()) throw new Error(spendingLimitReached);
+        try {
+          return await base.streamTranscribe(pcm, signal, (usage) => {
+            report(usage, true);
+            onUsage?.(usage);
+          });
+        } finally {
+          await finishUsage();
+        }
+      },
       ...(base.transcribe
         ? ({
             async transcribe(audio, signal, onUsage) {

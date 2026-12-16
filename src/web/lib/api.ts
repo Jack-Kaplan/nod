@@ -228,12 +228,16 @@ export function apiResponse(path: string, options: RequestInit = {}): Promise<Re
 export function apiStream(
   path: string,
   options: RequestInit,
-  consume: (body: ReadableStream<Uint8Array>, signal?: AbortSignal) => Promise<void>,
+  consume: (
+    body: ReadableStream<Uint8Array>,
+    signal: AbortSignal | undefined,
+    type: string,
+  ) => Promise<void>,
 ) {
   return request(path, options, async (response, signal) => {
     await requireOk(response, signal);
     if (!response.body) throw new Error('The browser view could not connect.');
-    await consume(response.body, signal);
+    await consume(response.body, signal, response.headers.get('content-type')?.split(';')[0] ?? '');
   });
 }
 

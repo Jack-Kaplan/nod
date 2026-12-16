@@ -31,14 +31,14 @@ export function registerSpeechSettings(
   const { speech, preferences } = options;
   let preview: AbortController | undefined;
   const preparations = new Set<AbortController>();
-  async function current(reply: FastifyReply, force = false) {
+  async function current(reply: FastifyReply, force = false, live = false) {
     reply.header('Cache-Control', 'no-store');
     const controller = new AbortController();
     const stop = () => controller.abort();
     reply.raw.once('close', stop);
     let voicesError: string | undefined;
     try {
-      await speech.refreshVoices(controller.signal, force);
+      if (!live) await speech.refreshVoices(controller.signal, force);
     } catch (error) {
       controller.signal.throwIfAborted();
       voicesError =
@@ -54,6 +54,11 @@ export function registerSpeechSettings(
       transcription: saved.speechVoice?.startsWith('local:')
         ? options.local?.transcriptionStatus().state === 'ready'
         : speech.transcriptionConfigured,
+      ...(speech.streamingConfigured &&
+      !saved.speechVoice?.startsWith('local:') &&
+      !saved.speechVoice?.startsWith('elevenlabs-direct:')
+        ? { streaming: true }
+        : {}),
       synthesis: speech.configured,
       voices: speech.voices,
       speechVoice: saved.speechVoice,
@@ -66,7 +71,9 @@ export function registerSpeechSettings(
       ...(transcriptionFormat ? { transcriptionFormat } : {}),
     };
   }
-  app.get('/api/speech', async (_request, reply) => current(reply));
+  app.get('/api/speech', async (request, reply) =>
+    current(reply, false, (request.query as { live?: string }).live === '1'),
+  );
   app.post('/api/speech/voices/refresh', async (request, reply) => {
     z.object({})
       .strict()

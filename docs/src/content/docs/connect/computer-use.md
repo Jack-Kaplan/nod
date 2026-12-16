@@ -23,11 +23,11 @@ Turning computer use off stops it at once and forgets every app Nod opened.
 
 ## Nod Live
 
-Talk to Nod or a bot while you work. Its avatar floats over your desktop. Drag the avatar to move it. [Try the example](/live/) with a sample window.
+Talk to Nod or a bot while you work. Its avatar floats over your desktop. Drag the avatar to move it. [Try a sample conversation](/live/).
 
 1. Connect a model in the desktop app. Open the chat for the bot you want.
 2. Select **Live** beside the name at the top of the chat. The avatar moves onto your desktop. To start from another app, bring your work to the front and press Cmd+Shift+L on Mac or Ctrl+Shift+L on Windows or Linux.
-3. The first time, select **Start talking** and allow microphone access. Wait for the sound bars. Ask “Where do I mark this ready?” Pause briefly to send the request. Then say “Mark it ready.”
+3. The first time, select **Start talking** and allow microphone access. Wait for the sound bars. Ask “Help me practice for a job interview.” Pause briefly to send the request. Answer the next question aloud.
 4. To end Live, select **Stop** in the chat, select the square below the avatar or press the shortcut again. Work and voice input stop before the avatar returns. If you select **Live** for another bot, the old session ends first.
 
 ### What the bot can see
@@ -44,7 +44,11 @@ In **Act for me**, the bot can point, click and type. Nod checks each change aga
 
 After you allow voice input, Live starts listening each time you open it. Use it where other people cannot give instructions. Live detects speech on your device and sends each phrase to your transcriber. This can include nearby voices. Chat keeps the text without an audio attachment. Select the sound bars and **Mute** to turn off the microphone and automatic listening. In options, you can also turn on Cmd+Shift+Space (Ctrl+Shift+Space on Windows or Linux) to mute and unmute until you close Live.
 
-If you set up a voice, Live reads replies to spoken requests aloud unless you set **Spoken replies** to **Off**. **Always** also reads replies to text requests. Use **Speak replies** in options to change this for the session. Cloud speech can use provider credits. The microphone pauses during playback, in options and when you must approve a step. Select the pause button under the avatar or press Escape in Live to stop playback.
+For faster input with an OpenAI API key, open options before your first request. Turn on **Stream speech to OpenAI**. Nod saves this choice for this bot on this device. To turn it off, reopen Live and clear the checkbox before you speak.
+
+When this option is on, Nod sends audio to OpenAI as you speak. This includes a short part before the first sound. OpenAI can charge for audio even if you stop. Only the final transcript can start work. If the stream fails, Nod does not send the audio again. This option is unavailable with an on-device voice or a direct ElevenLabs voice.
+
+If you set up a voice, Live reads replies to spoken requests aloud unless you set **Spoken replies** to **Off**. **Always** also reads replies to text requests. Use **Speak replies** in options to change this for the session. With an OpenAI voice, playback can start before all the audio arrives. Cloud speech can use provider credits. The microphone pauses during playback, in options and when you must approve a step. Select the pause button under the avatar or press Escape in Live to stop playback.
 
 While the sound bars are visible, speak to interrupt work. Nod cancels the pending turn. The next request can refer to the last cancelled instruction. It cannot use that instruction as permission. **Pause and take over** cancels the work and turns off the microphone for this session. Stop cannot undo input that already reached the app.
 

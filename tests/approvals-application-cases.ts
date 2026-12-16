@@ -1,3 +1,4 @@
+import { voiceHeader } from '../src/shared/voice-header.ts';
 import { actionTarget, approvalTitle } from '../src/server/action-presentation.ts';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -170,6 +171,7 @@ export const approvalCases = inParts(
     const ids: string[] = [];
     const asked = new Set<string>();
     const desktopSteps: string[] = [];
+    const streams: { bytes: number; signal: AbortSignal }[] = [];
     const spokenEdit = 'Replace the title with First light.';
     let titleValue = 'Draft';
     const liveTools = new Map<string, AgentSessionOptions>();
@@ -860,6 +862,14 @@ export const approvalCases = inParts(
           id: 'fixture',
           transcriptionConfigured: true,
           transcribe: async () => spokenEdit,
+          canStream: () => true,
+          async streamTranscribe(input, signal) {
+            const current = { bytes: 0, signal };
+            streams.push(current);
+            for await (const chunk of input) current.bytes += chunk.byteLength;
+            signal.throwIfAborted();
+            return 'Please leave the window alone.';
+          },
           configured: false,
           synthesize: async () => ({
             bytes: Buffer.alloc(0),
@@ -7765,6 +7775,7 @@ export const approvalCases = inParts(
           liveCall = undefined;
           await request('PATCH', '/api/computer-use', { enabled: false });
           assert.equal((await send(guide)).statusCode, 409);
+          const beforeTalk = [...desktopSteps];
           const talk = await live('start', { threadId, panelId, botId: bot.id, mode: 'talk' });
           assert.equal(talk.statusCode, 200, talk.body);
           liveId = talk.json().id;
@@ -7777,7 +7788,65 @@ export const approvalCases = inParts(
           assert.equal(liveTools.get(conversation)?.sessionId, bot.id);
           assert.deepEqual(liveTools.get(conversation)?.tools, []);
           assert.equal((await live('pulse', { id: liveId })).json().reply, 'I can hear you.');
+          const liveConfig = { threadId, panelId, botId: bot.id, mode: 'talk', realtime: true };
+          let clipId = randomUUID();
+          const pcm = Buffer.alloc(12800, 4);
+          const append = (offset: number, id = liveId) =>
+            live('audio', { id, offset, clientMessageId: clipId, pcm: pcm.toString('base64') });
+          assert.equal((await append(0)).statusCode, 409);
           await live('stop', { panelId });
+          const streaming = await live('start', liveConfig);
+          assert.equal(streaming.statusCode, 200, streaming.body);
+          liveId = streaming.json().id;
+          const submit = (bytes: Buffer) =>
+            application.app.inject({
+              method: 'POST',
+              url: '/api/messages/audio',
+              headers: { ...headers, 'content-type': 'multipart/form-data; boundary=stream' },
+              payload: Buffer.concat([
+                Buffer.from(
+                  `--stream\r\nContent-Disposition: form-data; name="message"\r\n\r\n${JSON.stringify({ clientMessageId: clipId, threadId, botId: bot.id, liveId })}\r\n--stream\r\nContent-Disposition: form-data; name="file"; filename="clip.wav"\r\nContent-Type: audio/wav\r\n\r\n`,
+                ),
+                voiceHeader(bytes.length / 2),
+                bytes,
+                Buffer.from('\r\n--stream--\r\n'),
+              ]),
+            });
+          assert.equal((await append(0, randomUUID())).statusCode, 409);
+          assert.equal((await append(pcm.length)).statusCode, 409);
+          assert.equal((await append(0)).statusCode, 200);
+          assert.equal((await append(0)).statusCode, 409);
+          assert.equal((await submit(Buffer.alloc(pcm.length, 2))).statusCode, 409);
+          assert.equal((await append(0)).statusCode, 409);
+          assert.equal((await live('pulse', { id: liveId })).json().turnId, null);
+          clipId = randomUUID();
+          assert.equal((await append(0)).statusCode, 200);
+          assert.equal((await append(pcm.length)).statusCode, 200);
+          assert.equal((await live('pulse', { id: liveId })).json().turnId, null);
+          assert.equal(streams.at(-1)?.bytes, pcm.length * 2);
+          liveCall = async (options) => {
+            options.onEvent({ type: 'final', text: 'No changes.' });
+          };
+          const complete = Buffer.concat([pcm, pcm]);
+          const sent = await submit(complete);
+          assert.equal(sent.statusCode, 200, sent.body);
+          assert.equal(sent.json().messageText, 'Please leave the window alone.');
+          const voiceTurn = sent.json().turnId;
+          await waitFor(voiceTurn, 'succeeded');
+          assert.equal((await submit(complete)).json().turnId, voiceTurn);
+          assert.equal(streams.length, 2);
+          liveCall = undefined;
+          clipId = randomUUID();
+          assert.equal((await append(0)).statusCode, 200);
+          await live('interrupt', { id: liveId });
+          assert.ok(streams.at(-1)?.signal.aborted);
+          assert.equal((await submit(pcm)).statusCode, 409);
+          clipId = randomUUID();
+          assert.equal((await append(0)).statusCode, 200);
+          await live('stop', { panelId });
+          assert.ok(streams.at(-1)?.signal.aborted);
+          assert.equal((await submit(pcm)).statusCode, 409);
+          assert.deepEqual(desktopSteps, beforeTalk);
           await request('DELETE', '/api/bots/' + bot.id);
         },
       );

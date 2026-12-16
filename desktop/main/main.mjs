@@ -1769,6 +1769,7 @@ async function openLivePanel(botId) {
     await panel.loadURL(engineOrigin);
     if (!panel.isDestroyed()) panel.showInactive();
   } catch (error) {
+    if (stopped) return;
     panel.destroy();
     throw error;
   }

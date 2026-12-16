@@ -501,6 +501,19 @@
   height: 15px;
 }
 @media (prefers-reduced-motion: no-preference) {
+  .chat-pair:has(.chat-live[aria-pressed='true']) .chat-pill .av {
+    animation: live-lift 430ms ease-out;
+  }
+  @keyframes live-lift {
+    25% {
+      scale: 1.12 0.9;
+      translate: 0 2px;
+    }
+    60% {
+      scale: 0.96 1.1;
+      translate: 0 -3px;
+    }
+  }
   .chat-live[aria-pressed='true'] i {
     animation: live-beat 0.64s ease-in-out infinite alternate;
   }

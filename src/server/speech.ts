@@ -101,7 +101,43 @@ export function createSpeech(provider: SpeechProvider) {
     )
       throw new SpeechSetupError();
   }
+  async function transcript(task: Promise<string>, signal?: AbortSignal) {
+    try {
+      const text = z
+        .string()
+        .trim()
+        .parse(await cancellable(task, signal));
+      if (!text)
+        throw new SpeechProviderError(
+          'No speech was detected. Check your microphone and record again.',
+        );
+      if (text.length > 100_000) throw new TranscriptionLengthError();
+      signal?.throwIfAborted();
+      return text;
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof Error && error.message === spendingLimitReached)
+        throw new SpeechProviderError(error.message);
+      if (error instanceof SpeechProviderError) throw error;
+      throw new SpeechProviderError(
+        'The recording could not be transcribed. Try again or send a text message.',
+      );
+    }
+  }
   return {
+    get streamingConfigured() {
+      return Boolean(provider.streamTranscribe && provider.canStream?.());
+    },
+    async streamTranscribe(
+      pcm: AsyncIterable<Uint8Array>,
+      signal: AbortSignal,
+      report?: (usage: ProviderUsageEvent) => void,
+    ) {
+      available(signal, true);
+      if (!provider.streamTranscribe || !provider.canStream?.())
+        throw new SpeechProviderError('Live transcription is unavailable.');
+      return transcript(provider.streamTranscribe(pcm, signal, report), signal);
+    },
     get configured() {
       return provider.configured;
     },
@@ -133,26 +169,7 @@ export function createSpeech(provider: SpeechProvider) {
         !audio.mimeType.startsWith('audio/')
       )
         throw new Error('The voice message cannot be transcribed.');
-      try {
-        const text = z
-          .string()
-          .trim()
-          .parse(await cancellable(provider.transcribe(audio, signal, report), signal));
-        if (!text)
-          throw new SpeechProviderError(
-            'No speech was detected. Check your microphone and record again.',
-          );
-        if (text.length > 100_000) throw new TranscriptionLengthError();
-        signal?.throwIfAborted();
-        return text;
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (error instanceof TranscriptionLengthError || error instanceof SpeechProviderError)
-          throw error;
-        throw new SpeechProviderError(
-          'The recording could not be transcribed. Try again or send a text message.',
-        );
-      }
+      return transcript(provider.transcribe(audio, signal, report), signal);
     },
     async synthesize(
       input: string,
@@ -171,7 +188,8 @@ export function createSpeech(provider: SpeechProvider) {
           !Buffer.isBuffer(result.bytes) ||
           !result.bytes.length ||
           result.bytes.length > 50 * 1024 * 1024 ||
-          !/^audio\/(mpeg|wav|webm|ogg|mp4)$/.test(result.mimeType) ||
+          (!(options?.onPcm && result.mimeType === 'audio/pcm') &&
+            !/^audio\/(mpeg|wav|webm|ogg|mp4)$/.test(result.mimeType)) ||
           !/^[\w.-]{1,100}$/.test(result.fileName)
         ) {
           throw new Error('Invalid audio response.');

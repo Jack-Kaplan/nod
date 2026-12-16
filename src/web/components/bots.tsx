@@ -662,7 +662,7 @@ export function ChatTop({
             type="button"
             className="chat-live"
             aria-pressed={live}
-            disabled={changing}
+            disabled={changing && !live}
             aria-label={label}
             title={label + ' · ' + (/Mac/.test(navigator.platform) ? '⌘⇧L' : 'Ctrl+Shift+L')}
             onClick={() => {

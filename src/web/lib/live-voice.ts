@@ -1,4 +1,4 @@
-import { voiceFile } from './recording';
+import { voiceFile, writePcm } from './recording';
 
 const frameMs = 20;
 const maxFrames = 90_000 / frameMs;
@@ -29,6 +29,7 @@ function voiced(samples: Float32Array, energy: number) {
 
 export function speechDetector(events: {
   start(): void;
+  chunk?(offset: number, pcm: Uint8Array): void;
   finish(file: File): void;
   fail(message: string): void;
 }) {
@@ -36,6 +37,8 @@ export function speechDetector(events: {
   let streak = 0;
   let talking = false;
   let silence = 0;
+  let unvoiced = 0;
+  let sent = 0;
   let floor = 0.001;
   return (samples: Float32Array) => {
     let energy = 0;
@@ -47,23 +50,39 @@ export function speechDetector(events: {
       if (frames.length > 16) frames.shift();
       if (!voice) floor += (Math.min(0.025, rms) - floor) * (rms < floor ? 0.12 : 0.025);
       streak = voice ? streak + 1 : Math.max(0, streak - 1);
-      if (streak >= 4) {
+      if (streak >= 3) {
         talking = true;
         events.start();
       }
     } else {
-      silence = voice ? 0 : silence + 1;
+      unvoiced = voice ? 0 : unvoiced + 1;
+      const ending = unvoiced * frameMs <= 200 && rms > Math.max(0.0005, floor * 1.45);
+      silence = voice || ending ? 0 : silence + 1;
       if (frames.length >= maxFrames) {
         events.fail('Speech continued for 90 seconds. Pause between instructions and try again.');
-      } else if (silence * frameMs >= 460) {
+      } else if (silence * frameMs >= (floor > 0.003 ? 420 : 360)) {
         const count = frames.length - silence + 12;
         const phrase = new Float32Array(count * samples.length);
         for (let i = 0; i < count; i++) phrase.set(frames[i]!, i * samples.length);
+        sent = 0;
         frames = [];
-        silence = streak = 0;
+        unvoiced = silence = streak = 0;
         talking = false;
         events.finish(voiceFile(phrase));
       }
+    }
+    if (
+      events.chunk &&
+      talking &&
+      silence <= 12 &&
+      (sent === 0 || frames.length - sent >= 8 || silence === 12)
+    ) {
+      const size = samples.length * 2;
+      const pcm = new Uint8Array((frames.length - sent) * size);
+      const view = new DataView(pcm.buffer);
+      for (let i = sent; i < frames.length; i++) writePcm(frames[i]!, view, (i - sent) * size);
+      events.chunk(sent * size, pcm);
+      sent = frames.length;
     }
     return Math.min(1, 6 * rms);
   };
