@@ -167,15 +167,7 @@ const systemAwake =
 const computerOverlay = createComputerOverlay({
   onStop: () => {
     liveVoice(false);
-    if (livePanel && !livePanel.isDestroyed()) {
-      livePanel.webContents.send('nod:live:stopped');
-      if (livePanelId && !remoteConnection && engineBound)
-        void engineRequest('/api/computer-use/live/stop', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ panelId: livePanelId }),
-        }).catch(() => {});
-    }
+    livePanel?.destroy();
     void computerHelper.cancel();
     void engineRequest('/api/thread/stop', {
       method: 'POST',
@@ -372,7 +364,10 @@ const startupFeedback = createStartupFeedbackClient({
 });
 const engineWindows = new Set();
 let livePanel;
-let livePanelId;
+let liveChat;
+let liveOrigin;
+let liveFlight;
+let retireLive;
 let liveOnLeft = false;
 const overlayWindows = new WeakSet();
 const zoomStates = new WeakMap();
@@ -1605,13 +1600,78 @@ function liveVoice(enabled) {
   if (!ok) throw new Error('The voice shortcut is in use. Use the microphone button.');
   return true;
 }
+function announceLive() {
+  if (engineWindow && !engineWindow.isDestroyed())
+    engineWindow.webContents.send('nod:live:changed', liveChat ?? null);
+}
+
+function liveMovement(phase) {
+  const panel = livePanel;
+  if (phase === 'land') {
+    if (liveFlight) panel.setBounds(liveFlight);
+    liveFlight = undefined;
+    panel.setIgnoreMouseEvents(false);
+    return;
+  }
+  if (liveFlight) panel.setBounds(liveFlight);
+  const bounds = panel.getBounds();
+  liveFlight = bounds;
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const avatar = {
+    x: bounds.x + (liveOnLeft ? 62 : bounds.width - 62),
+    y: bounds.y + bounds.height - 89,
+  };
+  let chat;
+  if (
+    liveOrigin &&
+    liveOrigin.botId === liveChat?.botId &&
+    engineWindow &&
+    !engineWindow.isDestroyed() &&
+    engineWindow.isVisible() &&
+    !engineWindow.isMinimized() &&
+    URL.parse(engineWindow.webContents.getURL())?.pathname ===
+      (liveChat?.botId ? '/bot/' + liveChat.botId : '/')
+  ) {
+    const frame = engineWindow.getContentBounds();
+    const zoom = engineWindow.webContents.getZoomFactor();
+    const x = frame.x + Math.round(liveOrigin.x * zoom);
+    const y = frame.y + Math.round(liveOrigin.y * zoom);
+    if (
+      x >= area.x &&
+      x < area.x + area.width &&
+      y >= area.y &&
+      y < area.y + area.height &&
+      x < frame.x + frame.width &&
+      y < frame.y + frame.height
+    )
+      chat = { x, y };
+  }
+  panel.setIgnoreMouseEvents(true);
+  if (chat) {
+    const x = Math.max(area.x, Math.min(chat.x, avatar.x) - 80);
+    const y = Math.max(area.y, Math.min(chat.y, avatar.y) - 116);
+    panel.setBounds({
+      x,
+      y,
+      width: Math.min(area.x + area.width, Math.max(chat.x, avatar.x) + 80) - x,
+      height: Math.min(area.y + area.height, Math.max(chat.y, avatar.y) + 90) - y,
+    });
+  }
+  const { x, y } = panel.getBounds();
+  return {
+    x: avatar.x - x,
+    y: avatar.y - y,
+    ...(chat ? { origin: { x: chat.x - x, y: chat.y - y } } : {}),
+  };
+}
+
 function closeLive() {
   liveVoice(false);
   globalShortcut.unregister(liveShortcut);
   livePanel?.destroy();
 }
 function toggleLive() {
-  if (livePanel) livePanel.destroy();
+  if (livePanel) retireLive?.();
   else if (engineReady && engineBound && !remoteConnection && onboardingCompleted && !quitting) {
     const path = URL.parse(engineWindow?.webContents.getURL() ?? '')?.pathname;
     const bot = path?.match(/^\/bot\/([0-9a-f-]{36})$/i)?.[1];
@@ -1623,11 +1683,8 @@ async function openLivePanel(botId) {
   if (quitting || !engineReady || !engineBound || remoteConnection || !onboardingCompleted)
     throw new Error('Nod Live needs a local desktop session.');
   if (livePanel && !livePanel.isDestroyed()) {
-    livePanel.show();
-    livePanel.focus();
-    if (!livePanel.webContents.isLoadingMainFrame())
-      livePanel.webContents.send('nod:live:bot', botId ?? null);
-    return;
+    if (liveChat?.botId === botId && liveChat) return retireLive();
+    livePanel.destroy();
   }
   const panelId = randomUUID();
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
@@ -1658,7 +1715,9 @@ async function openLivePanel(botId) {
     },
   });
   livePanel = panel;
-  livePanelId = panelId;
+  liveChat = { botId };
+  liveFlight = undefined;
+  announceLive();
   liveOnLeft = false;
   engineWindows.add(panel);
   protectWindow(panel, engineOrigin);
@@ -1666,7 +1725,11 @@ async function openLivePanel(botId) {
     visibleOnFullScreen: true,
     skipTransformProcessType: true,
   });
+  let stopped = false;
+  let closing;
   const end = () => {
+    if (stopped) return;
+    stopped = true;
     liveVoice(false);
     computerOverlay.clearPoint();
     if (!remoteConnection && engineBound)
@@ -1676,17 +1739,32 @@ async function openLivePanel(botId) {
         body: JSON.stringify({ panelId }),
       }).catch(() => {});
   };
+  retireLive = () => {
+    if (closing) return;
+    end();
+    if (!panel.isVisible() || panel.webContents.isLoadingMainFrame()) return panel.destroy();
+    closing = setTimeout(() => {
+      if (!panel.isDestroyed()) panel.destroy();
+    }, 700);
+    panel.webContents.send('nod:live:stopped');
+  };
   panel.on('closed', () => {
+    clearTimeout(closing);
     if (livePanel === panel) {
       livePanel = undefined;
-      livePanelId = undefined;
+      liveChat = undefined;
+      liveFlight = undefined;
+      retireLive = undefined;
+      announceLive();
     }
     engineWindows.delete(panel);
     end();
   });
   panel.webContents.on('render-process-gone', () => panel.destroy());
   panel.webContents.on('will-navigate', (event) => event.preventDefault());
-  panel.webContents.once('did-finish-load', () => panel.webContents.on('did-start-loading', end));
+  panel.webContents.once('did-finish-load', () =>
+    panel.webContents.on('did-start-loading', () => panel.destroy()),
+  );
   try {
     await panel.loadURL(engineOrigin);
     if (!panel.isDestroyed()) panel.showInactive();
@@ -4387,9 +4465,35 @@ else {
         present?.();
         if (engineWindows.has(window)) remindWslOnce();
       });
+      ipcMain.handle('nod:live:state', (event, origin) => {
+        if (!isEngine(event) || remoteConnection || event.sender !== engineWindow?.webContents)
+          throw new Error('This action is unavailable.');
+        if (origin === null) liveOrigin = undefined;
+        else if (
+          origin &&
+          Number.isFinite(origin.x) &&
+          Number.isFinite(origin.y) &&
+          origin.x >= 0 &&
+          origin.y >= 0
+        )
+          liveOrigin = { x: origin.x, y: origin.y, botId: origin.botId };
+        return liveChat ?? null;
+      });
+      ipcMain.handle('nod:live:motion', (event, phase) => {
+        if (
+          !isEngine(event) ||
+          event.sender !== livePanel?.webContents ||
+          remoteConnection ||
+          !['enter', 'land', 'exit', 'stop'].includes(phase)
+        )
+          throw new Error('This action is unavailable.');
+        if (phase === 'stop') return retireLive?.();
+        return liveMovement(phase);
+      });
       ipcMain.handle('nod:live:open', (event, botId) => {
         if (
           !isEngine(event) ||
+          event.sender !== engineWindow?.webContents ||
           (botId !== undefined && (typeof botId !== 'string' || !/^[0-9a-f-]{36}$/.test(botId)))
         )
           throw new Error('This action is unavailable.');
@@ -4408,6 +4512,7 @@ else {
           height > 520
         )
           throw new Error('This action is unavailable.');
+        if (liveFlight) return liveOnLeft;
         const bounds = livePanel.getBounds();
         const area = screen.getDisplayMatching(bounds).workArea;
         const w = Math.min(area.width, width);

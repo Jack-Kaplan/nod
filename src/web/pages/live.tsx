@@ -69,7 +69,9 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const [computer, setComputer] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [state, setState] = useState<AppState>();
-  const [botId, setBotId] = useState(panel.botId);
+  const { botId } = panel;
+  const buddy = useRef<HTMLDivElement>(null);
+  const [phase, setPhase] = useState<'enter' | 'live' | 'exit'>('enter');
   const [targets, setTargets] = useState<Target[]>([]);
   const [target, setTarget] = useState<Target>();
   const [windows, setWindows] = useState<Choice[]>([]);
@@ -106,7 +108,6 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const speechAbort = useRef<AbortController | null>(null);
   const audioPlayer = useRef<{ audio: HTMLAudioElement; url: string } | null>(null);
   const spokenId = useRef<string | null>(null);
-  const lockedRef = useRef(false);
 
   const bot = state?.bots?.find((item) => item.id === botId);
   const name = bot?.name ?? 'Nod';
@@ -119,9 +120,8 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
   const active = locked || listening || preparing;
   const speakByDefault =
     speech?.speechReply === 'always' || (speech?.speechReply !== 'never' && voiceRequest);
-  lockedRef.current = active;
   const voice = useLiveVoice({
-    enabled: listening && ready,
+    enabled: listening && ready && phase !== 'exit',
     suspended: waiting || answering || speaking || options,
     ready() {
       try {
@@ -222,6 +222,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     () =>
       panel.onStopped?.(() => {
         generation.current++;
+        setPhase('exit');
         stopSpeech();
         mute();
         setPreparing(false);
@@ -241,13 +242,85 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     [panel],
   );
 
-  useEffect(
-    () =>
-      panel.onBot?.((nextBot) => {
-        if (!lockedRef.current) setBotId(nextBot);
-      }),
-    [panel],
-  );
+  useLayoutEffect(() => {
+    const el = buddy.current;
+    if (!el || phase === 'live' || (loading && phase === 'enter')) return;
+    let cancelled = false;
+    let animation: Animation | undefined;
+    const move = async () => {
+      const entering = phase === 'enter';
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        const path = await panel.motion(phase);
+        if (cancelled) return;
+        if (!path) throw new Error('The desktop did not return an avatar position.');
+        if (entering && (!bot || parseClayAvatar(bot.avatar))) {
+          const until = performance.now() + 155;
+          const tick = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          while (!cancelled && !el.querySelector('canvas') && performance.now() < until)
+            await tick();
+          await tick();
+          await tick();
+          if (cancelled) return;
+        }
+        const { x, y, origin } = path;
+        const start = origin ?? { x, y: y + 20 };
+        const frame = (px: number, py: number, size: number, angle: number, opacity = 1) => ({
+          transform: `translate3d(${px - 48}px,${py - 42}px,0) rotate(${angle}deg) scale(${size})`,
+          opacity,
+        });
+        const direction = start.x > x ? 1 : -1;
+        const arc = Math.min(68, Math.hypot(x - start.x, y - start.y) * 0.15);
+        const frames = [
+          { ...frame(start.x, start.y, origin ? 0.3 : 0.7, 0, 0), offset: 0 },
+          {
+            ...frame(
+              start.x + (x - start.x) * 0.18,
+              start.y + (y - start.y) * 0.12 - arc * 0.34,
+              0.62,
+              direction * 7,
+            ),
+            offset: 0.23,
+          },
+          {
+            ...frame(
+              start.x + (x - start.x) * 0.76,
+              start.y + (y - start.y) * 0.76 - arc,
+              1.03,
+              -direction * 6,
+            ),
+            offset: 0.62,
+          },
+          { ...frame(x, y - 4, 1.04, 1), offset: 0.87 },
+          { ...frame(x, y, 1, 0), offset: 1 },
+        ];
+        animation = el.animate(frames, {
+          duration: origin ? (entering ? 510 : 400) : 230,
+          easing: 'cubic-bezier(.3,0,.23,1)',
+          direction: entering ? 'normal' : 'reverse',
+          fill: 'both',
+        });
+        await animation.finished;
+      }
+      if (cancelled) return;
+      if (entering) {
+        await panel.motion('land');
+        if (!cancelled) setPhase('live');
+      } else window.close();
+    };
+    void move().catch((cause) => {
+      if (cancelled) return;
+      if (phase === 'exit') window.close();
+      else {
+        void panel.motion('land').catch(() => {});
+        setPhase('live');
+        setError(errorMessage(cause));
+      }
+    });
+    return () => {
+      cancelled = true;
+      animation?.cancel();
+    };
+  }, [phase, loading, panel, bot]);
 
   useEffect(() => () => stopSpeech(), []);
 
@@ -556,8 +629,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
       const now = Date.now();
       if (now - previous < 600) {
         previous = 0;
-        if (lockedRef.current) void stop();
-        else window.close();
+        void panel.motion('stop').catch(() => window.close());
         return;
       }
       previous = now;
@@ -717,11 +789,13 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                       : listening && !options
                         ? 'Opening mic…'
                         : 'Mic off';
-  const warning = error || (botId && state && !bot ? 'Select an available bot in options.' : '');
+  const warning =
+    error ||
+    (botId && state && !bot ? 'This bot is unavailable. Open Live from another chat.' : '');
   const details = Boolean(options || expanded || first || waiting || warning);
   const caption =
     !voice.talking && !pending && (stream?.text || (!working && (peek || speaking) && reply));
-  const show = Boolean(details || caption);
+  const show = phase === 'live' && Boolean(details || caption);
   const expression = waiting
     ? 'asking'
     : warning
@@ -743,6 +817,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     return () => window.clearTimeout(timeout);
   }, [loading, working, pending, voice.talking, waiting, speaking, reply]);
   useLayoutEffect(() => {
+    if (phase !== 'live') return;
     const el = bubble.current;
     const fit = () => {
       const width = el ? Math.min(424, el.offsetWidth + 136) : 124;
@@ -757,7 +832,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     const observer = new ResizeObserver(fit);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [show, details, panel]);
+  }, [show, details, panel, phase]);
   useEffect(() => {
     if (expanded && !options) input.current?.focus();
   }, [expanded, options]);
@@ -770,10 +845,11 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
     <main
       className="live-panel bot-tone"
       data-left={onLeft || undefined}
+      data-phase={phase}
       data-tone={bot ? parseClayAvatar(bot.avatar)?.color : undefined}
       data-analytics-private
     >
-      <div className="live-buddy">
+      <div className="live-buddy" ref={buddy}>
         <div
           className="live-avatar"
           title={name + ' · Drag to move'}
@@ -812,7 +888,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
             onClick={() => {
               mute();
               stopSpeech();
-              window.close();
+              void panel.motion('stop').catch(() => window.close());
             }}
           >
             {active ? <Square size={11} solid /> : <X size={15} />}
@@ -824,7 +900,7 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
           {caption}
         </aside>
       )}
-      {details && (
+      {show && details && (
         <aside ref={bubble} className="live-pop">
           <header>
             <div className="live-identity">
@@ -851,20 +927,6 @@ export default function LivePanel({ panel, ownerId }: { panel: Panel; ownerId: s
                 {!locked && (
                   <>
                     <div className="live-fields">
-                      <label>
-                        Bot
-                        <select
-                          value={botId ?? ''}
-                          onChange={(e) => setBotId(e.target.value || undefined)}
-                        >
-                          <option value="">Nod</option>
-                          {state?.bots?.map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
                       {computer && (
                         <label>
                           App

@@ -84,7 +84,13 @@ contextBridge.exposeInMainWorld('nodDesktop', {
   ...(localRuntime
     ? {
         localRuntime,
-        openLive: (botId) => invoke('nod:live:open', botId),
+        toggleLive: (botId) => invoke('nod:live:open', botId),
+        liveState: (origin) => invoke('nod:live:state', origin),
+        onLiveChange: (listener) => {
+          const receive = (_event, value) => listener(value);
+          ipcRenderer.on('nod:live:changed', receive);
+          return () => ipcRenderer.removeListener('nod:live:changed', receive);
+        },
         ...(uuid.test(panelId)
           ? {
               livePanel: {
@@ -103,12 +109,7 @@ contextBridge.exposeInMainWorld('nodDesktop', {
                   ipcRenderer.on('nod:live:stopped', receive);
                   return () => ipcRenderer.removeListener('nod:live:stopped', receive);
                 },
-                onBot: (listener) => {
-                  const receive = (_event, value) =>
-                    listener(typeof value === 'string' && uuid.test(value) ? value : undefined);
-                  ipcRenderer.on('nod:live:bot', receive);
-                  return () => ipcRenderer.removeListener('nod:live:bot', receive);
-                },
+                motion: (phase) => invoke('nod:live:motion', phase),
               },
             }
           : {}),

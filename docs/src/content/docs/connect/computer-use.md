@@ -26,15 +26,15 @@ Turning computer use off stops it at once and forgets every app Nod opened.
 Talk to Nod or a bot while you work. Its avatar floats over your desktop. Drag the avatar to move it. [Try the example](/live/) with a sample window.
 
 1. Connect a model in the desktop app. Open the chat for the bot you want.
-2. Bring your work to the front. Press Cmd+Shift+L on Mac or Ctrl+Shift+L on Windows or Linux. You can also select **Live** in chat.
+2. Select **Live** beside the name at the top of the chat. The avatar moves onto your desktop. To start from another app, bring your work to the front and press Cmd+Shift+L on Mac or Ctrl+Shift+L on Windows or Linux.
 3. The first time, select **Start talking** and allow microphone access. Wait for the sound bars. Ask “Where do I mark this ready?” Pause briefly to send the request. Then say “Mark it ready.”
-4. To end Live, select the square below the avatar or press the same shortcut again.
+4. To end Live, select **Stop** in the chat, select the square below the avatar or press the shortcut again. Work and voice input stop before the avatar returns. If you select **Live** for another bot, the old session ends first.
 
 ### What the bot can see
 
 With computer use off, you can talk without sharing a window. With computer use on, Live selects the front window if Nod can use it. Select the sound bars and open options to check the window name. If no window is available, Live checks again on the first request. Once work starts, switching apps does not change the selection.
 
-Select the sound bars to see the conversation, type, or open options. Before the first request you can select a different bot, app or window, or **Voice and text only**. To change the selection later, close Live and open it again.
+Select the sound bars to see the conversation, type, or open options. Before the first request you can select an app and a window, or **Voice and text only**. To change the selection later, close Live and open it again.
 
 The model receives text and controls from the selected window. **Allow window pictures** is off each time you open Live. Check the window for private content before you turn it on. The bot cannot use other apps, local files or the sandbox in Live.
 

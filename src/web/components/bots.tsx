@@ -16,6 +16,7 @@ import { createPortal } from 'react-dom';
 import type { Activity, Schedule, Task } from '../../shared/contracts';
 import { botEmojis, pickBotName, type BotOpenSource } from '../../shared/bot-profile';
 import { defaultNodClayAvatar, parseClayAvatar, pickBotClayAvatar } from '../../shared/clay-avatar';
+import { liveDesktop } from '../lib/desktop';
 import { api, errorMessage } from '../lib/api';
 import { botActivity, botPath, botsChanged, toast, type Bot } from '../lib/bots';
 import { clayRoles } from '../lib/clay-avatar';
@@ -571,47 +572,117 @@ export function ChatTop({
   toolsRef?(element: HTMLDivElement | null): void;
 }) {
   const panel = useContext(PanelContext);
+  const desktop = liveDesktop();
+  const pill = useRef<HTMLButtonElement>(null);
+  const [current, setCurrent] = useState<{ botId?: string } | null>(null);
+  const [changing, setChanging] = useState(false);
+  const live = Boolean(current && current.botId === bot?.id);
+  useLayoutEffect(() => {
+    const avatar = pill.current?.querySelector('.av');
+    if (!desktop?.liveState || !avatar) return;
+    let active = true;
+    const report = () => {
+      const bounds = avatar.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return;
+      void desktop.liveState!({
+        botId: bot?.id,
+        x: bounds.left + bounds.width / 2,
+        y: bounds.top + bounds.height / 2,
+      })
+        .then((value) => {
+          if (active) setCurrent(value);
+        })
+        .catch(() => {});
+    };
+    const observer = new ResizeObserver(report);
+    observer.observe(pill.current!);
+    observer.observe(document.body);
+    const header = avatar.closest('.chat-top');
+    if (header) observer.observe(header);
+    const unsubscribe = desktop.onLiveChange?.(setCurrent);
+    window.addEventListener('focus', report);
+    return () => {
+      active = false;
+      observer.disconnect();
+      window.removeEventListener('focus', report);
+      unsubscribe?.();
+      void desktop.liveState!(null).catch(() => {});
+    };
+  }, [desktop, bot?.id]);
+  const subject = bot?.name ?? 'Nod';
+  const label = live ? 'Stop Live' : current ? 'Switch Live to ' + subject : 'Talk to ' + subject;
   const summary = bot ? bot.job || 'No job yet' : 'Your main assistant';
   return (
     <header className="chat-top">
-      <h1 className="chat-pill-wrap">
-        <button
-          type="button"
-          className="chat-pill"
-          aria-expanded={panel.shown}
-          aria-controls="bot-panel"
-          title={summary}
-          onClick={panel.toggle}
-        >
-          {bot ? (
-            <BotAvatar
-              name={bot.name}
-              avatar={bot.avatar}
-              status={bot.status}
-              size="sm"
-              paused={bot.status === 'idle'}
-            />
-          ) : (
-            <NodAvatar size="sm" paused={!panel.running && !panel.needs} />
-          )}
-          <span className="chat-pill-name">{bot?.name ?? 'Nod'}</span>
-          {(panel.needs > 0 || panel.running > 0) && (
-            <span className="chat-pill-work" data-needs={panel.needs > 0 || undefined}>
-              {panel.needs > 0 ? (
-                <>
-                  <span className="chat-pill-dot" aria-hidden="true" />
-                  {panel.needs === 1 ? 'Needs you' : `${panel.needs} need you`}
-                </>
-              ) : (
-                <>
-                  <LoaderCircle size={12} className="spin" aria-hidden="true" />
-                  {panel.running} running
-                </>
-              )}
+      <div
+        className={desktop?.toggleLive ? 'chat-pair' : undefined}
+        style={desktop?.toggleLive ? undefined : { display: 'contents' }}
+      >
+        <h1 className="chat-pill-wrap">
+          <button
+            type="button"
+            className="chat-pill"
+            ref={pill}
+            aria-expanded={panel.shown}
+            aria-controls="bot-panel"
+            title={summary}
+            onClick={panel.toggle}
+          >
+            {bot ? (
+              <BotAvatar
+                name={bot.name}
+                avatar={bot.avatar}
+                status={bot.status}
+                size="sm"
+                paused={bot.status === 'idle'}
+              />
+            ) : (
+              <NodAvatar size="sm" paused={!panel.running && !panel.needs} />
+            )}
+            <span className="chat-pill-name">{bot?.name ?? 'Nod'}</span>
+            {(panel.needs > 0 || panel.running > 0) && (
+              <span className="chat-pill-work" data-needs={panel.needs > 0 || undefined}>
+                {panel.needs > 0 ? (
+                  <>
+                    <span className="chat-pill-dot" aria-hidden="true" />
+                    {panel.needs === 1 ? 'Needs you' : `${panel.needs} need you`}
+                  </>
+                ) : (
+                  <>
+                    <LoaderCircle size={12} className="spin" aria-hidden="true" />
+                    {panel.running} running
+                  </>
+                )}
+              </span>
+            )}
+          </button>
+        </h1>
+        {desktop?.toggleLive && (
+          <button
+            type="button"
+            className="chat-live"
+            aria-pressed={live}
+            disabled={changing}
+            aria-label={label}
+            title={label + ' · ' + (/Mac/.test(navigator.platform) ? '⌘⇧L' : 'Ctrl+Shift+L')}
+            onClick={() => {
+              setChanging(true);
+              void desktop.toggleLive!(bot?.id)
+                .catch((cause) => toast(errorMessage(cause)))
+                .finally(() => setChanging(false));
+            }}
+          >
+            <span aria-hidden="true">
+              <i />
+              <i />
+              <i />
+              <i />
+              <i />
             </span>
-          )}
-        </button>
-      </h1>
+            {live ? 'Stop' : 'Live'}
+          </button>
+        )}
+      </div>
       <div className="chat-top-tools" ref={toolsRef} />
     </header>
   );

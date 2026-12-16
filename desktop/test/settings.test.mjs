@@ -1115,6 +1115,12 @@ async function runningDesktop(
         for (const window of windows) window.focused = false;
         this.focused = true;
       }
+      setIgnoreMouseEvents(ignore) {
+        this.ignoring = ignore;
+      }
+      getContentBounds() {
+        return this.bounds;
+      }
       getBounds() {
         return this.bounds;
       }
@@ -3356,12 +3362,40 @@ test('only the live panel can start voice control and closing it ends access', a
     const open = f.handlers.get('nod:live:open');
     const voice = f.handlers.get('nod:live:voice');
     assert.throws(() => open({ ...frame(chat), senderFrame: {} }), /unavailable/);
-    await open(frame(chat), randomUUID());
+    const state = f.handlers.get('nod:live:state');
+    const motion = f.handlers.get('nod:live:motion');
+    const botId = randomUUID();
+    chat.webContents.mainFrame.url = new URL('/bot/' + botId, chat.webContents.getURL()).href;
+    chat.setBounds({ x: 16, y: 16, width: 740, height: 600 });
+    assert.equal(state(frame(chat), { x: 168, y: 35, botId }), null);
+    await open(frame(chat), botId);
     const panel = f.windows.at(-1);
     assert.notEqual(panel, chat);
     assert.equal(chat.isFocused(), true);
     const shape = f.handlers.get('nod:live:shape');
     const start = panel.getBounds();
+    assert.equal(state(frame(chat)).botId, botId);
+    assert.throws(() => state(frame(panel)), /unavailable/);
+    assert.throws(() => motion(frame(chat), 'exit'), /unavailable/);
+    const path = motion(frame(panel), 'enter');
+    assert.equal(panel.ignoring, true);
+    assert.equal(path.origin.x + panel.getBounds().x, 184);
+    assert.equal(path.origin.y + panel.getBounds().y, 51);
+    motion(frame(panel), 'land');
+    assert.equal(panel.ignoring, false);
+    assert.deepEqual(panel.getBounds(), start);
+    chat.visible = false;
+    assert.equal(motion(frame(panel), 'enter').origin, undefined);
+    motion(frame(panel), 'land');
+    chat.visible = true;
+    const url = chat.webContents.mainFrame.url;
+    chat.webContents.mainFrame.url = new URL('/settings', url).href;
+    assert.equal(motion(frame(panel), 'enter').origin, undefined);
+    motion(frame(panel), 'land');
+    chat.webContents.mainFrame.url = url;
+    chat.setBounds({ ...chat.getBounds(), x: 8000 });
+    assert.equal(motion(frame(panel), 'enter').origin, undefined);
+    motion(frame(panel), 'land');
     assert.throws(() => shape(frame(chat), 360, 300), /unavailable/);
     assert.throws(() => shape(frame(panel), 360, -1), /unavailable/);
     assert.throws(() => shape(frame(panel), Infinity, 300), /unavailable/);
@@ -3384,9 +3418,11 @@ test('only the live panel can start voice control and closing it ends access', a
     assert.ok(panel.sent.some(([key]) => key === 'nod:live:record'));
     assert.ok(!chat.sent.some(([key]) => key === 'nod:live:record'));
     const nextBot = randomUUID();
-    await open(frame(chat), nextBot);
-    assert.ok(panel.sent.some(([key, value]) => key === 'nod:live:bot' && value === nextBot));
+    await open(frame(chat), botId);
+    assert.equal(stops.length, 1);
+    assert.ok(panel.sent.some(([key]) => key === 'nod:live:stopped'));
     panel.destroy();
+    assert.equal(state(frame(chat)), null);
     assert.equal(f.shortcuts.has('CommandOrControl+Shift+Space'), false);
     assert.throws(() => voice(frame(panel), true), /unavailable/);
     assert.equal(stops.length, 1);
@@ -3401,8 +3437,16 @@ test('only the live panel can start voice control and closing it ends access', a
     assert.ok(
       fromShortcut.options.webPreferences.additionalArguments.includes('--nod-live-bot=' + nextBot),
     );
-    toggle();
+    await open(frame(chat), botId);
     assert.ok(fromShortcut.isDestroyed());
+    assert.equal(state(frame(chat)).botId, botId);
+    const switched = f.windows.at(-1);
+    await new Promise(setImmediate);
+    toggle();
+    assert.ok(switched.sent.some(([key]) => key === 'nod:live:stopped'));
+    assert.equal(stops.length, 3);
+    switched.destroy();
+    assert.equal(state(frame(chat)), null);
   } finally {
     f.crash();
     await f.close();

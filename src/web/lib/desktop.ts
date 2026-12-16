@@ -97,7 +97,11 @@ type DesktopAppOpening = {
 type DesktopWindow = Window & {
   nodDesktop?: {
     protocolVersion?: number;
-    openLive?(botId?: string): Promise<void>;
+    toggleLive?(botId?: string): Promise<void>;
+    liveState?(
+      origin: { x: number; y: number; botId?: string } | null,
+    ): Promise<{ botId?: string } | null>;
+    onLiveChange?(listener: (current: { botId?: string } | null) => void): () => void;
     livePanel?: {
       panelId: string;
       botId?: string;
@@ -106,7 +110,9 @@ type DesktopWindow = Window & {
       voiceShortcut(enabled: boolean): Promise<boolean>;
       onRecord(listener: () => void): () => void;
       onStopped?(listener: () => void): () => void;
-      onBot?(listener: (botId: string | undefined) => void): () => void;
+      motion(
+        phase: 'enter' | 'exit' | 'land' | 'stop',
+      ): Promise<{ x: number; y: number; origin?: { x: number; y: number } } | undefined>;
     };
     mode?: 'local' | 'remote';
     localRuntime?: LocalRuntime;
