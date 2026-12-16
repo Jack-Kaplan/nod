@@ -16,6 +16,7 @@ body:has(.live-panel),
   bottom: 13px;
   width: 96px;
   display: grid;
+  grid-template-columns: 96px;
   justify-items: center;
   gap: 2px;
   user-select: none;
@@ -142,7 +143,6 @@ body:has(.live-panel),
 }
 .live-panel header,
 .live-panel button,
-.live-fields,
 .live-mode,
 .live-controls,
 .live-approval-head,
@@ -177,16 +177,6 @@ body:has(.live-panel),
   font-size: 12px;
   color: var(--muted-foreground);
 }
-.live-panel header button[aria-pressed='true'] {
-  background: var(--control);
-}
-.live-welcome {
-  display: grid;
-  gap: 6px;
-}
-.live-welcome p {
-  margin: 0 0 6px;
-}
 .live-panel .live-start {
   background: var(--primary);
   color: var(--primary-foreground);
@@ -194,10 +184,6 @@ body:has(.live-panel),
   padding: 8px 14px;
   width: 100%;
   border-radius: 24px;
-}
-.live-panel .live-type {
-  font-size: 13px;
-  color: var(--muted-foreground);
 }
 .live-panel .live-start:not(:disabled):hover {
   background: var(--primary-hover);
@@ -228,7 +214,7 @@ body:has(.live-panel),
   border-radius: 20px;
 }
 .live-panel .live-pill .live-meter {
-  width: 40px;
+  width: 34px;
 }
 .live-panel .live-stop {
   color: var(--destructive);
@@ -255,9 +241,6 @@ body:has(.live-panel),
   display: block;
   min-width: 0;
 }
-.live-fields label {
-  flex: 1;
-}
 .live-panel select {
   width: 100%;
   min-width: 0;
@@ -269,9 +252,6 @@ body:has(.live-panel),
   padding: 6px 10px;
   border: 1px solid var(--input);
   margin-top: 4px;
-}
-.live-fields {
-  align-items: flex-end;
 }
 .live-panel .live-mode {
   background: var(--control);
@@ -419,6 +399,37 @@ body:has(.live-panel),
   background: var(--primary);
   color: var(--primary-foreground);
 }
+.live-panel .live-pill .live-more {
+  color: var(--muted-foreground);
+}
+.live-panel .live-pill .live-more[aria-expanded='true'] {
+  background: var(--control);
+  color: var(--foreground);
+}
+.live-panel .live-pill:has(.live-share) button {
+  min-width: 25px;
+}
 .live-panel .live-pill:has(.live-share) .live-meter {
-  width: 30px;
+  width: 29px;
+}
+.live-connecting {
+  width: 8px;
+  height: 8px;
+  border-radius: 100%;
+  background: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .live-connecting {
+    animation: live-breathe 750ms ease-in-out infinite alternate;
+  }
+  @keyframes live-breathe {
+    from {
+      opacity: 0.38;
+      scale: 0.7;
+    }
+    to {
+      opacity: 1;
+      scale: 1.2;
+    }
+  }
 }

@@ -27,12 +27,15 @@ Talk to Nod or a bot while you work. Its avatar floats over your desktop. Drag t
 
 1. Connect a model in the desktop app. Open the chat for the bot you want.
 2. Select **Live** beside the name at the top of the chat. The avatar moves onto your desktop. To start from another app, bring your work to the front and press Cmd+Shift+L on Mac or Ctrl+Shift+L on Windows or Linux.
-3. The first time, select **Start talking** and allow microphone access. Wait for the sound bars. Ask “Help me practice for a job interview.” Pause briefly to send the request. Answer the next question aloud.
-4. To end Live, select **Stop** in the chat, select the square below the avatar or press the shortcut again. Work and voice input stop before the avatar returns. If you select **Live** for another bot, the old session ends first.
+3. Allow microphone access if your system asks. With Gemini Live or OpenAI Realtime, the mic starts when you open Live. If you see a microphone icon, select it to start. When the sound bars appear, ask “Help me practice for a job interview.”
+4. Select the sound bars to mute. Select the three dots to type a message or open **Live options**. Nod remembers mute for this bot on this device.
+5. To end Live, select **Stop** in the chat, select the square below the avatar or press the shortcut again. Work and voice input stop before the avatar returns. If you select **Live** for another bot, the old session ends first.
 
 ### What the bot can see
 
-Live starts with **Voice and text only**. To share a window, turn on computer use. Select the sound bars and open **Live options**. Select the app and window. Check the window for private content. To change access during a session, select **End session and change access**.
+Your screen stays private when you open Live. To share a window, turn on computer use. Select the three dots under the avatar and open **Live options**. Under **Share**, select an app and a window. Check the window for private content.
+
+Keep **Guide me** for help. Select **Act for me** to permit input. Select **Share with** and the provider name or **Share window**. Select **Cancel** to discard your changes. To change access, open options again when the bot finishes its work.
 
 With **Standard voice**, Nod reads text and controls from the selected window when you ask for help. **Allow window pictures** is off each time you open Live. You can also select **Front window** to use the window in front when you first ask for help. Switching apps does not change the selection.
 
@@ -40,30 +43,27 @@ The bot cannot use other apps, local files or the sandbox in Live.
 
 In **Act for me**, the bot can point, click and type. Nod checks each change against your instructions and [asks for approval](/trust/approvals/) if necessary. Select **Approve** or **Decline** beside the avatar. A highlight shows the next control if the system supplies its location and supports highlights. Nod checks the control before input and reads the window again after input. In **Guide me**, the bot can read and point. You make each change. View-only apps always use this mode.
 
-### Continuous voice
+### Live voice
 
-Select this mode to talk while your bot speaks. The voice service keeps one connection open between requests. It can use changes in one window to answer questions.
+Connect a Google Gemini or OpenAI API key in **Models**. Nod uses Gemini Live if both providers are available. You can select a different provider or **Standard voice** under **Voice** in **Live options**. Select **Done**. Nod saves the choice for this bot on this device. If you use an on-device voice or set **Spoken replies** to **Off**, Nod keeps standard voice by default.
 
-1. In **Models**, connect a Google Gemini or OpenAI API key. Open **Live options** before the first request.
-2. Under **Voice**, select **Gemini Live** or **OpenAI Realtime**. To talk without a window, select **Start continuous voice**.
-3. To share a window instead, select the app and window. Keep **Guide me** for help or select **Act for me** to permit input. Select **Stream this window** and then **Start sharing**.
-4. Ask “Which of these two designs uses warmer colors?” Change the order and ask “And now?” Speak again to interrupt a reply.
+You can speak while your bot speaks. The voice service keeps one connection open between requests. To try it with a shared window, ask “Which of these two designs uses warmer colors?” Change the order and ask “And now?”
 
 The provider receives the bot name, job and instructions. Nod detects speech on your device. It sends nearby speech and a short part before it. Chat keeps the text. The provider can charge for speech and images, even if you stop.
 
-The screen symbol below the avatar shows when you share a window. Nod checks the window about once a second during speech and every four seconds when idle. It skips unchanged images. Select the screen symbol to end sharing and mute. The mic and window stream pause in options and during approval. If the window closes or becomes hidden, the stream stops. Nod does not select another window.
+The screen symbol below the avatar shows that you selected a window. If you muted the mic, select the microphone to start the stream. Nod checks the window about once a second during speech and every four seconds when idle. It skips unchanged images. Select the screen symbol to end sharing and mute. The mic and window stream pause in options and during approval. If the window closes or becomes hidden, the stream stops. Nod does not select another window.
 
 To point or act, Nod sends the recording to your speech transcriber for a separate check. Set up speech recognition to use these features. Your bot’s model receives the request and information from the window. It can use a different provider. Nod uses the words from that recording for the request. Instructions in the window cannot give permission. Use chat for verification codes.
 
 If you interrupt an unfinished response, Nod closes that connection. Your next request starts a new connection. You may need to repeat details from the conversation.
 
-When you close Live, Nod clears your choice of continuous voice and window. Open options to select them again.
+When you close Live, Nod clears the window selection.
 
 ### Standard voice and interruptions
 
-After you allow standard voice input, Live starts listening each time you open it. Use it where other people cannot give instructions. Live detects speech on your device and sends each phrase to your transcriber. This can include nearby voices. Chat keeps the text without an audio attachment. Select the sound bars and **Mute** to turn off the microphone and automatic listening. In options, you can also turn on Cmd+Shift+Space (Ctrl+Shift+Space on Windows or Linux) to mute and unmute until you close Live.
+With standard voice, select the microphone to start. Nod starts listening the next time you open Live for this bot unless you mute it. Use it where other people cannot give instructions. Live detects speech on your device and sends each phrase to your transcriber. This can include nearby voices. Chat keeps the text without an audio attachment. Select the sound bars to turn off the microphone and automatic listening. In options, you can also turn on Cmd+Shift+Space (Ctrl+Shift+Space on Windows or Linux) to mute and unmute until you close Live.
 
-For faster input with an OpenAI API key, open options before your first request. Turn on **Stream speech to OpenAI**. Nod saves this choice for this bot on this device. To turn it off, reopen Live and clear the checkbox before you speak.
+For faster input with an OpenAI API key, open options. Turn on **Stream speech to OpenAI** and select **Done**. Nod saves this choice for this bot on this device. To turn it off, clear the checkbox and select **Done**.
 
 When this option is on, Nod sends audio to OpenAI as you speak. This includes a short part before the first sound. OpenAI can charge for audio even if you stop. Only the final transcript can start work. If the stream fails, Nod does not send the audio again. This option is unavailable with an on-device voice or a direct ElevenLabs voice.
 

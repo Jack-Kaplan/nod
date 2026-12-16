@@ -49,7 +49,7 @@ import { join } from 'node:path';
 import type { Artifact } from '../src/shared/contracts.ts';
 import type { InboundMessage } from '../src/ports/messaging.ts';
 import { ChannelMediaFailure } from '../src/server/channel-media.ts';
-import { speechDetector } from '../src/web/lib/live-voice.ts';
+import { initialVoice, speechDetector } from '../src/web/lib/live-voice.ts';
 import { loadAudioWaveform } from '../src/web/lib/audio-waveform.ts';
 import { contactCards } from '../src/shared/channel-content.ts';
 import { contactAttachment } from '../src/providers/chat-sdk/content.ts';
@@ -4023,6 +4023,23 @@ test('Live waits for the committed audio item, redacts provider errors and close
   controller.abort();
   await assert.rejects(stopped, { name: 'AbortError' });
   assert.equal(closed, 3);
+});
+
+test('Live keeps the mic off after mute or loss of the selected provider and respects local speech', () => {
+  const audio = { transcription: true, engines: ['google' as const, 'openai' as const] };
+  assert.deepEqual(initialVoice(audio, null, null), { engine: 'google', listening: true });
+  assert.deepEqual(initialVoice(audio, 'openai', 'no'), { engine: 'openai', listening: false });
+  assert.deepEqual(initialVoice({ ...audio, engines: ['google'] }, 'openai', 'yes'), {
+    engine: undefined,
+    listening: false,
+  });
+  assert.equal(
+    initialVoice({ ...audio, speechVoice: 'local:fixture' }, null, 'yes').engine,
+    undefined,
+  );
+  assert.equal(initialVoice({ ...audio, speechReply: 'never' }, null, null).engine, undefined);
+  assert.equal(initialVoice(audio, 'standard', 'yes').engine, undefined);
+  assert.equal(initialVoice({ transcription: true }, null, null).listening, false);
 });
 
 test('Live delivers separate speech as playable WAV and ignores silence, clicks and a sustained tone', async () => {

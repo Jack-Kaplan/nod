@@ -1,5 +1,28 @@
 import { voiceFile, writePcm } from './recording';
 
+export type Engine = 'google' | 'openai';
+export function initialVoice(
+  audio: {
+    engines?: Engine[];
+    speechVoice?: string | null;
+    speechReply?: string;
+    transcription: boolean;
+  },
+  choice: string | null,
+  microphone: string | null,
+) {
+  const standard = audio.speechVoice?.startsWith('local:') || audio.speechReply === 'never';
+  const engine = choice
+    ? audio.engines?.find((id) => id === choice)
+    : standard
+      ? undefined
+      : audio.engines?.[0];
+  const listening = engine
+    ? microphone !== 'no'
+    : microphone === 'yes' && audio.transcription && (!choice || choice === 'standard');
+  return { engine, listening };
+}
+
 const frameMs = 20;
 const maxFrames = 90_000 / frameMs;
 
