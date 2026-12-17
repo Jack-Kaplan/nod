@@ -46,7 +46,7 @@ import {
   serverToken,
   setupResource,
 } from './settings.mjs';
-import { createDesktopAnalytics } from './analytics.mjs';
+import { createDesktopAnalytics, observeMainRenderer } from './analytics.mjs';
 import {
   assistantNotificationPreview,
   createReadinessNotice,
@@ -254,7 +254,10 @@ let engineFocusRequested = false;
 let resumeWindow;
 let resumePort;
 let pendingFeedback = false;
+let unacknowledgedFeedback;
 let startupFeedbackOpen = false;
+let resumeChatAfterFeedback;
+let feedbackOpeningObserved = false;
 let engine;
 let engineFailure;
 let welcomePassed = false;
@@ -367,6 +370,8 @@ let zoomPersistence = Promise.resolve();
 let downloadShown = false;
 let bounceWhenReady = false;
 const pendingRenderers = new Map();
+const stalledRenderers = new WeakMap();
+const launchWindowMs = 30_000;
 let appPreferences = createAppPreferencesStore(join(profileRoot, 'preferences.json'), {
   request: (path, options) => engineRequest(path, options),
   isReady: () => Boolean(engine) && enginePreferencesReady && !closingEngine && !quitting,
@@ -515,6 +520,10 @@ const lifecycle = createDesktopLifecycle({
         }
       : { environment: value.environment };
     runtimeFailureFacts = value.error ? startupErrorFacts(value.error) : undefined;
+    wslStartFailure =
+      value.error?.code === 'NOD_WSL_REQUIRED'
+        ? bounded(value.error.wslReason || value.error.message)
+        : undefined;
     sendComputerState();
     captureWslFailure();
     preloadPendingUpdate();
@@ -580,22 +589,31 @@ const showWslRestart = () =>
     'Restart your PC to finish installing WSL. Nod’s browser and workspace start after that.',
   );
 
-const wslHypervisorMissing = () =>
-  (status.runtime?.phase === 'error' ? status.runtime.failure : status.failure)?.wslCode ===
-  'HCS_E_HYPERV_NOT_INSTALLED';
-
-const showWslHypervisorMissing = () =>
-  showWslStep(
-    'WSL is installed, but Windows can’t start its virtual machine on this PC (HCS_E_HYPERV_NOT_INSTALLED), so installing WSL again won’t help. Turn on virtualization in your PC’s firmware (BIOS or UEFI) settings and check that the Virtual Machine Platform Windows feature is on. If Windows runs in a virtual machine, turn on nested virtualization for it. Then restart your PC.',
-  );
-
 let wslInstalledBeforeBoot = false;
+let wslStartFailure;
+
+const wslRecoverySteps = {
+  HCS_E_HYPERV_NOT_INSTALLED:
+    'Turn on virtualization in your PC’s firmware (BIOS or UEFI) settings and check that the Virtual Machine Platform Windows feature is on. If Windows runs in a virtual machine, turn on nested virtualization for it. Then restart your PC.',
+  HCS_E_SERVICE_NOT_AVAILABLE:
+    'Select Try again. If it still fails, check that Virtual Machine Platform is on and Windows can start the Hyper-V Host Compute Service (vmcompute).',
+};
+
+function showWslRecovery() {
+  if (!wslStartFailure || quitting) return;
+  const code = runtimeFailureFacts?.wslCode;
+  const steps = wslRecoverySteps[code];
+  const guidance = steps
+    ? `WSL is installed, but Windows can’t start its virtual machine (${code}). ${steps}`
+    : 'WSL setup finished, but Nod still can’t start WSL after the restart. Run wsl.exe --status in a terminal and check for updates with wsl.exe --update.';
+  showWslStep(`${guidance} ${wslStartFailure}`, !steps);
+}
 
 async function installWslOnce() {
   if (process.platform !== 'win32' || remoteConnection || quitting) return;
   if (!welcomePassed && !onboardingCompleted) return;
   if (wslInstalled) return showWslRestart();
-  if (wslInstalledBeforeBoot && wslHypervisorMissing()) return showWslHypervisorMissing();
+  if (wslInstalledBeforeBoot) return showWslRecovery();
   if (wslInstall) return;
   wslInstall = (async () => {
     const marker = await readWslInstall().catch(() => undefined);
@@ -605,7 +623,7 @@ async function installWslOnce() {
     }
     if (marker?.installedAt && !marker.readyAt) {
       wslInstalledBeforeBoot = true;
-      if (wslHypervisorMissing()) return showWslHypervisorMissing();
+      return showWslRecovery();
     }
     if (marker) return;
     await installWslWith('automatic');
@@ -677,7 +695,8 @@ function remindWslOnce() {
   if (!window) return;
   wslReminder = (async () => {
     const marker = await readWslInstall().catch(() => undefined);
-    if (!marker || marker.trigger || marker.readyAt || marker.remindedAt) return;
+    if (!marker || marker.trigger || marker.installedAt || marker.readyAt || marker.remindedAt)
+      return;
     await writeFile(
       wslInstallMarker(),
       JSON.stringify({ ...marker, remindedAt: new Date().toISOString() }),
@@ -712,6 +731,7 @@ function reportWslReady() {
     wslReadyReport
   )
     return;
+  wslInstalledBeforeBoot = false;
   wslReadyReport = (async () => {
     const marker = await readWslInstall();
     if (marker.readyAt || !wslTriggers.includes(marker.trigger)) return;
@@ -914,12 +934,14 @@ async function readDesktopSettings() {
   };
 }
 
+const lightBackground = '#fdfdfd';
+
 function windowsTitleBar(dark) {
   return process.platform === 'win32'
     ? {
         titleBarStyle: 'hidden',
         titleBarOverlay: {
-          color: dark ? '#191919' : '#fafafa',
+          color: dark ? '#191919' : lightBackground,
           symbolColor: dark ? '#fafafa' : '#191919',
           height: 48,
         },
@@ -931,7 +953,7 @@ function publishPreferences() {
   const value = publicPreferences();
   for (const window of [setupWindow, ...engineWindows]) {
     if (!window || window.isDestroyed()) continue;
-    window.setBackgroundColor(value.resolvedTheme === 'dark' ? '#191919' : '#fafafa');
+    window.setBackgroundColor(value.resolvedTheme === 'dark' ? '#191919' : lightBackground);
     if (overlayWindows.has(window))
       window.setTitleBarOverlay(windowsTitleBar(value.resolvedTheme === 'dark').titleBarOverlay);
     window.webContents.send('nod:preferences', value);
@@ -1401,8 +1423,40 @@ function protectWindow(window, origin) {
   window.webContents.on('will-attach-webview', (event) => event.preventDefault());
 }
 
-function waitForRenderer(window, present, failed) {
-  const timeout = setTimeout(failed, 30_000);
+function waitForRenderer(window, present, onFailure) {
+  const name = window === setupWindow ? 'Setup' : 'Main';
+  const failed = (error) => {
+    if (quitting || window.isDestroyed() || !pendingRenderers.has(window)) return;
+    const reason = error
+      ? bounded(error.message || String(error)).replace(/\b(?:https?|nod-setup):\/\/\S+/gi, '<url>')
+      : `The window did not respond within ${launchWindowMs / 1000} seconds.`;
+    void writeDiagnostic(`${name} window failed to open. ${reason}`, {
+      event: error ? 'renderer_load_failed' : 'renderer_timeout',
+      phase: status.phase,
+    }).catch(() => {});
+    onFailure(reason);
+  };
+  window.on('unresponsive', () => {
+    if (quitting || stalledRenderers.has(window)) return;
+    stalledRenderers.set(window, Date.now());
+    if (window === engineWindow && (pendingFeedback || unacknowledgedFeedback === window))
+      showStartupFeedback();
+    void writeDiagnostic(`${name} window stopped responding.`, {
+      event: 'renderer_unresponsive',
+      phase: status.phase,
+    }).catch(() => {});
+  });
+  window.on('responsive', () => {
+    const stalledAt = stalledRenderers.get(window);
+    if (quitting || stalledAt === undefined) return;
+    const durationMs = Date.now() - stalledAt;
+    stalledRenderers.delete(window);
+    void writeDiagnostic(`${name} window responded again after ${durationMs} ms.`, {
+      event: 'renderer_responsive',
+      durationMs,
+    }).catch(() => {});
+  });
+  const timeout = setTimeout(failed, launchWindowMs);
   timeout.unref?.();
   pendingRenderers.set(window, () => {
     clearTimeout(timeout);
@@ -1412,6 +1466,7 @@ function waitForRenderer(window, present, failed) {
     clearTimeout(timeout);
     pendingRenderers.delete(window);
   });
+  return failed;
 }
 
 function openingBounds(bounds) {
@@ -1464,7 +1519,7 @@ function showSettings(section = 'general', loading = false) {
     minWidth: Math.min(700, bounds.width),
     minHeight: Math.min(600, bounds.height),
     title: 'Nod',
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191919' : '#fafafa',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191919' : lightBackground,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 20, y: 17 } } : {}),
     ...windowsTitleBar(nativeTheme.shouldUseDarkColors),
@@ -1477,21 +1532,10 @@ function showSettings(section = 'general', loading = false) {
   if (process.platform === 'win32') overlayWindows.add(setupWindow);
   const window = setupWindow;
   let presented;
-  const ready = new Promise((resolve) => {
+  setupWindowLoaded = new Promise((resolve) => {
     presented = resolve;
   });
-  const failed = () => {
-    if (quitting || window.isDestroyed() || !pendingRenderers.has(window)) return;
-    window.destroy();
-    update({ windowError: 'Nod could not open setup. Try again.' });
-    void dialog.showMessageBox({
-      type: 'error',
-      message: 'Nod could not open setup.',
-      detail: 'Close and reopen Nod to try again. Your progress is saved.',
-      buttons: ['OK'],
-    });
-  };
-  waitForRenderer(
+  const failed = waitForRenderer(
     window,
     () => {
       if ((!quitting || status.phase === 'updating') && !window.isDestroyed()) {
@@ -1511,7 +1555,22 @@ function showSettings(section = 'general', loading = false) {
       }
       presented();
     },
-    failed,
+    (reason) => {
+      window.destroy();
+      const message = [
+        engineFailure && bounded(engineFailure),
+        `Nod could not open setup. ${reason}`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+      update({ windowError: message });
+      void dialog.showMessageBox({
+        type: 'error',
+        message,
+        detail: 'Close and reopen Nod to try again. Your progress is saved.',
+        buttons: ['OK'],
+      });
+    },
   );
   protectWindow(window);
   window.on('closed', () => {
@@ -1522,23 +1581,21 @@ function showSettings(section = 'general', loading = false) {
       connectionSettingsOpen = false;
       onboardingSetupOpen = false;
       startupFeedbackOpen = false;
+      resumeChatAfterFeedback = undefined;
     }
   });
-  setupWindowLoaded = Promise.all([
-    window
-      .loadURL(
-        `${setupURL}?${new URLSearchParams({
-          firstSetup: String(!onboardingCompleted && !welcomePassed),
-          ...(section === 'server' ? { server: 'true' } : {}),
-          ...(section === 'onboarding'
-            ? { onboarding: 'true', remote: String(Boolean(remoteConnection || status.remote)) }
-            : {}),
-          ...(status.unlockingKeys ? { unlocking: process.platform } : {}),
-        })}`,
-      )
-      .catch(failed),
-    ready,
-  ]);
+  void window
+    .loadURL(
+      `${setupURL}?${new URLSearchParams({
+        firstSetup: String(!onboardingCompleted && !welcomePassed),
+        ...(section === 'server' ? { server: 'true' } : {}),
+        ...(section === 'onboarding'
+          ? { onboarding: 'true', remote: String(Boolean(remoteConnection || status.remote)) }
+          : {}),
+        ...(status.unlockingKeys ? { unlocking: process.platform } : {}),
+      })}`,
+    )
+    .catch(failed);
   return setupWindowLoaded;
 }
 
@@ -1605,7 +1662,7 @@ function showEngine({ focus = true } = {}) {
     minWidth: Math.min(700, bounds.width),
     minHeight: Math.min(600, bounds.height),
     title: 'Nod',
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191919' : '#fafafa',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#191919' : lightBackground,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 20, y: 17 } } : {}),
     ...windowsTitleBar(nativeTheme.shouldUseDarkColors),
@@ -1629,55 +1686,62 @@ function showEngine({ focus = true } = {}) {
     update({ windowError: 'Nod’s window stopped unexpectedly. Try again or report the bug.' });
     void showSettings('general', true);
   });
-  const failed = (error) => {
-    if (quitting || window.isDestroyed() || !pendingRenderers.has(window)) return;
-    void writeDiagnostic(
-      error
-        ? `Main window failed to load (${bounded(error.message || String(error))}).`
-        : 'Main window did not report ready within 30s.',
-      { event: error ? 'renderer_load_failed' : 'renderer_timeout' },
-    ).catch(() => {});
-    welcomeNavigation ||= initialWelcome;
-    replayingProductOnboarding ||= initialReplay;
-    window.destroy();
-    update({ windowError: 'Nod could not open. Try again.' });
-    if (!setupWindow && (!previousSetup || engineFocusRequested))
-      void showSettings('general', true);
-  };
-  waitForRenderer(
+  const failed = waitForRenderer(
     window,
     () => {
       if (quitting || window.isDestroyed()) return;
-      const startup = setupWindow;
-      if (startup && !startup.isDestroyed()) {
-        window.setBounds(startup.getNormalBounds());
-        const waiting = pendingRenderers.has(startup);
-        if (startup.isMinimized()) window.minimize();
-        else if (startup.isVisible() || waiting) {
-          if (startup.isFocused() || waiting) window.show();
-          else window.showInactive();
-          if (startup.isMaximized()) window.maximize();
-        }
-        startup.destroy();
-      } else if (!previousSetup || engineFocusRequested) {
-        if (focus || engineFocusRequested) window.show();
-        else window.showInactive();
-      }
-      deliverFeedbackRequest(window);
-      deliverAppLink(window);
-      void loaded.then(() => {
-        if (!quitting && !window.isDestroyed() && replayingProductOnboarding) showEngine();
-      });
+      if (!remoteConnection) observeMainRenderer(window, captureDesktopEvent);
+      if (startupFeedbackOpen) resumeChatAfterFeedback = presentChat;
+      else presentChat();
     },
-    failed,
+    (reason) => {
+      welcomeNavigation ||= initialWelcome;
+      replayingProductOnboarding ||= initialReplay;
+      window.destroy();
+      update({ windowError: `Nod could not open. ${reason}` });
+      if (!setupWindow && (!previousSetup || engineFocusRequested))
+        void showSettings('general', true);
+    },
   );
+  function presentChat() {
+    const startup = setupWindow;
+    if (startup && !startup.isDestroyed()) {
+      window.setBounds(startup.getNormalBounds());
+      const waiting = pendingRenderers.has(startup);
+      if (startup.isMinimized()) window.minimize();
+      else if (startup.isVisible() || waiting) {
+        if (startup.isFocused() || waiting) window.show();
+        else window.showInactive();
+        if (startup.isMaximized()) window.maximize();
+      }
+      startup.destroy();
+    } else if (!previousSetup || engineFocusRequested) {
+      if (focus || engineFocusRequested) window.show();
+      else window.showInactive();
+    }
+    deliverFeedbackRequest(window);
+    deliverAppLink(window);
+    void loaded.then(() => {
+      if (!quitting && !window.isDestroyed() && replayingProductOnboarding) showEngine();
+    });
+  }
   window.webContents.on('did-finish-load', () => {
     deliverFeedbackRequest(window);
     deliverAppLink(window);
   });
+  window.webContents.on('ipc-message', (event, channel) => {
+    if (
+      channel === 'nod:feedback:opened' &&
+      event.senderFrame === window.webContents.mainFrame &&
+      unacknowledgedFeedback === window
+    )
+      unacknowledgedFeedback = undefined;
+  });
   engineWindow.on('closed', () => {
     pendingRenderers.delete(window);
     engineWindows.delete(window);
+    if (unacknowledgedFeedback === window) unacknowledgedFeedback = undefined;
+    if (resumeChatAfterFeedback === presentChat) resumeChatAfterFeedback = undefined;
     if (engineWindow === window) engineWindow = undefined;
   });
   const destination = nativePreferencesPending
@@ -1692,21 +1756,32 @@ function showEngine({ focus = true } = {}) {
   const loaded = window.loadURL(destination).catch(failed);
 }
 
+function showStartupFeedback() {
+  if (quitting) return;
+  pendingFeedback = false;
+  unacknowledgedFeedback = undefined;
+  const opening = !startupFeedbackOpen;
+  if (opening) feedbackOpeningObserved = false;
+  startupFeedbackOpen = true;
+  const loaded = showSettings('general', true);
+  const window = setupWindow;
+  void loaded.then(() => {
+    if (opening && startupFeedbackOpen && window === setupWindow && !window.isDestroyed())
+      window.webContents.send('nod:startup-feedback:open');
+  });
+}
+
 function showFeedback() {
   if (quitting) return;
   if (
+    startupFeedbackOpen ||
+    stalledRenderers.has(engineWindow) ||
     !enginePreferencesReady ||
     status.phase === 'error' ||
     status.windowError ||
     status.runtime?.phase === 'error'
-  ) {
-    startupFeedbackOpen = true;
-    void showSettings('general', true).then(() => {
-      if (startupFeedbackOpen && setupWindow && !setupWindow.isDestroyed())
-        setupWindow.webContents.send('nod:startup-feedback:open');
-    });
-    return;
-  }
+  )
+    return showStartupFeedback();
   pendingFeedback = true;
   showEngine();
 }
@@ -1734,6 +1809,7 @@ function deliverFeedbackRequest(window) {
   )
     return;
   pendingFeedback = false;
+  unacknowledgedFeedback = window;
   window.webContents.send('nod:feedback:open');
 }
 
@@ -2514,7 +2590,10 @@ async function updateWhenIdle(current) {
       (current.next && current.next.at.getTime() - Date.now() < 15 * 60_000))
   )
     return;
-  void updateEvent('idle-restart', { version: updates.ready.version });
+  const staged = updates.ready.version;
+  await checkForUpdates(false, true);
+  if (updates?.ready?.version !== staged || quitting || checkingUpdates || openWindow()) return;
+  void updateEvent('idle-restart', { version: staged });
   await rememberState(undefined, true);
   await quit(installUpdate, undefined, true);
 }
@@ -2596,6 +2675,7 @@ async function transferWelcome() {
     else if (setupWindow && !setupWindow.isDestroyed()) showEngine({ focus: false });
   })()
     .catch((error) => {
+      if (engineFailure) throw new Error(engineFailure);
       welcomeTransferError = bounded(error.message);
       update({ phase: 'error', error: welcomeTransferError, message: welcomeTransferError });
       throw error;
@@ -2948,7 +3028,10 @@ function refreshTray() {
     { type: 'separator' },
     { label: 'Open Nod', click: showEngine },
     { label: 'Settings…', click: () => showSettings() },
-    { label: 'Report bug…', click: showFeedback },
+    {
+      label: 'Report bug…',
+      click: process.platform === 'win32' ? showStartupFeedback : showFeedback,
+    },
     {
       label: updateMenuLabel(),
       enabled: Boolean(updates) && !checkingUpdates && !macInstallerBusy,
@@ -3048,13 +3131,15 @@ async function checkForUpdates(
           return;
         }
         const previousVersion = updates.ready?.version;
-        if (!restartReady)
-          void updateEvent('check-started', {
-            trigger: updateRequestedManually ? 'manual' : 'automatic',
-          });
-        const candidate = restartReady ? updates.ready : await updates.check();
-        if (!restartReady)
-          void updateEvent('check-finished', { ready: candidate?.version ?? 'none' });
+        void updateEvent('check-started', {
+          trigger: updateRequestedManually ? 'manual' : 'automatic',
+        });
+        const candidate = await updates.check().catch((error) => {
+          if (!restartReady || !updates.ready || quitting) throw error;
+          void updateEvent('error', { phase: updateStep, message: updateFailureDetails(error) });
+          return updates.ready;
+        });
+        void updateEvent('check-finished', { ready: candidate?.version ?? 'none' });
         if (!restartReady) updateFailure = undefined;
         if (quitting) return;
         if (!candidate) {
@@ -3583,7 +3668,13 @@ async function startEngine({ database, signal }) {
   });
   child.on('exit', (code) => {
     if (engine !== child) return;
-    const crashed = enginePreferencesReady && onboardingCompleted && !closingEngine && !quitting;
+    const unsignedCode = code >>> 0;
+    const windowsStatus =
+      process.platform === 'win32' && unsignedCode >= 0xc0000000
+        ? `0x${unsignedCode.toString(16).toUpperCase()}`
+        : undefined;
+    const launching = pendingRenderers.has(engineWindow) || Date.now() - started < launchWindowMs;
+    const recover = engineReady && onboardingCompleted && !(windowsStatus && launching);
     const shown = [...engineWindows].some((window) => !window.isDestroyed() && window.isVisible());
     waiting = undefined;
     stayAwake(false);
@@ -3591,7 +3682,7 @@ async function startEngine({ database, signal }) {
       failure =
         (status.phase === 'error' && status.error) ||
         failure ||
-        `Nod’s background service stopped${enginePreferencesReady ? '' : ' before it was ready'}${Number.isInteger(code) ? ` (code ${code})` : ''}. Try again to restart it.`;
+        `Nod’s background service stopped${engineReady ? '' : ' before it was ready'}${Number.isInteger(code) ? ` (code ${windowsStatus ?? code})` : ''}. Try again to restart it.`;
     stopNotifications?.({ clear: closingEngine || quitting });
     stopNotifications = undefined;
     if (!closingEngine)
@@ -3618,10 +3709,11 @@ async function startEngine({ database, signal }) {
       engineWindows.clear();
     }
     if (!quitting && !closingEngine) {
-      if (crashed && restartEngine(shown)) return;
+      if (recover && restartEngine(shown)) return;
       engineFailure = failure;
       update({
         phase: 'error',
+        windowError: undefined,
         message: failure,
         error: failure,
         failure: startupErrorFacts({ exitCode: code }),
@@ -3731,6 +3823,7 @@ async function prepare(options = {}) {
     return status;
   })()
     .catch((error) => {
+      if (engineFailure) return status;
       void writeDiagnostic(
         `Startup failed. ${diagnosticFields({ phase: status.phase, stage: status.stage, code: error.code, ms: Date.now() - started })}\n${startupErrorDetails(error)}`,
         {
@@ -4314,7 +4407,17 @@ else {
       ipcMain.handle('nod:startup-feedback:close', (event) => {
         allowSetup(event);
         startupFeedbackOpen = false;
-        if (enginePreferencesReady && status.phase === 'ready') showEngine();
+        if (resumeChatAfterFeedback) return resumeChatAfterFeedback();
+        if (enginePreferencesReady && status.phase === 'ready') {
+          if (
+            engineWindow &&
+            !pendingRenderers.has(engineWindow) &&
+            !connectionSettingsOpen &&
+            !onboardingSetupOpen
+          )
+            setupWindow.destroy();
+          showEngine();
+        }
       });
       ipcMain.handle('nod:startup-feedback:action', (event, action, input) => {
         allowSetup(event);
@@ -4323,6 +4426,10 @@ else {
           !['context', 'review', 'send', 'status', 'repair', 'recover'].includes(action)
         )
           throw new Error('This report action is unavailable.');
+        if (action === 'context' && !remoteConnection && !feedbackOpeningObserved) {
+          feedbackOpeningObserved = true;
+          captureDesktopEvent('independent_feedback_opened', {});
+        }
         return (async () => {
           if (action === 'review') {
             await startupFeedback.request('snapshot', {

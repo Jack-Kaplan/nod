@@ -131,12 +131,14 @@ finally:
 `;
 
 const daemonUnavailable =
-  /cannot connect to the docker daemon|is the docker daemon running|error during connect|write eof|unexpected eof|connection refused|connection reset|broken pipe|epipe|i\/o timeout|request returned 5\d\d\b|\b50[234]\s+(?:bad gateway|service unavailable|gateway timeout)|runtime unavailable|runtime execution could not start|private computer is unavailable|container .* is not running|no such container|container .* is restarting/i;
+  /cannot connect to the docker daemon|failed to connect to the docker api|is the docker daemon running|error during connect|runtime unavailable\b|(?:write|unexpected) eof|\b(?:EPIPE|ECONNRESET|ERR_CONNECTION_RESET)\b|connection (?:refused|reset)|broken pipe|i\/o timeout|request returned 5\d\d\b|\b50[234]\s+(?:bad gateway|service unavailable|gateway timeout)|runtime execution could not start|container .* is not running|no such container|container .* is restarting/i;
 const daemonRecoveryTimeoutMs = 15_000;
 const daemonRecoveryIntervalMs = 250;
 
 const isTransientRuntimeError = (error: unknown) =>
-  daemonUnavailable.test(error instanceof Error ? error.message : String(error));
+  error instanceof WorkspaceCommandError
+    ? error.uncertain && daemonUnavailable.test(error.message)
+    : error instanceof Error && /private computer is unavailable/i.test(error.message);
 
 export function createDockerWorkspace(options: {
   container: string;
@@ -413,18 +415,26 @@ export function createCommandWorkspace(options: {
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
         throw new Error('The artifact size limit is invalid.');
       const base = `/workspace/${id}`;
-      const target = posix.relative(base, workspaceFile(id, path));
+      const full = workspaceFile(id, path);
+      const target = posix.relative(base, full);
       const chunks: Buffer[] = [];
       let identity: string | undefined;
       let offset = 0;
       let size = 0;
       do {
-        const { stdout } = await helper(
-          id,
-          artifactReadProgram,
-          { base, path: target, maxBytes, offset, identity },
-          { maxBytes: artifactChunk + 1024 },
-        );
+        let stdout: Buffer;
+        try {
+          ({ stdout } = await helper(
+            id,
+            artifactReadProgram,
+            { base, path: target, maxBytes, offset, identity },
+            { maxBytes: artifactChunk + 1024 },
+          ));
+        } catch (error) {
+          if (error instanceof Error && error.message === artifactReadFailures.get('missing'))
+            throw new Error(`No file exists at ${full}.`);
+          throw error;
+        }
         const line = stdout.indexOf(10);
         const header = stdout.subarray(0, Math.max(line, 0)).toString();
         if (line < 0 || line > 1024 || (identity !== undefined && header !== identity))

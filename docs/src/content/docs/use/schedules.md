@@ -16,7 +16,9 @@ Ask in chat. For example:
 - "Every weekday at 8:00, summarize my calendar and anything urgent in my inbox."
 - "Tomorrow at 15:00, remind me to call the landlord."
 
-A schedule runs **One time** or is **Recurring**. When it's saved, Nod confirms in a short message: the schedule's name in bold, when it runs and runs next, its expected monthly cost and a link to **Scheduled**. There's no card, and each detail appears once. When a schedule reports what changed, such as a price or a web page, Nod also checks it once while saving it, tells you what it found and keeps that as the baseline, so the first run can already report changes. If you ask for a schedule that's already active with the same name or instruction, timing and watched apps, Nod keeps the one you have instead of adding a copy, and uses the model you named for it, if any. When you hand Nod work that needs follow-up, it can also plan its own check-in, such as "I'll look for a reply on Friday". Check-ins are schedules too.
+A schedule runs **One time** or is **Recurring**. When it's saved, Nod confirms in a short message: the schedule's name in bold, when it runs and runs next, its expected monthly cost and a link to **Scheduled**. There's no card, and each detail appears once. When a schedule reports what changed, such as a price or a web page, Nod also checks it once while saving it, tells you what it found and keeps that as the baseline, so the first run can already report changes. If you ask for a schedule that's already active with the same name or instruction, timing and watched apps, Nod keeps the one you have instead of adding a copy, and uses the model you named for it, if any.
+
+When you hand Nod a job that needs follow-up, you don't have to give it a date. For example, if you ask Nod to stay on top of an unpaid invoice and the customer expects to pay in two days, Nod schedules a one-time check for a reply and tells you when. It reuses an existing check if one already covers the job. Asking for advice alone doesn't schedule anything.
 
 When you tell Nod a check is part of your routine, ask about a change you are waiting for, such as a price drop, or ask for the same check again, Nod can suggest a schedule at the end of the result, such as “Want me to check every weekday at 8?” Reply to accept it or give a different time. It doesn't suggest one the first time you ask for an ordinary check, after quick lookups such as the weather, after one-off questions, or when a saved schedule already does that check.
 
@@ -55,6 +57,8 @@ Below your schedules, **Scheduled** always shows three ideas to start from, most
 Pausing or deleting a schedule here removes any unanswered request to change or cancel it from Nod's chat. A request already sent to Telegram or WhatsApp remains there, but replying to it cannot change the schedule.
 
 In chat, "stop the morning summary" asks Nod to pause the schedule. If Nod asks for confirmation, it stays active until you approve. Once paused, you can resume it in **Scheduled**; use **Delete schedule** to remove it.
+
+If an old schedule has no complete record of your instructions, Nod skips the run and pauses the schedule. It removes pending confirmation cards for changes to that schedule. **Review instruction** tells you why. A completed one-time schedule also shows the result of its last run. If you select **Run now** before you fix it, the notice includes the skipped run. Select **Edit schedule**. Read the work instruction and include all limits. If the text is already complete, select the box to confirm it. Select **Save changes**, then resume the schedule. For a one-time schedule in the past, select a future time or use **Run now**.
 
 ### Ideas from your messages
 
@@ -124,7 +128,7 @@ The first time Nod messages you about something on its own, such as a calendar c
 
 ## Edit schedule details
 
-Select **Edit schedule** to review its name, instructions and timing together. Timing changes preview the next run without changing the saved schedule. **Save changes** applies only the fields you changed, so renaming a schedule keeps its next run. Editing the complete work instruction supplies a new complete instruction. A name or timing edit keeps the existing work and its permission limits. **Cancel** closes the editor without saving.
+Select **Edit schedule** to review its name, instructions and timing together. Timing changes preview the next run without changing the saved schedule. **Save changes** applies only the fields you changed, so renaming a schedule keeps its next run. A name or timing edit keeps the existing work and its permission limits. **Cancel** closes the editor without saving.
 
 **Undo** restores the previous values only if no newer change has replaced them. The Undo notice stays available while you hover over it, focus it, or switch away from Nod. If the schedule changes while you edit, your draft stays open so you can review it.
 
