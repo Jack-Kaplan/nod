@@ -343,12 +343,11 @@ const runtimeBearer = /\b(Bearer|Basic)\s+[A-Za-z0-9+/_.=:~-]+/gi;
 const runtimeTokenShape =
   /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|glpat-[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b/g;
 const runtimeSecretPair =
-  /(\b(?:access_token|refresh_token|id_token|session_token|token|api[_-]?key|secret|password|passwd|pwd|signature|sig|credential|credentials|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential)\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s&"'<>(),;]+)/gi;
-const runtimeSocketUrl = /\b(?:unix|npipe):\/\/[^\s"'<>(),;]+/gi;
+  /(\b[\w-]*(?:token|(?:api|access)[_-]?key|secret|password|passwd|pwd|signature|sig|credentials?)["']?\s*[=:]\s*)(?:"[^"]*"|'[^']*'|[^\s&"'<>(),;]+)/gi;
 const runtimeNetworkUrl = /\b(?:https?|wss?|ssh|tcp|fd):\/\/[^\s"'<>(),;]+/gi;
-const runtimeWindowsPath = /(?:[A-Za-z]:[\\/]|\\\\)[^\s"'<>(),;]+/g;
-const runtimeUnixPath =
-  /(?<![A-Za-z0-9_.])(?:~\/[^\s"'<>(),;:]+|\/+(?:[^\s"'<>(),;:]+\/)+[^\s"'<>(),;:]*)/g;
+const runtimeQuotedPath = /(["'])(?:[a-z]:[\\/]|\\\\|~?\/|(?:unix|npipe):\/\/)[^\r\n]*?\1/gi;
+const runtimePath =
+  /(?:\b(?:unix|npipe):\/\/|[A-Za-z]:[\\/]|\\\\|(?<![A-Za-z0-9_.])~?\/)[^"'<>(),;:\r\n]*?(?=["'<>(),;:\r\n]|$|\.\s|\s(?:E[A-Z]{3,}\b|i\/o timeout|connection (?:refused|reset)|failed\b|is not\b|request returned\b|5\d\d\b))/g;
 const execStartFailure =
   /(?:OCI runtime exec failed:|unable to start container process:|cannot setuid to unmapped uid|chdir to cwd .* failed:|unable to find user |no matching entries in passwd file|exec: "\/usr\/bin\/python3":)/i;
 
@@ -360,17 +359,16 @@ function replaceKeepingTrailingPunctuation(value: string, pattern: RegExp, place
 }
 
 export function sanitizeRuntimeError(value: string): string {
-  let text = value.replace(/\s+/g, ' ').trim();
+  let text = value.trim();
   if (!text) return '';
   text = text.replace(runtimePrivateKey, '[redacted]');
   text = text.replace(runtimeSecretHeader, '$1: [redacted]');
   text = text.replace(runtimeBearer, '$1 [redacted]');
   text = text.replace(runtimeTokenShape, '[redacted]');
-  text = replaceKeepingTrailingPunctuation(text, runtimeSocketUrl, '[socket]');
   text = replaceKeepingTrailingPunctuation(text, runtimeNetworkUrl, '[url]');
   text = text.replace(runtimeSecretPair, '$1[redacted]');
-  text = replaceKeepingTrailingPunctuation(text, runtimeWindowsPath, '[path]');
-  text = replaceKeepingTrailingPunctuation(text, runtimeUnixPath, '[path]');
+  text = text.replace(runtimeQuotedPath, '$1[path]$1');
+  text = replaceKeepingTrailingPunctuation(text, runtimePath, '[path]').replace(/\s+/g, ' ');
   return text.length > runtimeErrorLimit ? `${text.slice(0, runtimeErrorLimit - 1)}…` : text;
 }
 
@@ -687,7 +685,7 @@ function runSupervisedCommand(options: {
             else (frame.type === 'stdout' ? output : errors).push(bytes);
           } else throw new Error();
         } catch {
-          if (!receivedFrame && (startFailure || execStartFailure.test(line))) {
+          if (!receivedFrame && execStartFailure.test(line)) {
             startFailure = (startFailure + (startFailure ? '\n' : '') + line).slice(-2000);
             startFailureTimer ??= setTimeout(() => {
               const detail = sanitizeRuntimeError(
@@ -711,9 +709,7 @@ function runSupervisedCommand(options: {
     child.on('close', (code) => {
       if (settled) return;
       if (code !== 0 || !response || incoming || startFailure) {
-        const stdoutText = [startFailure, incoming].filter(Boolean).join('\n');
-        const combinedRaw = [stdoutText, transportError].filter(Boolean).join('\n');
-        const cleanStdout = sanitizeRuntimeError(stdoutText);
+        const cleanStdout = sanitizeRuntimeError(startFailure);
         const cleanStderr = sanitizeRuntimeError(transportError);
         const cleanCombined =
           cleanStdout && cleanStderr && cleanStdout !== cleanStderr
@@ -721,8 +717,9 @@ function runSupervisedCommand(options: {
             : cleanStdout || cleanStderr;
         if (
           !receivedFrame &&
+          !incoming &&
           (code === 125 || code === 126 || code === 127) &&
-          execStartFailure.test(combinedRaw)
+          (startFailure || execStartFailure.test(transportError))
         )
           return failStart(cleanCombined);
         const detail = [code === null ? '' : `exit code ${code}`, cleanCombined || stdinError]

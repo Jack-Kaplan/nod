@@ -7,6 +7,7 @@ import {
   botAccount,
   retireWorkspaceBot,
   runWorkspaceCommand,
+  sanitizeRuntimeError,
   WorkspaceCommandError,
   type BotAccount,
   type WorkspaceCommandLauncher,
@@ -247,8 +248,13 @@ export function createCommandWorkspace(options: {
     string,
     { error: WorkspaceCommandError; check: (signal?: AbortSignal) => Promise<void> }
   >();
-  const fenceMessage = (error: WorkspaceCommandError, cause: unknown) =>
-    `${error.message} Nod could not confirm that its processes stopped: ${cause instanceof Error ? cause.message : String(cause)} Restart Nod before continuing.`;
+  const fenceMessage = (error: WorkspaceCommandError, cause: unknown) => {
+    const detail = sanitizeRuntimeError(cause instanceof Error ? cause.message : String(cause));
+    const next = pendingStops.size
+      ? 'Nod will check again on the next command.'
+      : 'Restart Nod before continuing.';
+    return `${error.message} Nod could not confirm that its processes stopped: ${detail} ${next}`;
+  };
   const recordPendingStop = (error: WorkspaceCommandError) => {
     const check = error.recheck ?? error.stop;
     if (!check) return;
@@ -272,8 +278,8 @@ export function createCommandWorkspace(options: {
         await error.stop(shutdown.signal);
         lifecycle = new AbortController();
       } catch (cause) {
-        unavailable ??= fenceMessage(error, cause);
         if (isTransientRuntimeError(cause)) recordPendingStop(error);
+        unavailable = fenceMessage(error, cause);
         return unavailable;
       }
     })(recovery);
@@ -292,8 +298,8 @@ export function createCommandWorkspace(options: {
           await entry.check(shutdown.signal);
           pendingStops.delete(key);
         } catch (cause) {
-          unavailable = fenceMessage(entry.error, cause);
           if (!isTransientRuntimeError(cause)) pendingStops.clear();
+          unavailable = fenceMessage(entry.error, cause);
           return unavailable;
         }
       }

@@ -29,6 +29,7 @@ import Fastify from 'fastify';
 import { promisify } from 'node:util';
 import { parse } from 'yaml';
 import type { WorkspaceSession } from '../src/ports/computer.ts';
+import { withFailureLog } from '../src/ports/failure-log.ts';
 import { threadIdentity } from '../src/ports/thread-identity.ts';
 import { isPublicAddress, publicUrl } from '../src/providers/agent-browser/network.ts';
 import {
@@ -3803,12 +3804,11 @@ test('docker workspace polls through transient daemon or container restarts with
     signal: new AbortController().signal,
   });
   const downStarted = Date.now();
-  const concurrentFailures = await Promise.all([
-    assert.rejects(downSession.exec('echo 1'), /Restart Nod before continuing\./),
-    assert.rejects(downSession.exec('echo 2'), /Restart Nod before continuing\./),
-    assert.rejects(downSession.exec('echo 3'), /Restart Nod before continuing\./),
-  ]);
-  assert.equal(concurrentFailures.length, 3);
+  await Promise.all(
+    [1, 2, 3].map((n) =>
+      assert.rejects(downSession.exec(`echo ${n}`), { uncertain: true, message: /next command/i }),
+    ),
+  );
   assert.ok(Date.now() - downStarted < 160);
   assert.equal(downWorkspace.available?.(), false);
 
@@ -4099,7 +4099,12 @@ test('workspace recovers automatically after a transient runtime failure beyond 
     );
     assert.ok(interrupted instanceof WorkspaceCommandError && interrupted.uncertain);
     assert.match(interrupted.message, mode.cause);
-    await assert.rejects(execute(mainSession, 'printf still-down'), mode.cause);
+    assert.doesNotMatch(interrupted.message, /Restart Nod/i);
+    await assert.rejects(execute(otherSession, 'printf still-down'), (error: Error) => {
+      assert.match(error.message, mode.cause);
+      assert.doesNotMatch(error.message, /Restart Nod/i);
+      return true;
+    });
 
     await delay(60);
     outage = undefined;
@@ -4112,14 +4117,46 @@ test('workspace recovers automatically after a transient runtime failure beyond 
 });
 
 test('workspace runtime errors keep the specific cause while stripping paths and secrets', async (t) => {
+  const encoded = Buffer.from('synthetic private command output').toString('base64');
   const cases = [
+    {
+      name: 'partial-frame',
+      stdout: `{"type":"stdout","data":"${encoded}`,
+      stderr: 'read: connection reset by peer',
+      exitCode: 1,
+      expect: /connection reset/i,
+      forbid: [encoded, '"data"'],
+    },
+    {
+      name: 'prefixed-secrets',
+      stderr:
+        'Runtime unavailable: client_secret=synthetic-one GITHUB_TOKEN=synthetic-two db_password="synthetic three" AWS_SECRET_ACCESS_KEY=synthetic-four',
+      exitCode: 1,
+      expect: /Runtime unavailable/i,
+      forbid: ['synthetic'],
+    },
     {
       name: 'socket-refused',
       stderr:
-        'failed to get Info from ha.sock: dial unix /Users/synthetic-owner/.nod-desktop/f69efc6d2584/nod/ha.sock: connect: connection refused\n',
+        'failed to get Info from ha.sock: dial unix /Users/Synthetic Test Owner/.nod-desktop/f69efc6d2584/nod/ha.sock: connect: connection refused\n',
       exitCode: 1,
       expect: /connection refused/i,
-      forbid: ['/Users/synthetic-owner', 'f69efc6d2584', '.nod-desktop'],
+      forbid: ['/Users', 'Synthetic', 'Owner', 'f69efc6d2584', '.nod-desktop'],
+    },
+    {
+      name: 'socket-timeout',
+      stderr: 'dial unix unix:///Users/Synthetic Owner/nod/ha.sock i/o timeout',
+      exitCode: 1,
+      expect: /i\/o timeout/i,
+      forbid: ['Synthetic', 'Owner', 'ha.sock'],
+    },
+    {
+      name: 'quoted-workdir',
+      stdout:
+        'OCI runtime exec failed: chdir to cwd ("/workspace/Synthetic Folder") failed: no such file or directory\n',
+      exitCode: 126,
+      expect: /no such file or directory/i,
+      forbid: ['Synthetic', 'Folder'],
     },
     {
       name: 'http-502',
@@ -4136,10 +4173,10 @@ test('workspace runtime errors keep the specific cause while stripping paths and
     {
       name: 'connection-reset',
       stderr:
-        'error during connect: read tcp 127.0.0.1:2375: connection reset by peer (Authorization: Bearer synthetic-secret-token-0123456789, C:\\Users\\SyntheticOwner\\AppData\\Local\\nod\\docker.sock)\n',
+        'error during connect: read tcp 127.0.0.1:2375: connection reset by peer (Authorization: Bearer synthetic-secret-token-0123456789, C:\\Users\\Synthetic Owner\\AppData\\Local\\nod\\docker.sock)\n',
       exitCode: 1,
       expect: /connection reset/i,
-      forbid: ['synthetic-secret-token-0123456789', 'SyntheticOwner', 'AppData'],
+      forbid: ['synthetic-secret-token-0123456789', 'Synthetic', 'Owner', 'AppData'],
     },
     {
       name: 'oci-stdout',
@@ -4174,18 +4211,22 @@ test('workspace runtime errors keep the specific cause while stripping paths and
       workspacePath: join(fixture.root, threadId),
       signal: new AbortController().signal,
     });
-    const error = await session.exec('echo probe').then(
+    const failures: string[] = [];
+    const probe = withFailureLog(
+      (_, error) => failures.push(String(error)),
+      () => session.exec('echo probe'),
+    );
+    const error = await probe.then(
       () => assert.fail(`${item.name} should reject.`),
       (caught: unknown) => caught,
     );
-    assert.ok(error instanceof Error, item.name);
+    assert.ok(error instanceof WorkspaceCommandError, item.name);
+    assert.equal(error.uncertain, item.exitCode !== 126, item.name);
     assert.match(error.message, item.expect, item.name);
+    assert.ok(failures.length);
     for (const secretOrPath of item.forbid)
-      assert.equal(
-        error.message.includes(secretOrPath),
-        false,
-        `${item.name} leaked ${secretOrPath}: ${error.message}`,
-      );
+      for (const message of [error.message, ...failures])
+        assert.ok(!message.includes(secretOrPath), `${item.name} leaked ${secretOrPath}`);
     fail = false;
     assert.equal(await execute(session, 'printf ok-after'), 'ok-after', item.name);
   }
