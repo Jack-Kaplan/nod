@@ -83,7 +83,7 @@ mkdir "$backup"
 stopped=false
 staging=
 is_completed_backup() {
-  [ -d "$1" ] && [ -f "$1/complete" ] || return 1
+  [ ! -L "$1" ] && [ -d "$1" ] && [ -f "$1/complete" ] || return 1
   marker=$(cat "$1/complete" 2>/dev/null || true)
   case "$marker" in
     nod-self-host-backup-v1|nod-self-host-backup-v2|nod-self-host-backup-v2-enc) return 0 ;;
@@ -92,10 +92,10 @@ is_completed_backup() {
 }
 prune_old_backups() {
   parent=$(dirname "$backup")
-  backup_real=$(cd "$backup" && pwd) || return 0
+  backup_real=$(cd "$backup" && pwd -P) || return 0
   for candidate in "$parent"/*; do
     is_completed_backup "$candidate" || continue
-    candidate_real=$(cd "$candidate" && pwd) || continue
+    candidate_real=$(cd "$candidate" && pwd -P) || continue
     [ "$candidate_real" != "$backup_real" ] || continue
     newer=0
     for other in "$parent"/*; do
@@ -104,7 +104,7 @@ prune_old_backups() {
       if [ "$other" -nt "$candidate" ]; then
         newer=$((newer + 1))
       elif [ ! "$candidate" -nt "$other" ]; then
-        other_real=$(cd "$other" && pwd) || continue
+        other_real=$(cd "$other" && pwd -P) || continue
         if [ "$other_real" = "$backup_real" ] || [ "$(printf '%s\n%s\n' "$candidate" "$other" | LC_ALL=C sort | tail -n 1)" = "$other" ]; then
           newer=$((newer + 1))
         fi
