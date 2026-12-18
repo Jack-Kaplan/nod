@@ -8,7 +8,7 @@ import type {
   SignInModelProvider,
 } from '../../shared/models';
 import { usePageData } from './use-page-data';
-import { defaultEffort, defaultModel } from '../../shared/model-defaults';
+import { defaultEffort, defaultModel, isSecurityVettedModel } from '../../shared/model-defaults';
 import { ApiError, api, errorMessage, post } from '../lib/api';
 import { connectionUrl } from '../lib/connection-url';
 import { desktopLinksAvailable, openConnection } from '../lib/desktop';
@@ -154,7 +154,9 @@ export function isRecommendedModel(
 ) {
   if (!source || !modelId) return false;
   if (['amazon-bedrock', 'compatible', 'bifrost'].includes(source.provider)) return false;
-  return recommendedModel(source)?.id === modelId;
+  return (
+    isSecurityVettedModel(source.provider, modelId) && recommendedModel(source)?.id === modelId
+  );
 }
 
 export function useModelSignIn(
