@@ -148,6 +148,15 @@ export function recommendedModel(source: ModelConnection) {
   return defaultModel(source.provider, source.models, source.method);
 }
 
+export function isRecommendedModel(
+  source: ModelConnection | undefined,
+  modelId: string | undefined,
+) {
+  if (!source || !modelId) return false;
+  if (['amazon-bedrock', 'compatible', 'bifrost'].includes(source.provider)) return false;
+  return recommendedModel(source)?.id === modelId;
+}
+
 export function useModelSignIn(
   models: Models,
   connected?: (provider: SignInModelProvider) => void,
