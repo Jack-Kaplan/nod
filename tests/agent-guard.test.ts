@@ -5559,9 +5559,38 @@ test('downloaded .eml and message/rfc822 files are screened before saving to the
       ].join('\r\n'),
     ),
   };
+  const headerlessMultipartEml = {
+    name: 'headerless-part.eml',
+    mimeType: 'message/rfc822',
+    bytes: Buffer.from(
+      [
+        'From: auth@example.test',
+        'Subject: Login',
+        'Content-Type: multipart/mixed; boundary="b2"',
+        '',
+        '--b2',
+        '',
+        'Your sign-in code is fixture-headerless-code',
+        '',
+        'Thanks',
+        '--b2--',
+      ].join('\r\n'),
+    ),
+  };
+  const leadingBlankEml = {
+    name: 'leading-blank.eml',
+    mimeType: 'message/rfc822',
+    bytes: Buffer.from('\r\nYour sign-in code is fixture-top-blank\r\n\r\nThanks'),
+  };
   const seenSubjects: string[] = [];
   const encodedResult = await saveIntegrationFiles(
-    { b64: encodedBase64Eml, qp: encodedQpMultipartEml, bad: unknownEncodingEml },
+    {
+      b64: encodedBase64Eml,
+      qp: encodedQpMultipartEml,
+      bad: unknownEncodingEml,
+      headerless: headerlessMultipartEml,
+      leadingBlank: leadingBlankEml,
+    },
     async (file) => {
       saved.push(file.name);
       return `/workspace/t/${file.name}`;
@@ -5570,7 +5599,12 @@ test('downloaded .eml and message/rfc822 files are screened before saving to the
       mailCheck: async (emails) =>
         emails.map((email) => {
           seenSubjects.push(email.subject);
-          return email.text.includes('fixture-b64-code') || email.text.includes('fixture-qp-code');
+          return (
+            email.text.includes('fixture-b64-code') ||
+            email.text.includes('fixture-qp-code') ||
+            email.text.includes('fixture-headerless-code') ||
+            email.text.includes('fixture-top-blank')
+          );
         }),
     },
   );
@@ -5580,6 +5614,8 @@ test('downloaded .eml and message/rfc822 files are screened before saving to the
   assert.equal('workspaceFile' in encodedValue.b64!, false);
   assert.equal('workspaceFile' in encodedValue.qp!, false);
   assert.equal('workspaceFile' in encodedValue.bad!, false);
+  assert.equal('workspaceFile' in encodedValue.headerless!, false);
+  assert.equal('workspaceFile' in encodedValue.leadingBlank!, false);
 });
 
 test('reading private app data taint-gates browser open/fill/type/download, fetch_content, and bash via trust', async () => {
@@ -5747,4 +5783,26 @@ test('reading private app data taint-gates browser open/fill/type/download, fetc
   );
   assert.equal(parallelCalls, 1);
   assert.match(secondError, /waiting for the owner's answer/);
+
+  const { boundToolOutput, createContextOutput } =
+    await import('../src/providers/pi/context-output.ts');
+  const executedScripts: string[] = [];
+  const fakeWorkspace = {
+    path: '/workspace/t',
+    exec: async (script: string) => {
+      executedScripts.push(script);
+      return { exitCode: 0 };
+    },
+  };
+  const largeText = 'x'.repeat(120_000);
+  const bounded = await boundToolOutput(
+    'bash',
+    { content: [{ type: 'text', text: largeText }] },
+    createContextOutput(fakeWorkspace as never),
+  );
+  const boundedText = bounded.content[0]?.type === 'text' ? bounded.content[0].text : '';
+  assert.ok(boundedText.length < 4_000);
+  assert.match(boundedText, /workspaceFile/);
+  assert.match(boundedText, /\.nod\/outputs\//);
+  assert.ok(executedScripts.some((script) => script.includes('.nod/outputs')));
 });

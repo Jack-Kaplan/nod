@@ -9,6 +9,7 @@ import {
   parseComposioProxyOrigin,
 } from '../providers/composio/metadata.ts';
 import { authorizeOpenRouter } from '../providers/pi/authorize.ts';
+import { boundToolOutput, createContextOutput } from '../providers/pi/context-output.ts';
 import { runSandboxBash } from '../providers/pi/sandbox.ts';
 import { basename, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -2113,11 +2114,22 @@ async function initializeApplication(
                       typeof args.timeout === 'number' && Number.isFinite(args.timeout)
                         ? args.timeout
                         : undefined;
-                    return runSandboxBash(session, String(args.command), cwd, {
+                    const executed = await runSandboxBash(session, String(args.command), cwd, {
                       signal: provenance.signal,
                       timeout,
                       timeZone,
                     });
+                    const bounded = await boundToolOutput(
+                      'bash',
+                      { content: [{ type: 'text', text: executed.output }] },
+                      createContextOutput(session),
+                      undefined,
+                      provenance.signal,
+                    );
+                    const output = bounded.content
+                      .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+                      .join('\n');
+                    return { exitCode: executed.exitCode, output };
                   })()
                 : action === 'NOD_vault_allow'
                   ? vaultAccess.allow(args)

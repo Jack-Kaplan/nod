@@ -245,10 +245,20 @@ function parseMimeMessage(
   depth = 0,
 ): { from: string; subject: string; text: string } | { error: string } {
   if (depth > 10) return { error: 'the email structure is too deeply nested to check' };
-  const split = raw.match(/\r?\n\r?\n/);
-  const head = split ? raw.slice(0, split.index) : '';
-  const body = split ? raw.slice((split.index ?? 0) + split[0].length) : raw;
-  const headers = parseMimeHeaders(head);
+  const leadingBreak = raw.match(/^\r?\n/);
+  const split = leadingBreak ? null : raw.match(/\r?\n\r?\n/);
+  let head = leadingBreak || !split ? '' : raw.slice(0, split.index);
+  let body = leadingBreak
+    ? raw.slice(leadingBreak[0].length)
+    : split
+      ? raw.slice((split.index ?? 0) + split[0].length)
+      : raw;
+  let headers = parseMimeHeaders(head);
+  if (head && !Object.keys(headers).length) {
+    head = '';
+    body = raw;
+    headers = {};
+  }
   const from = decodeRfc2047(headers.from ?? '');
   const subject = decodeRfc2047(headers.subject ?? '');
   if (from === undefined || subject === undefined)
