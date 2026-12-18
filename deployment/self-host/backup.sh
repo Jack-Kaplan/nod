@@ -3,8 +3,51 @@ set -eu
 cd "$(dirname "$0")"
 umask 077
 [ "${NOD_ENV_FILE:-.env}" = .env ] || { echo 'Backup and restore require the installation .env; unset NOD_ENV_FILE.' >&2; exit 1; }
-[ "$#" -eq 1 ] || { echo 'Usage: sh backup.sh /absolute/new-backup-directory' >&2; exit 1; }
+usage() {
+  echo 'Usage: sh backup.sh [--include-env] [--encrypt-passphrase-file /abs/path] [--keep N] /absolute/new-backup-directory' >&2
+  exit 1
+}
+include_env=false
+passphrase_file=${NOD_BACKUP_PASSPHRASE_FILE:-}
+keep=${NOD_BACKUP_KEEP:-}
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --include-env)
+      include_env=true
+      shift
+      ;;
+    --encrypt-passphrase-file)
+      [ "$#" -ge 2 ] || usage
+      passphrase_file=$2
+      shift 2
+      ;;
+    --keep)
+      [ "$#" -ge 2 ] || usage
+      keep=$2
+      shift 2
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      usage
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+[ "$#" -eq 1 ] || usage
 case "$1" in /*) ;; *) echo 'Use an absolute backup path.' >&2; exit 1 ;; esac
+if [ -n "$passphrase_file" ]; then
+  case "$passphrase_file" in /*) ;; *) echo 'Use an absolute passphrase file path.' >&2; exit 1 ;; esac
+  [ -f "$passphrase_file" ] && [ -r "$passphrase_file" ] || { echo 'Passphrase file does not exist or is not readable.' >&2; exit 1; }
+  command -v openssl >/dev/null 2>&1 || { echo 'Encrypted backups require openssl in PATH.' >&2; exit 1; }
+fi
+if [ -n "$keep" ]; then
+  printf '%s\n' "$keep" | grep -Eq '^[1-9][0-9]*$' || { echo '--keep must be a positive integer.' >&2; exit 1; }
+fi
 [ -f .env ] || { echo 'This installation has no .env.' >&2; exit 1; }
 if grep -Eq '^[[:space:]]*(export[[:space:]]+)?NOD_ENV_FILE[[:space:]]*=' .env; then
   echo 'Backup requires the installation .env; remove NOD_ENV_FILE from .env.' >&2
@@ -53,6 +96,9 @@ cleanup() {
     printf 'Backup incomplete: %s\n' "$backup" >&2
   else
     printf 'Backup saved: %s\n' "$backup"
+    if [ "$include_env" = false ]; then
+      echo 'Note: .env was excluded from this backup. Keep a separate encrypted copy of .env (including NOD_VAULT_KEY).'
+    fi
   fi
   exit "$result"
 }
@@ -62,7 +108,9 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 stopped=true
 docker compose --file compose.yaml --env-file .env stop server browser workspace >/dev/null
-cp .env "$backup/.env"
+if [ "$include_env" = true ]; then
+  cp .env "$backup/.env"
+fi
 printf '%s\n' "$revision" > "$backup/source-commit"
 docker compose --file compose.yaml --env-file .env exec -T postgres pg_dump -U nod -d nod --format=custom > "$backup/postgres.dump"
 archive_volume() {
@@ -74,4 +122,35 @@ archive_volume "$server_volume" server-data
 archive_volume "$workspace_volume" workspace-data
 archive_volume "$tools_volume" workspace-tools
 archive_volume "$browser_volume" browser-data
-printf 'nod-self-host-backup-v1\n' > "$backup/complete"
+if [ -n "$passphrase_file" ]; then
+  set -- postgres.dump server-data.tar.gz workspace-data.tar.gz workspace-tools.tar.gz browser-data.tar.gz
+  if [ "$include_env" = true ]; then
+    set -- .env "$@"
+  fi
+  tar -C "$backup" -cf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -md sha256 -pass "file:$passphrase_file" -out "$backup/backup.tar.enc"
+  for file in "$@"; do
+    rm -f "$backup/$file"
+  done
+  printf 'nod-self-host-backup-v2-enc\n' > "$backup/complete"
+else
+  printf 'nod-self-host-backup-v2\n' > "$backup/complete"
+fi
+if [ -n "$keep" ]; then
+  parent=$(dirname "$backup")
+  backup_real=$(cd "$backup" && pwd)
+  kept=0
+  for candidate in $(ls -dt -- "$parent"/* 2>/dev/null || true); do
+    [ -d "$candidate" ] && [ -f "$candidate/complete" ] || continue
+    marker=$(cat "$candidate/complete" 2>/dev/null || true)
+    case "$marker" in
+      nod-self-host-backup-v1|nod-self-host-backup-v2|nod-self-host-backup-v2-enc) ;;
+      *) continue ;;
+    esac
+    kept=$((kept + 1))
+    if [ "$kept" -gt "$keep" ]; then
+      candidate_real=$(cd "$candidate" && pwd)
+      [ "$candidate_real" != "$backup_real" ] || continue
+      rm -rf "$candidate"
+    fi
+  done
+fi
