@@ -34,6 +34,7 @@ import {
   BrowserActionError,
   type BrowserAction,
   type BrowserObservation,
+  type BrowserPage,
 } from '../ports/computer.ts';
 import { fileBytes } from '../shared/files.ts';
 import { basename } from 'node:path';
@@ -1122,11 +1123,12 @@ const inputRoles = new Set([
   'option',
 ]);
 
-const commits = (step: BrowserAction) =>
+const commits = (step: BrowserAction, tainted = false) =>
   ['click', 'press', 'drag', 'accept_dialog', 'evaluate', 'select', 'check', 'uncheck'].includes(
     step.action,
   ) ||
-  (step.action === 'type' && /[\r\n]/.test(step.text ?? ''));
+  (step.action === 'type' && /[\r\n]/.test(step.text ?? '')) ||
+  (tainted && ['open', 'fill', 'type'].includes(step.action));
 
 const mcpPart = (value: string) =>
   value
@@ -1407,10 +1409,15 @@ export function nodTools(
   > => {
     if (!context.browserStep) return { binding: {} };
     checkSignal.throwIfAborted();
-    const page = await computer.currentPage(
-      browserId,
-      step.action === 'upload' ? { action: 'click', selector: step.selector } : step,
-    );
+    const tainted = Boolean(turn.isPrivateDataInContext?.());
+    const privateDataInContext = tainted && ['open', 'fill', 'type'].includes(step.action);
+    const page: BrowserPage =
+      step.action === 'open'
+        ? await computer.currentPage(browserId, step).catch(() => ({ origin: '', url: '' }))
+        : await computer.currentPage(
+            browserId,
+            step.action === 'upload' ? { action: 'click', selector: step.selector } : step,
+          );
     checkSignal.throwIfAborted();
     const control = page.controls?.length === 1 ? page.controls[0]! : undefined;
     const choice =
@@ -1438,16 +1445,20 @@ export function nodTools(
       page,
       typed: pageKey(page.url) === typedPage ? typed : [],
       subagent: Boolean(turn.execution.parentRunId),
+      ...(privateDataInContext ? { privateDataInContext: true } : {}),
     });
     checkSignal.throwIfAborted();
     if (verdict === 'run' || (typeof verdict === 'object' && 'record' in verdict))
       return {
         ...(verdict === 'run' ? {} : { record: verdict.record }),
-        binding: {
-          expectOrigin: page.origin,
-          expectUrl: page.url,
-          ...(page.target ? { expectTarget: page.target } : {}),
-        },
+        binding:
+          step.action === 'open'
+            ? {}
+            : {
+                expectOrigin: page.origin,
+                expectUrl: page.url,
+                ...(page.target ? { expectTarget: page.target } : {}),
+              },
         ...(choice ? { choice } : {}),
       };
     if (verdict === 'refused')
@@ -1470,7 +1481,9 @@ export function nodTools(
         if (!(error instanceof BrowserActionError && error.code === 'browser_script_writes'))
           throw error;
       }
-    const checked = commits(step) ? await check(step, activeSignal) : { binding: {} };
+    const checked = commits(step, Boolean(turn.isPrivateDataInContext?.()))
+      ? await check(step, activeSignal)
+      : { binding: {} };
     if ('output' in checked) return { output: checked.output };
     started?.();
     const shouldSkipObserve =

@@ -53,7 +53,18 @@ export interface BrowserStep {
   page: BrowserPage;
   typed: string[];
   subagent: boolean;
+  privateDataInContext?: boolean;
 }
+
+export type EgressStep =
+  | { kind: 'web_fetch'; urls: string[]; prompt?: string; subagent: boolean }
+  | {
+      kind: 'workspace_command';
+      command: string;
+      cwd: string;
+      timeout?: number;
+      subagent: boolean;
+    };
 
 interface MessageAttachment {
   name: string;
@@ -110,6 +121,7 @@ export interface RuntimeContext {
   turnId: string;
   sessionId: string;
   resumed?: boolean;
+  privateDataInContext?: boolean;
   contextRestart?: string;
   prompt: string;
   audioCaption?: string;
@@ -225,6 +237,16 @@ export interface RuntimeContext {
   ): Promise<unknown>;
   browserStep?(
     request: BrowserStep,
+    admit?: (asks: boolean, read?: boolean) => Promise<void>,
+  ): Promise<
+    | 'run'
+    | 'refused'
+    | { record(): Promise<void> }
+    | { [appConfirmation]: string }
+    | { result: unknown }
+  >;
+  checkEgress?(
+    request: EgressStep,
     admit?: (asks: boolean, read?: boolean) => Promise<void>,
   ): Promise<
     | 'run'

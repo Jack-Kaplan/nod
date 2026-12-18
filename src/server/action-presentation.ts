@@ -35,6 +35,8 @@ export function actionTitle(action: string) {
 
 const nodActions: Array<[string, string]> = [
   ['NOD_browser', 'Continue in Nod’s browser'],
+  ['NOD_web_fetch', 'Fetch a web page'],
+  ['NOD_workspace_command', 'Run a workspace command'],
   ['NOD_vault_allow', 'Use a saved sign-in'],
   ['NOD_limits_update', 'Change spending limits'],
   ['NOD_skill_add', 'Add a skill'],
@@ -476,7 +478,9 @@ export function toolTitle(summary: string) {
 const browserVerbs: Record<string, string> = {
   accept_dialog: 'accept a dialog',
   evaluate: 'run a page script',
-  type: 'type and press Enter',
+  fill: 'fill a field',
+  open: 'open a page',
+  type: 'type text',
 };
 
 const settingNames: Record<string, string> = {
@@ -523,6 +527,7 @@ export function objectIds(value: unknown, key = 'id') {
 
 export function recordedTitle(action: string) {
   if (action === 'NOD_browser') return 'Nod’s browser';
+  if (action === 'NOD_web_fetch') return 'Fetch a web page';
   if (action === 'NOD_workspace_command') return 'Run a workspace command';
   if (action === 'NOD_notification_preferences_update') return 'Change settings';
   if (action.startsWith('NOD_') && action !== 'NOD_read_source') return approvalTitle(action).title;
@@ -544,6 +549,14 @@ export function actionTarget(
     if (action === 'NOD_bug_report_send')
       return args.includeReport === true ? 'with a diagnostic report' : 'summary only';
     if (action === 'NOD_skill_add') return words(args.name)[0];
+    if (action === 'NOD_web_fetch') {
+      const urls = Array.isArray(args.urls)
+        ? args.urls.filter((entry): entry is string => typeof entry === 'string')
+        : [];
+      const hosts = [...new Set(urls.map((entry) => host(entry) ?? entry).filter(Boolean))];
+      return hosts.slice(0, 3).join(', ');
+    }
+    if (action === 'NOD_workspace_command') return words(args.command)[0];
     if (action === 'NOD_browser') {
       const step = String(args.step ?? '');
       const control = Array.isArray(args.control)
