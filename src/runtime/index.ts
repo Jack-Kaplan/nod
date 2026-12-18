@@ -1030,6 +1030,7 @@ export function createAgentRuntime(dependencies: {
             (name === 'apps' ||
               name === 'files' ||
               name === 'chrome' ||
+              name === 'computer' ||
               name === 'read_source' ||
               name.startsWith('mcp__'))
           )
@@ -1215,28 +1216,62 @@ export function createAgentRuntime(dependencies: {
             name === 'bash' || (name === 'fetch_content' && Boolean(context.checkEgress))
               ? admission()
               : undefined;
-          const pending = guard(
-            name,
-            params,
-            async () => {
-              if (name === 'fetch_content') {
-                if (privateDataRead && context.checkEgress && admitted) {
-                  const input = (params ?? {}) as {
-                    url?: unknown;
-                    urls?: unknown;
-                    prompt?: unknown;
-                  };
-                  const urls =
-                    typeof input.url === 'string'
-                      ? [input.url]
-                      : Array.isArray(input.urls)
-                        ? input.urls.filter((entry): entry is string => typeof entry === 'string')
-                        : [];
+          const runGuarded = () =>
+            guard(
+              name,
+              params,
+              async () => {
+                if (name === 'fetch_content') {
+                  if (privateDataRead && context.checkEgress && admitted) {
+                    const input = (params ?? {}) as Record<string, unknown>;
+                    const urls =
+                      typeof input.url === 'string'
+                        ? [input.url]
+                        : Array.isArray(input.urls)
+                          ? input.urls.filter((entry): entry is string => typeof entry === 'string')
+                          : [];
+                    const verdict = await context.checkEgress(
+                      {
+                        kind: 'web_fetch',
+                        urls,
+                        ...(typeof input.prompt === 'string' ? { prompt: input.prompt } : {}),
+                        params: input,
+                        subagent: Boolean(source.parentRunId),
+                      },
+                      admitted.gate.admit,
+                    );
+                    assertActive();
+                    if (verdict === 'refused')
+                      throw new Error(
+                        "Fetching this page needs the owner's yes, and a subagent cannot ask. Stop and return it to the parent agent with the URL.",
+                      );
+                    if (verdict && typeof verdict === 'object' && appConfirmation in verdict)
+                      return confirm(verdict);
+                    if (verdict && typeof verdict === 'object' && 'result' in verdict)
+                      return verdict.result;
+                    const result = await run();
+                    if (verdict && typeof verdict === 'object' && 'record' in verdict)
+                      await verdict.record();
+                    return result;
+                  }
+                  if (admitted) await admitted.gate.admit(false);
+                  return run();
+                }
+                if (!admitted) return run();
+                const input = params as { command?: unknown; timeout?: unknown };
+                if (
+                  typeof input?.command !== 'string' ||
+                  (input.timeout !== undefined &&
+                    (typeof input.timeout !== 'number' || !Number.isFinite(input.timeout)))
+                )
+                  throw new Error('The workspace command or timeout is invalid.');
+                if (privateDataRead && context.checkEgress) {
                   const verdict = await context.checkEgress(
                     {
-                      kind: 'web_fetch',
-                      urls,
-                      ...(typeof input.prompt === 'string' ? { prompt: input.prompt } : {}),
+                      kind: 'workspace_command',
+                      command: input.command,
+                      cwd,
+                      ...(input.timeout !== undefined ? { timeout: input.timeout } : {}),
                       subagent: Boolean(source.parentRunId),
                     },
                     admitted.gate.admit,
@@ -1244,60 +1279,26 @@ export function createAgentRuntime(dependencies: {
                   assertActive();
                   if (verdict === 'refused')
                     throw new Error(
-                      "Fetching this page needs the owner's yes, and a subagent cannot ask. Stop and return it to the parent agent with the URL.",
+                      "Running this workspace command needs the owner's yes, and a subagent cannot ask. Stop and return it to the parent agent with the command.",
                     );
                   if (verdict && typeof verdict === 'object' && appConfirmation in verdict)
                     return confirm(verdict);
                   if (verdict && typeof verdict === 'object' && 'result' in verdict)
                     return verdict.result;
-                  const result = await run();
+                  const result = await untilAborted(run(signal), signal);
                   if (verdict && typeof verdict === 'object' && 'record' in verdict)
                     await verdict.record();
                   return result;
                 }
-                if (admitted) await admitted.gate.admit(false);
-                return run();
-              }
-              if (!admitted) return run();
-              const input = params as { command?: unknown; timeout?: unknown };
-              if (
-                typeof input?.command !== 'string' ||
-                (input.timeout !== undefined &&
-                  (typeof input.timeout !== 'number' || !Number.isFinite(input.timeout)))
-              )
-                throw new Error('The workspace command or timeout is invalid.');
-              if (privateDataRead && context.checkEgress) {
-                const verdict = await context.checkEgress(
-                  {
-                    kind: 'workspace_command',
-                    command: input.command,
-                    cwd,
-                    ...(input.timeout !== undefined ? { timeout: input.timeout } : {}),
-                    subagent: Boolean(source.parentRunId),
-                  },
-                  admitted.gate.admit,
-                );
+                await admitted.gate.admit(false);
                 assertActive();
-                if (verdict === 'refused')
-                  throw new Error(
-                    "Running this workspace command needs the owner's yes, and a subagent cannot ask. Stop and return it to the parent agent with the command.",
-                  );
-                if (verdict && typeof verdict === 'object' && appConfirmation in verdict)
-                  return confirm(verdict);
-                if (verdict && typeof verdict === 'object' && 'result' in verdict)
-                  return verdict.result;
-                const result = await untilAborted(run(signal), signal);
-                if (verdict && typeof verdict === 'object' && 'record' in verdict)
-                  await verdict.record();
-                return result;
-              }
-              await admitted.gate.admit(false);
-              assertActive();
-              return untilAborted(run(signal), signal);
-            },
-            { ...options, execution: source, tracker },
-          );
-          return admitted ? pending.finally(admitted.settle) : pending;
+                return untilAborted(run(signal), signal);
+              },
+              { ...options, execution: source, tracker },
+            );
+          return admitted
+            ? admissions.run(admitted.gate, runGuarded).finally(admitted.settle)
+            : runGuarded();
         };
       const bind = (turn: Turn, take: () => Promise<unknown>, tracker = progress): AgentTool[] =>
         [

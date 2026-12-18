@@ -3293,15 +3293,25 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
               ).rowCount,
             )));
     if (routeError) throw routeError;
+    const historyTurnIds = [
+      ...new Set(
+        loaded.history
+          .map((entry: { turnId?: string | null }) => entry.turnId)
+          .filter((id: string | null | undefined): id is string => typeof id === 'string'),
+      ),
+    ];
     const privateDataInContext = Boolean(
       (
         await pool.query(
           `SELECT 1 FROM turns u
            JOIN threads t ON t.id=u.thread_id AND t.owner_id=u.owner_id
-           WHERE u.owner_id=$1 AND u.session_id=$2 AND u.private_data_read
-             AND (u.session_id <> u.thread_id OR u.created_at >= COALESCE(GREATEST(t.chat_cleared_at, t.chat_restarted_at), '-infinity'::timestamptz))
+           WHERE u.owner_id=$1 AND u.private_data_read AND (
+             (u.session_id=$2
+               AND (u.session_id <> u.thread_id OR u.created_at >= COALESCE(GREATEST(t.chat_cleared_at, t.chat_restarted_at), '-infinity'::timestamptz)))
+             OR u.id = ANY($3::uuid[])
+           )
            LIMIT 1`,
-          [ownerId, turn.session_id],
+          [ownerId, turn.session_id, historyTurnIds],
         )
       ).rowCount,
     );
@@ -3438,7 +3448,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         });
         operation.throwIfAborted();
         if (result && typeof result === 'object' && appConfirmation in result) return result;
-        await withTurnLock({ turnId, signal: operation }, (client) =>
+        await withTurnLock({ turnId, signal: operation, fenceToken }, (client) =>
           client.query('UPDATE turns SET private_data_read=true WHERE id=$1 AND owner_id=$2', [
             turnId,
             ownerId,

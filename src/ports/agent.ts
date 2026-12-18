@@ -49,7 +49,10 @@ export type RuntimeObservation = (
 ) & { execution?: ExecutionScope };
 
 export interface BrowserStep {
-  step: BrowserAction | { action: 'upload'; selector: string; path: string };
+  step:
+    | BrowserAction
+    | { action: 'upload'; selector: string; path: string }
+    | { action: 'download'; url: string; name?: string; selector?: string };
   page: BrowserPage;
   typed: string[];
   subagent: boolean;
@@ -57,7 +60,13 @@ export interface BrowserStep {
 }
 
 export type EgressStep =
-  | { kind: 'web_fetch'; urls: string[]; prompt?: string; subagent: boolean }
+  | {
+      kind: 'web_fetch';
+      urls: string[];
+      prompt?: string;
+      params?: Record<string, unknown>;
+      subagent: boolean;
+    }
   | {
       kind: 'workspace_command';
       command: string;
@@ -456,6 +465,10 @@ export interface AgentSession {
 }
 export interface Agent {
   open(options: AgentSessionOptions): Promise<AgentSession>;
+  fetchContent?(
+    params: Record<string, unknown>,
+    options: { workspace: WorkspaceSession; signal?: AbortSignal },
+  ): Promise<unknown>;
   dispose(): void | Promise<void>;
 }
 export interface ModelFailure {

@@ -369,14 +369,31 @@ export function approvalContent(
   body?: string;
   bodyCut?: true;
 } {
-  if (
-    /^(NOD_|CONNECTED_|mcp__)/.test(action) ||
-    !args ||
-    typeof args !== 'object' ||
-    Array.isArray(args)
-  )
-    return {};
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return {};
   const input = args as Record<string, unknown>;
+  if (action === 'NOD_web_fetch') {
+    const urls = Array.isArray(input.urls)
+      ? input.urls.filter(
+          (entry): entry is string => typeof entry === 'string' && Boolean(entry.trim()),
+        )
+      : typeof input.url === 'string' && input.url.trim()
+        ? [input.url]
+        : [];
+    const hosts = [...new Set(urls.map((entry) => host(entry) || entry).filter(Boolean))];
+    if (!hosts.length) return {};
+    return { fields: [{ label: hosts.length === 1 ? 'Site' : 'Sites', value: listed(hosts) }] };
+  }
+  if (action === 'NOD_workspace_command') {
+    const command = typeof input.command === 'string' ? input.command.trim() : '';
+    if (!command) return {};
+    const cut = command.length > 4000;
+    return {
+      fields: [{ label: 'Command', value: shorten(command, 300) }],
+      ...(command.length > 300 ? { body: command.slice(0, 4000) } : {}),
+      ...(cut ? { bodyCut: true as const } : {}),
+    };
+  }
+  if (/^(NOD_|CONNECTED_|mcp__)/.test(action)) return {};
   const fields = fieldKeys.flatMap(([label, keys]) => {
     const value = listed(keys.flatMap((key) => words(input[key])));
     return value ? [{ label, value }] : [];
@@ -477,6 +494,7 @@ export function toolTitle(summary: string) {
 
 const browserVerbs: Record<string, string> = {
   accept_dialog: 'accept a dialog',
+  download: 'download a file',
   evaluate: 'run a page script',
   fill: 'fill a field',
   open: 'open a page',

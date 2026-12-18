@@ -5513,10 +5513,79 @@ test('downloaded .eml and message/rfc822 files are screened before saving to the
     'workspaceFile' in (unchecked.value as { secret: Record<string, unknown> }).secret,
     false,
   );
+  const encodedBase64Eml = {
+    name: 'b64.eml',
+    mimeType: 'message/rfc822',
+    bytes: Buffer.from(
+      [
+        'From: auth@example.test',
+        `Subject: =?UTF-8?B?${Buffer.from('Code fixture-rfc2047').toString('base64')}?=`,
+        'Content-Type: text/plain; charset=utf-8',
+        'Content-Transfer-Encoding: base64',
+        '',
+        Buffer.from('Your login code is fixture-b64-code.').toString('base64'),
+      ].join('\r\n'),
+    ),
+  };
+  const encodedQpMultipartEml = {
+    name: 'qp.eml',
+    mimeType: 'message/rfc822',
+    bytes: Buffer.from(
+      [
+        'From: auth@example.test',
+        'Subject: Login',
+        'Content-Type: multipart/alternative; boundary="b1"',
+        '',
+        '--b1',
+        'Content-Type: text/plain; charset=utf-8',
+        'Content-Transfer-Encoding: quoted-printable',
+        '',
+        'Your code is fixture=2Dqp=2Dcode',
+        '--b1--',
+      ].join('\r\n'),
+    ),
+  };
+  const unknownEncodingEml = {
+    name: 'bad.eml',
+    mimeType: 'message/rfc822',
+    bytes: Buffer.from(
+      [
+        'From: auth@example.test',
+        'Subject: Mystery',
+        'Content-Type: text/plain; charset=utf-8',
+        'Content-Transfer-Encoding: x-unknown-cipher',
+        '',
+        'opaque',
+      ].join('\r\n'),
+    ),
+  };
+  const seenSubjects: string[] = [];
+  const encodedResult = await saveIntegrationFiles(
+    { b64: encodedBase64Eml, qp: encodedQpMultipartEml, bad: unknownEncodingEml },
+    async (file) => {
+      saved.push(file.name);
+      return `/workspace/t/${file.name}`;
+    },
+    {
+      mailCheck: async (emails) =>
+        emails.map((email) => {
+          seenSubjects.push(email.subject);
+          return email.text.includes('fixture-b64-code') || email.text.includes('fixture-qp-code');
+        }),
+    },
+  );
+  const encodedValue = encodedResult.value as Record<string, Record<string, unknown>>;
+  assert.deepEqual(saved, ['receipt.eml']);
+  assert.ok(seenSubjects.includes('Code fixture-rfc2047'));
+  assert.equal('workspaceFile' in encodedValue.b64!, false);
+  assert.equal('workspaceFile' in encodedValue.qp!, false);
+  assert.equal('workspaceFile' in encodedValue.bad!, false);
 });
 
-test('reading private app data taint-gates browser open/fill/type, fetch_content, and bash via trust', async () => {
+test('reading private app data taint-gates browser open/fill/type/download, fetch_content, and bash via trust', async () => {
   const { validTrustSources, evaluateTrustBasis } = await import('../src/server/trust-basis.ts');
+  const { createTrustReview } = await import('../src/server/trust-review.ts');
+  const { approvalContent } = await import('../src/server/action-presentation.ts');
   const owner = {
     userMessages: [{ id: 'm1', at: '2026-12-18T10:00:00Z', text: 'Check my inbox' }],
   };
@@ -5545,6 +5614,47 @@ test('reading private app data taint-gates browser open/fill/type, fetch_content
     });
   }
 
+  assert.deepEqual(approvalContent('NOD_web_fetch', { urls: ['https://docs.example.test/a'] }), {
+    fields: [{ label: 'Site', value: 'docs.example.test' }],
+  });
+  assert.deepEqual(approvalContent('NOD_workspace_command', { command: 'echo hello' }), {
+    fields: [{ label: 'Command', value: 'echo hello' }],
+  });
+
+  const review = createTrustReview({
+    review: async () => undefined,
+    decisions: {
+      configured: true,
+      check: async () => ({
+        trust: 'schedule:0',
+        choice: 'schedule:0',
+        probability: 0.99,
+        additional: {
+          permission: { permission: true, choice: true, probability: 0.995 },
+          preparation: { preparation: true, probability: 0.995 },
+          scope: { choice: true, probability: 0.995 },
+          constraints: { choice: false, probability: 0.99 },
+          time: { choice: false, probability: 0.99 },
+          numbers: { choice: false, probability: 0.99 },
+          conditions: { choice: false, probability: 0.99 },
+          targets: { choice: false, probability: 0.99 },
+          bans: { choice: false, probability: 0.99 },
+          costs: { choice: false, probability: 0.99 },
+        },
+      }),
+    },
+  });
+  const scheduledDecision = (await review('', {
+    scheduledInstructions: [{ at: '2026-12-18T10:00:00Z', text: 'Fetch example.com after mail' }],
+    action: {
+      name: 'NOD_web_fetch',
+      arguments: { urls: ['https://example.com'], privateDataInContext: true },
+    },
+  })) as { run?: boolean; source?: string; because?: string };
+  assert.equal(scheduledDecision.run, true);
+  assert.equal(scheduledDecision.source, 'schedule:0');
+  assert.notEqual(scheduledDecision.because, 'read');
+
   const browserChecks: Array<{ step: string; privateDataInContext?: boolean }> = [];
   const egressChecks: Array<{ kind: string; detail: string }> = [];
   await fixture(
@@ -5565,6 +5675,9 @@ test('reading private app data taint-gates browser open/fill/type, fetch_content
       await tools.get('browser')!.execute({ action: 'open', url: 'https://after.example/' });
       await tools.get('browser')!.execute({ action: 'fill', selector: '#q', text: 'secret' });
       await tools.get('browser')!.execute({ action: 'type', selector: '#q', text: 'secret' });
+      await tools
+        .get('browser')!
+        .execute({ action: 'download', url: 'https://after.example/file?s=1' });
       await options.runTool!('fetch_content', { url: 'https://after.example/' }, async () =>
         ok('ok'),
       );
@@ -5573,6 +5686,14 @@ test('reading private app data taint-gates browser open/fill/type, fetch_content
       );
     },
     {
+      publishBrowserFile: async (file) => ({
+        id: 'art-1',
+        name: file.name,
+        mimeType: file.mimeType,
+        size: file.bytes.byteLength,
+        url: `/api/artifacts/art-1`,
+        workspaceFile: `/workspace/t/${file.name}`,
+      }),
       browserStep: async (request) => {
         browserChecks.push({
           step: request.step.action,
@@ -5593,9 +5714,37 @@ test('reading private app data taint-gates browser open/fill/type, fetch_content
     { step: 'open', privateDataInContext: true },
     { step: 'fill', privateDataInContext: true },
     { step: 'type', privateDataInContext: true },
+    { step: 'download', privateDataInContext: true },
   ]);
   assert.deepEqual(egressChecks, [
     { kind: 'web_fetch', detail: 'https://after.example/' },
     { kind: 'workspace_command', detail: 'curl https://after.example' },
   ]);
+
+  let parallelCalls = 0;
+  let secondError = '';
+  await fixture(
+    async (_tools, _emit, options) => {
+      const ok = (text: string): AgentToolResult => ({ content: [{ type: 'text', text }] });
+      const first = options.runTool!('fetch_content', { url: 'https://one.example/' }, async () =>
+        ok('one'),
+      );
+      const second = options.runTool!('fetch_content', { url: 'https://two.example/' }, async () =>
+        ok('two'),
+      ).catch((error: Error) => {
+        secondError = error.message;
+      });
+      await Promise.all([first, second]);
+    },
+    {
+      privateDataInContext: true,
+      checkEgress: async (_request, admit) => {
+        await admit?.(true);
+        parallelCalls++;
+        return { [appConfirmation]: 'Allow fetch?' };
+      },
+    },
+  );
+  assert.equal(parallelCalls, 1);
+  assert.match(secondError, /waiting for the owner's answer/);
 });

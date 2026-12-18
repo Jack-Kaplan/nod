@@ -1410,10 +1410,13 @@ export function nodTools(
     if (!context.browserStep) return { binding: {} };
     checkSignal.throwIfAborted();
     const tainted = Boolean(turn.isPrivateDataInContext?.());
-    const privateDataInContext = tainted && ['open', 'fill', 'type'].includes(step.action);
+    const privateDataInContext =
+      tainted && ['open', 'fill', 'type', 'download'].includes(step.action);
     const page: BrowserPage =
-      step.action === 'open'
-        ? await computer.currentPage(browserId, step).catch(() => ({ origin: '', url: '' }))
+      step.action === 'open' || step.action === 'download'
+        ? await computer
+            .currentPage(browserId, step.action === 'open' ? step : undefined)
+            .catch(() => ({ origin: '', url: '' }))
         : await computer.currentPage(
             browserId,
             step.action === 'upload' ? { action: 'click', selector: step.selector } : step,
@@ -1452,7 +1455,7 @@ export function nodTools(
       return {
         ...(verdict === 'run' ? {} : { record: verdict.record }),
         binding:
-          step.action === 'open'
+          step.action === 'open' || step.action === 'download'
             ? {}
             : {
                 expectOrigin: page.origin,
@@ -1806,23 +1809,34 @@ export function nodTools(
       if (action === 'download') {
         if (!context.publishBrowserFile) throw new Error('Browser file delivery is unavailable.');
         let file;
-        try {
-          file = await computer.download(
-            browserId,
-            { selector: rest.selector, url: rest.url, name },
-            signal,
-          );
-        } catch (error) {
-          if (!(error instanceof BrowserActionError && error.code === 'browser_download_control'))
-            throw error;
-          const checked = await check({ action: 'click', selector: rest.selector });
+        if (rest.url && turn.isPrivateDataInContext?.()) {
+          const checked = await check({
+            action: 'download',
+            url: rest.url,
+            ...(name ? { name } : {}),
+          });
           if ('output' in checked) return checked.output;
-          file = await computer.download(
-            browserId,
-            { selector: rest.selector, name, ...checked.binding },
-            signal,
-          );
+          file = await computer.download(browserId, { url: rest.url, name }, signal);
           await checked.record?.();
+        } else {
+          try {
+            file = await computer.download(
+              browserId,
+              { selector: rest.selector, url: rest.url, name },
+              signal,
+            );
+          } catch (error) {
+            if (!(error instanceof BrowserActionError && error.code === 'browser_download_control'))
+              throw error;
+            const checked = await check({ action: 'click', selector: rest.selector });
+            if ('output' in checked) return checked.output;
+            file = await computer.download(
+              browserId,
+              { selector: rest.selector, name, ...checked.binding },
+              signal,
+            );
+            await checked.record?.();
+          }
         }
         signal.throwIfAborted();
         if (!file.bytes.length || file.bytes.length > fileBytes)

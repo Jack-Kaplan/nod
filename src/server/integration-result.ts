@@ -106,15 +106,76 @@ export function isEmailFile(file: { name: string; mimeType: string }) {
   return mime === 'message/rfc822' || /\.eml$/i.test(file.name.trim());
 }
 
-export async function screenEmailFile(
-  file: { name: string; mimeType: string; bytes: Uint8Array },
-  check: MailCheck,
-  signal?: AbortSignal,
-): Promise<{ withheld: false } | { withheld: true; message: string; reason?: string }> {
-  const raw = Buffer.from(file.bytes).toString('utf8');
-  const split = raw.match(/\r?\n\r?\n/);
-  const head = split ? raw.slice(0, split.index) : '';
-  const body = split ? raw.slice((split.index ?? 0) + split[0].length) : raw;
+function decodeCharset(bytes: Uint8Array, charset = 'utf-8'): string | undefined {
+  const normalized =
+    charset
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .toLowerCase() || 'utf-8';
+  const label =
+    normalized === 'us-ascii' || normalized === 'ascii'
+      ? 'utf-8'
+      : normalized === 'utf8'
+        ? 'utf-8'
+        : normalized === 'latin1'
+          ? 'iso-8859-1'
+          : normalized;
+  try {
+    return new TextDecoder(label, { fatal: false }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+function decodeQuotedPrintable(input: string, headerMode = false): Uint8Array | undefined {
+  const unfolded = headerMode ? input.replaceAll('_', ' ') : input.replace(/=(?:\r\n|\n|\r)/g, '');
+  const bytes: number[] = [];
+  for (let index = 0; index < unfolded.length; index++) {
+    const ch = unfolded[index]!;
+    if (ch === '=') {
+      const hex = unfolded.slice(index + 1, index + 3);
+      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+        bytes.push(Number.parseInt(hex, 16));
+        index += 2;
+        continue;
+      }
+      if (headerMode) return undefined;
+    }
+    bytes.push(unfolded.charCodeAt(index) & 0xff);
+  }
+  return Uint8Array.from(bytes);
+}
+
+function decodeBase64Bytes(input: string): Uint8Array | undefined {
+  const cleaned = input.replace(/\s+/g, '');
+  if (!cleaned) return new Uint8Array();
+  if (cleaned.length % 4 === 1 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleaned)) return undefined;
+  return Buffer.from(cleaned, 'base64');
+}
+
+function decodeRfc2047(value: string): string | undefined {
+  const collapsed = value.replace(/\?=[ \t]+=\?/g, '?==?');
+  const pattern = /=\?([^?]+)\?([BQ])\?([^?]*)\?=/gi;
+  let result = '';
+  let last = 0;
+  for (const match of collapsed.matchAll(pattern)) {
+    result += collapsed.slice(last, match.index);
+    const charset = match[1]!;
+    const encoding = match[2]!.toUpperCase();
+    const payload = match[3]!;
+    const bytes =
+      encoding === 'B' ? decodeBase64Bytes(payload) : decodeQuotedPrintable(payload, true);
+    if (!bytes) return undefined;
+    const decoded = decodeCharset(bytes, charset);
+    if (decoded === undefined) return undefined;
+    result += decoded;
+    last = (match.index ?? 0) + match[0].length;
+  }
+  result += collapsed.slice(last);
+  return result;
+}
+
+function parseMimeHeaders(head: string) {
   const headers: Record<string, string> = {};
   let current = '';
   for (const line of head.split(/\r?\n/)) {
@@ -128,9 +189,130 @@ export async function screenEmailFile(
       headers[current] = line.slice(colon + 1).trim();
     } else current = '';
   }
-  const from = (headers.from ?? '').slice(0, 300);
-  const subject = (headers.subject ?? file.name).slice(0, 300);
-  const chunks = mailCheckChunks(body || raw);
+  return headers;
+}
+
+function parseHeaderParams(header: string | undefined) {
+  if (!header) return { value: '', params: {} as Record<string, string> };
+  const [first, ...rest] = header.split(';');
+  const params: Record<string, string> = {};
+  for (const part of rest) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim().toLowerCase();
+    let val = part.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+      val = val.slice(1, -1);
+    params[key] = val;
+  }
+  return { value: (first ?? '').trim().toLowerCase(), params };
+}
+
+function decodeTransferEncoding(
+  body: string,
+  encoding: string | undefined,
+): Uint8Array | undefined {
+  const enc = (encoding ?? '7bit').trim().toLowerCase() || '7bit';
+  if (enc === '7bit' || enc === '8bit' || enc === 'binary') return Buffer.from(body, 'latin1');
+  if (enc === 'base64') return decodeBase64Bytes(body);
+  if (enc === 'quoted-printable') return decodeQuotedPrintable(body, false);
+  return undefined;
+}
+
+function splitMultipart(body: string, boundary: string): string[] | undefined {
+  const delimiter = `--${boundary}`;
+  const lines = body.split(/\r?\n/);
+  const parts: string[] = [];
+  let current: string[] | undefined;
+  for (const line of lines) {
+    if (line === `${delimiter}--` || line.startsWith(`${delimiter}--`)) {
+      if (current) parts.push(current.join('\r\n'));
+      return parts.length ? parts : undefined;
+    }
+    if (line === delimiter) {
+      if (current) parts.push(current.join('\r\n'));
+      current = [];
+      continue;
+    }
+    if (current) current.push(line);
+  }
+  if (current) parts.push(current.join('\r\n'));
+  return parts.length ? parts : undefined;
+}
+
+function parseMimeMessage(
+  raw: string,
+  depth = 0,
+): { from: string; subject: string; text: string } | { error: string } {
+  if (depth > 10) return { error: 'the email structure is too deeply nested to check' };
+  const split = raw.match(/\r?\n\r?\n/);
+  const head = split ? raw.slice(0, split.index) : '';
+  const body = split ? raw.slice((split.index ?? 0) + split[0].length) : raw;
+  const headers = parseMimeHeaders(head);
+  const from = decodeRfc2047(headers.from ?? '');
+  const subject = decodeRfc2047(headers.subject ?? '');
+  if (from === undefined || subject === undefined)
+    return { error: 'the email headers could not be decoded' };
+  const contentType = parseHeaderParams(headers['content-type']);
+  const mediaType = contentType.value || 'text/plain';
+  const disposition = parseHeaderParams(headers['content-disposition']);
+  const filename = disposition.params.filename ?? contentType.params.name ?? '';
+  if (mediaType.startsWith('multipart/')) {
+    const boundary = contentType.params.boundary;
+    if (!boundary) return { error: 'the email multipart boundary is missing' };
+    const parts = splitMultipart(body, boundary);
+    if (!parts) return { error: 'the email multipart body could not be parsed' };
+    const texts: string[] = [];
+    for (const part of parts) {
+      const parsed = parseMimeMessage(part, depth + 1);
+      if ('error' in parsed) return parsed;
+      if (parsed.subject) texts.push(parsed.subject);
+      if (parsed.text) texts.push(parsed.text);
+    }
+    return { from, subject, text: texts.join('\n') };
+  }
+  if (
+    mediaType === 'message/rfc822' ||
+    mediaType === 'message/global' ||
+    /\.eml$/i.test(filename.trim())
+  ) {
+    const bytes = decodeTransferEncoding(body, headers['content-transfer-encoding']);
+    if (!bytes) return { error: 'the nested email encoding could not be decoded' };
+    const nested = parseMimeMessage(Buffer.from(bytes).toString('latin1'), depth + 1);
+    if ('error' in nested) return nested;
+    return {
+      from,
+      subject,
+      text: [nested.from, nested.subject, nested.text].filter(Boolean).join('\n'),
+    };
+  }
+  if (mediaType.startsWith('text/')) {
+    const bytes = decodeTransferEncoding(body, headers['content-transfer-encoding']);
+    if (!bytes) return { error: 'the email transfer encoding could not be decoded' };
+    const text = decodeCharset(bytes, contentType.params.charset);
+    if (text === undefined) return { error: 'the email character set could not be decoded' };
+    return { from, subject, text };
+  }
+  if (
+    /^(?:image|audio|video|font)\//.test(mediaType) ||
+    mediaType === 'application/pkcs7-signature' ||
+    mediaType === 'application/pgp-signature'
+  )
+    return { from, subject, text: '' };
+  return { error: `unsupported email part (${mediaType})` };
+}
+
+export async function screenEmailFile(
+  file: { name: string; mimeType: string; bytes: Uint8Array },
+  check: MailCheck,
+  signal?: AbortSignal,
+): Promise<{ withheld: false } | { withheld: true; message: string; reason?: string }> {
+  const raw = Buffer.from(file.bytes).toString('latin1');
+  const parsed = parseMimeMessage(raw);
+  if ('error' in parsed) return { withheld: true, message: uncheckedHidden, reason: parsed.error };
+  const from = parsed.from.slice(0, 300);
+  const subject = (parsed.subject || file.name).slice(0, 300);
+  const chunks = mailCheckChunks(parsed.text);
   if (!chunks)
     return { withheld: true, message: uncheckedHidden, reason: 'the email is too long to check' };
   const results = await check(

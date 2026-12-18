@@ -9,6 +9,7 @@ import {
   parseComposioProxyOrigin,
 } from '../providers/composio/metadata.ts';
 import { authorizeOpenRouter } from '../providers/pi/authorize.ts';
+import { runSandboxBash } from '../providers/pi/sandbox.ts';
 import { basename, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -59,7 +60,7 @@ import {
   type Workspace,
 } from '../ports/computer.ts';
 import { fileBytes } from '../shared/files.ts';
-import { localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
+import { formattingLocale, localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
 import type { ObservationProvider, ObservationSource } from '../ports/proactivity.ts';
 import {
   ScheduledAppReadError,
@@ -69,7 +70,7 @@ import {
   type IntegrationProvider,
 } from '../ports/integrations.ts';
 import { hasWorkspaceFiles, saveIntegrationFiles } from './integration-files.ts';
-import { privateEmailResult } from './integration-result.ts';
+import { isEmailFile, privateEmailResult, screenEmailFile } from './integration-result.ts';
 import { createMailCheck } from './mail-check.ts';
 import type { CredentialKeyStore } from '../ports/key-store.ts';
 import type { Trash } from '../ports/trash.ts';
@@ -411,6 +412,11 @@ function lazyPiAgent(
       }));
   return {
     open: (sessionOptions) => load().then((agent) => agent.open(sessionOptions)),
+    fetchContent: (params, fetchOptions) =>
+      load().then((agent) => {
+        if (!agent.fetchContent) throw new Error('The web fetch tool is unavailable.');
+        return agent.fetchContent(params, fetchOptions);
+      }),
     dispose: () =>
       instance
         ? instance.then(
@@ -1774,7 +1780,10 @@ async function initializeApplication(
       expectTarget: _expectTarget,
       ...command
     } = step as BrowserAction;
-    const openUrl = step.action === 'open' && typeof step.url === 'string' ? step.url : undefined;
+    const openUrl =
+      (step.action === 'open' || step.action === 'download') && typeof step.url === 'string'
+        ? step.url
+        : undefined;
     const openOrigin = openUrl ? (URL.parse(openUrl)?.origin ?? page.origin) : page.origin;
     return {
       website: openOrigin,
@@ -1795,13 +1804,36 @@ async function initializeApplication(
     const form = value as { method?: unknown; to?: unknown } | string | undefined;
     return typeof form === 'object' ? `${String(form.method)} ${String(form.to)}` : String(form);
   };
+  const turnWorkspace = async (provenance: {
+    threadId: string;
+    turnId: string;
+    signal?: AbortSignal;
+  }) => {
+    const row = (
+      await pool.query<{ bot_id: string | null; uid: number | null }>(
+        `SELECT t.bot_id, b.uid FROM turns t
+         LEFT JOIN bots b ON b.id=t.bot_id AND b.owner_id=t.owner_id
+         WHERE t.id=$1 AND t.owner_id=$2`,
+        [provenance.turnId, ownerId],
+      )
+    ).rows[0];
+    return workspace.open({
+      threadId: provenance.threadId,
+      workspacePath: join(dataRoot, 'workspaces', provenance.threadId),
+      signal: provenance.signal ?? new AbortController().signal,
+      ...(row?.bot_id && typeof row.uid === 'number'
+        ? { bot: { id: row.bot_id, uid: row.uid } }
+        : {}),
+    });
+  };
   const replayBrowserStep = async (
     args: Record<string, unknown>,
     provenance: { threadId: string; turnId: string; signal?: AbortSignal },
   ) => {
     const command = args.command as Omit<BrowserAction, 'action'> & {
-      action: BrowserAction['action'] | 'upload';
+      action: BrowserAction['action'] | 'upload' | 'download';
       path?: string;
+      name?: string;
     };
     const expectOrigin = String(args.website);
     const browserId = (
@@ -1815,12 +1847,41 @@ async function initializeApplication(
     if (!browserId) throw notRun();
     if (command.action === 'open') {
       if (provenance.signal?.aborted) throw notRun();
+      const preferences = await getPreferences();
+      const timeZone = preferences.timeZone || undefined;
+      const locale =
+        preferences.locale || formattingLocale(timeZone ? timeZoneRegion(timeZone) : null);
       const page = await computer.act(
         browserId,
-        { action: 'open', url: String(command.url) },
+        { action: 'open', url: String(command.url), timeZone, locale },
         provenance.signal,
       );
       return { url: page.url, page: page.text };
+    }
+    if (command.action === 'download') {
+      if (provenance.signal?.aborted) throw notRun();
+      const file = await computer.download(
+        browserId,
+        {
+          url: String(command.url),
+          ...(typeof command.name === 'string' ? { name: command.name } : {}),
+        },
+        provenance.signal,
+      );
+      if (!file.bytes.length || file.bytes.length > fileBytes)
+        throw new Error('Browser file delivery exceeds the download limit.');
+      if (isEmailFile(file)) {
+        const screened = await screenEmailFile(file, mailCheck, provenance.signal);
+        if (screened.withheld) return { withheld: true, message: screened.message };
+      }
+      const name = `${randomUUID()}-${basename(file.name)}`;
+      await workspace.writeArtifact(provenance.threadId, name, file.bytes, provenance.signal);
+      return {
+        name: file.name,
+        mimeType: file.mimeType,
+        bytes: file.bytes.byteLength,
+        workspaceFile: `/workspace/${provenance.threadId}/${name}`,
+      };
     }
     const current = await computer
       .currentPage(
@@ -2021,6 +2082,20 @@ async function initializeApplication(
                   const urls = Array.isArray(args.urls)
                     ? args.urls.filter((entry): entry is string => typeof entry === 'string')
                     : [];
+                  const fetchParams: Record<string, unknown> =
+                    args.params && typeof args.params === 'object' && !Array.isArray(args.params)
+                      ? { ...(args.params as Record<string, unknown>) }
+                      : {
+                          ...(urls.length === 1 ? { url: urls[0] } : { urls }),
+                          ...(typeof args.prompt === 'string' ? { prompt: args.prompt } : {}),
+                        };
+                  if (adapters.agent.fetchContent) {
+                    const session = await turnWorkspace(provenance);
+                    return adapters.agent.fetchContent(fetchParams, {
+                      workspace: session,
+                      signal: provenance.signal,
+                    });
+                  }
                   const results = [];
                   for (const url of urls) {
                     const response = await safeRemoteFetch(url, { signal: provenance.signal });
@@ -2031,28 +2106,18 @@ async function initializeApplication(
                 })()
               : action === 'NOD_workspace_command'
                 ? (async () => {
-                    const session = workspace.open({
-                      threadId: provenance.threadId,
-                      workspacePath: join(dataRoot, 'workspaces', provenance.threadId),
-                      signal: provenance.signal ?? new AbortController().signal,
-                    });
-                    const chunks: Buffer[] = [];
-                    let bytes = 0;
-                    const timeoutMs =
+                    const session = await turnWorkspace(provenance);
+                    const timeZone = (await getPreferences()).timeZone || undefined;
+                    const cwd = typeof args.cwd === 'string' && args.cwd ? args.cwd : session.path;
+                    const timeout =
                       typeof args.timeout === 'number' && Number.isFinite(args.timeout)
-                        ? Math.max(1000, Math.min(args.timeout * 1000, 600_000))
+                        ? args.timeout
                         : undefined;
-                    const { exitCode } = await session.exec(String(args.command), {
-                      timeoutMs,
+                    return runSandboxBash(session, String(args.command), cwd, {
                       signal: provenance.signal,
-                      onData: (chunk) => {
-                        if (bytes >= 64_000) return;
-                        const slice = chunk.subarray(0, 64_000 - bytes);
-                        chunks.push(slice);
-                        bytes += slice.byteLength;
-                      },
+                      timeout,
+                      timeZone,
                     });
-                    return { exitCode, output: Buffer.concat(chunks).toString('utf8') };
                   })()
                 : action === 'NOD_vault_allow'
                   ? vaultAccess.allow(args)
@@ -2909,7 +2974,7 @@ async function initializeApplication(
               `The ${action} target is not identified. Inspect a fresh snapshot or screenshot and choose the actual control. Do not ask the owner to approve an unidentified ${action}.`,
             );
           }
-          if (request.step.action === 'open') return {};
+          if (request.step.action === 'open' || request.step.action === 'download') return {};
           const visible =
             turn.browserId &&
             (await computer
@@ -2979,6 +3044,7 @@ async function initializeApplication(
             ? {
                 urls: request.urls,
                 ...(request.prompt ? { prompt: request.prompt } : {}),
+                ...(request.params ? { params: request.params } : {}),
                 privateDataInContext: true,
               }
             : {
