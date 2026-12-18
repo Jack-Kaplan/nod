@@ -81,9 +81,46 @@ docker image inspect "$helper_image" >/dev/null 2>&1 || docker pull "$helper_ima
 backup=$1
 mkdir "$backup"
 stopped=false
+staging=
+is_completed_backup() {
+  [ -d "$1" ] && [ -f "$1/complete" ] || return 1
+  marker=$(cat "$1/complete" 2>/dev/null || true)
+  case "$marker" in
+    nod-self-host-backup-v1|nod-self-host-backup-v2|nod-self-host-backup-v2-enc) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+prune_old_backups() {
+  parent=$(dirname "$backup")
+  backup_real=$(cd "$backup" && pwd) || return 0
+  for candidate in "$parent"/*; do
+    is_completed_backup "$candidate" || continue
+    candidate_real=$(cd "$candidate" && pwd) || continue
+    [ "$candidate_real" != "$backup_real" ] || continue
+    newer=0
+    for other in "$parent"/*; do
+      is_completed_backup "$other" || continue
+      [ "$other" != "$candidate" ] || continue
+      if [ "$other" -nt "$candidate" ]; then
+        newer=$((newer + 1))
+      elif [ ! "$candidate" -nt "$other" ]; then
+        other_real=$(cd "$other" && pwd) || continue
+        if [ "$other_real" = "$backup_real" ] || [ "$(printf '%s\n%s\n' "$candidate" "$other" | LC_ALL=C sort | tail -n 1)" = "$other" ]; then
+          newer=$((newer + 1))
+        fi
+      fi
+    done
+    if [ "$newer" -ge "$keep" ]; then
+      rm -rf "$candidate" || true
+    fi
+  done
+}
 cleanup() {
   result=$?
   trap - EXIT HUP INT TERM
+  if [ -n "$staging" ] && [ -d "$staging" ]; then
+    rm -rf "$staging"
+  fi
   if [ "$stopped" = true ]; then
     for service in browser workspace server; do
       if printf '%s\n' "$running" | grep -Fx "$service" >/dev/null; then
@@ -92,9 +129,12 @@ cleanup() {
     done
   fi
   if [ "$result" -ne 0 ]; then
-    rm -f "$backup/complete"
+    rm -f "$backup/complete" "$backup/backup.tar.enc"
     printf 'Backup incomplete: %s\n' "$backup" >&2
   else
+    if [ -n "$keep" ]; then
+      prune_old_backups || true
+    fi
     printf 'Backup saved: %s\n' "$backup"
     if [ "$include_env" = false ]; then
       echo 'Note: .env was excluded from this backup. Keep a separate encrypted copy of .env (including NOD_VAULT_KEY).'
@@ -106,17 +146,24 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+if [ -n "$passphrase_file" ]; then
+  staging=$(mktemp -d)
+  chmod 700 "$staging"
+  payload=$staging
+else
+  payload=$backup
+fi
 stopped=true
 docker compose --file compose.yaml --env-file .env stop server browser workspace >/dev/null
 if [ "$include_env" = true ]; then
-  cp .env "$backup/.env"
+  cp .env "$payload/.env"
 fi
 printf '%s\n' "$revision" > "$backup/source-commit"
-docker compose --file compose.yaml --env-file .env exec -T postgres pg_dump -U nod -d nod --format=custom > "$backup/postgres.dump"
+docker compose --file compose.yaml --env-file .env exec -T postgres pg_dump -U nod -d nod --format=custom > "$payload/postgres.dump"
 archive_volume() {
   docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE \
     --security-opt no-new-privileges:true --mount "type=volume,src=$1,dst=/data,readonly" \
-    --entrypoint tar "$helper_image" -C /data -czf - . > "$backup/$2.tar.gz"
+    --entrypoint tar "$helper_image" -C /data -czf - . > "$payload/$2.tar.gz"
 }
 archive_volume "$server_volume" server-data
 archive_volume "$workspace_volume" workspace-data
@@ -127,30 +174,8 @@ if [ -n "$passphrase_file" ]; then
   if [ "$include_env" = true ]; then
     set -- .env "$@"
   fi
-  tar -C "$backup" -cf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -md sha256 -pass "file:$passphrase_file" -out "$backup/backup.tar.enc"
-  for file in "$@"; do
-    rm -f "$backup/$file"
-  done
+  tar -C "$staging" -cf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -md sha256 -pass "file:$passphrase_file" -out "$backup/backup.tar.enc"
   printf 'nod-self-host-backup-v2-enc\n' > "$backup/complete"
 else
   printf 'nod-self-host-backup-v2\n' > "$backup/complete"
-fi
-if [ -n "$keep" ]; then
-  parent=$(dirname "$backup")
-  backup_real=$(cd "$backup" && pwd)
-  kept=0
-  for candidate in $(ls -dt -- "$parent"/* 2>/dev/null || true); do
-    [ -d "$candidate" ] && [ -f "$candidate/complete" ] || continue
-    marker=$(cat "$candidate/complete" 2>/dev/null || true)
-    case "$marker" in
-      nod-self-host-backup-v1|nod-self-host-backup-v2|nod-self-host-backup-v2-enc) ;;
-      *) continue ;;
-    esac
-    kept=$((kept + 1))
-    if [ "$kept" -gt "$keep" ]; then
-      candidate_real=$(cd "$candidate" && pwd)
-      [ "$candidate_real" != "$backup_real" ] || continue
-      rm -rf "$candidate"
-    fi
-  done
 fi

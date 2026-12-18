@@ -54,6 +54,9 @@ cleanup_staging() {
   fi
 }
 trap cleanup_staging EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 case "$marker" in
   nod-self-host-backup-v1|nod-self-host-backup-v2)
     payload=$backup
