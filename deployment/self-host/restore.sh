@@ -69,7 +69,9 @@ case "$marker" in
     command -v openssl >/dev/null 2>&1 || { echo 'Encrypted backups require openssl in PATH.' >&2; exit 1; }
     staging=$(mktemp -d)
     chmod 700 "$staging"
-    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -pass "file:$passphrase_file" -in "$backup/backup.tar.enc" | tar -C "$staging" -xf -
+    openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -md sha256 -pass "file:$passphrase_file" -in "$backup/backup.tar.enc" -out "$staging/backup.tar"
+    tar -C "$staging" -xf "$staging/backup.tar"
+    rm -f "$staging/backup.tar"
     payload=$staging
     ;;
   *)

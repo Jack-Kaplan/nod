@@ -174,7 +174,8 @@ if [ -n "$passphrase_file" ]; then
   if [ "$include_env" = true ]; then
     set -- .env "$@"
   fi
-  tar -C "$staging" -cf - "$@" | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -md sha256 -pass "file:$passphrase_file" -out "$backup/backup.tar.enc"
+  tar -C "$staging" -cf "$staging/backup.tar" "$@"
+  openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -md sha256 -pass "file:$passphrase_file" -in "$staging/backup.tar" -out "$backup/backup.tar.enc"
   printf 'nod-self-host-backup-v2-enc\n' > "$backup/complete"
 else
   printf 'nod-self-host-backup-v2\n' > "$backup/complete"
