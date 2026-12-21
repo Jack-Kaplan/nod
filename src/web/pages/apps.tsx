@@ -16,6 +16,7 @@ import { api, ApiError, errorMessage } from '../lib/api';
 import { connectionUrl, openSignInWindow, readSetup } from '../lib/connection-url';
 import { searchApps } from '../lib/app-search';
 import { navigate } from '../lib/navigation';
+import { parseMcpInstallSearch, type McpInstallPrefill } from '../../shared/app-links';
 import { desktopLinksAvailable, openConnection } from '../lib/desktop';
 import {
   connectionGroups,
@@ -126,16 +127,24 @@ export function Apps({
       report(): void;
     }
   >();
-  const [manualMcp, setManualMcp] = useState(false);
+  const [manualMcp, setManualMcp] = useState<{
+    key: number;
+    name?: string;
+    endpoint?: string;
+  } | null>(null);
+  const manualMcpSeq = useRef(0);
   const manualMcpTrigger = useRef<HTMLButtonElement>(null);
   const manualMcpOrigin = useRef<HTMLButtonElement | null>(null);
   const manualMcpAnalytics = useRef<ReturnType<typeof appConnectionAnalytics> | null>(null);
-  function openManualMcp(trigger: HTMLButtonElement) {
+  function openManualMcp(trigger: HTMLButtonElement | null, prefill?: McpInstallPrefill) {
     setConnectedApp('');
     captureAnalytics('app_connect_clicked', { entry: 'apps', result: 'opened' });
     manualMcpAnalytics.current = appConnectionAnalytics('apps');
     manualMcpOrigin.current = trigger;
-    setManualMcp(true);
+    setManualMcp({
+      key: ++manualMcpSeq.current,
+      ...(prefill ? { name: prefill.name, endpoint: prefill.url } : {}),
+    });
   }
   const [manageService, setManageService] = useState<string | null>(null);
   const [pointerRestoredService, setPointerRestoredService] = useState<string | null>(null);
@@ -154,6 +163,24 @@ export function Apps({
   const manageKeyboard = useRef(false);
   const dialogService = useRef('');
   const actionRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const consumeMcpInstall = () => {
+      const prefill = parseMcpInstallSearch(window.location.search);
+      if (!prefill) return;
+      window.history.replaceState(null, '', '/apps');
+      actionRequest.current?.abort();
+      actionRequest.current = null;
+      setBusy('');
+      setSignIn(undefined);
+      setDiscoveryId(null);
+      setManageService(null);
+      setChannelChoice(null);
+      openManualMcp(null, prefill);
+    };
+    consumeMcpInstall();
+    window.addEventListener('popstate', consumeMcpInstall);
+    return () => window.removeEventListener('popstate', consumeMcpInstall);
+  }, []);
   const locked = Boolean(busy);
   const groups = connectionGroups(connections ?? [], catalog ?? []).map((group) => ({
     ...group,
@@ -954,9 +981,13 @@ export function Apps({
       />
       {manualMcp && (
         <ManualMcpDialog
+          key={manualMcp.key}
+          initialName={manualMcp.name}
+          initialEndpoint={manualMcp.endpoint}
+          initialAuth="oauth"
           onClose={() => {
             manualMcpAnalytics.current = null;
-            setManualMcp(false);
+            setManualMcp(null);
           }}
           onCreated={(id) => {
             manualMcpAnalytics.current?.transfer(id);
@@ -964,7 +995,7 @@ export function Apps({
             window.history.pushState(null, '', `/apps?connect=${id}`);
             dialogService.current = '';
             setDiscoveryId(id);
-            setManualMcp(false);
+            setManualMcp(null);
           }}
           returnFocus={() => manualMcpOrigin.current ?? manualMcpTrigger.current}
         />

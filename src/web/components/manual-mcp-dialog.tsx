@@ -17,20 +17,28 @@ const authOptions = [
   { value: 'oauth', label: 'Sign in through your browser' },
   { value: 'bearer', label: 'Access token' },
   { value: 'x-api-key', label: 'API key' },
-];
+] as const;
+
+type ManualMcpAuth = (typeof authOptions)[number]['value'];
 
 export function ManualMcpDialog({
+  initialName = '',
+  initialEndpoint = '',
+  initialAuth = 'oauth',
   onClose,
   onCreated,
   returnFocus,
 }: {
+  initialName?: string;
+  initialEndpoint?: string;
+  initialAuth?: ManualMcpAuth;
   onClose(): void;
   onCreated(id: string): void;
   returnFocus(): HTMLElement | null;
 }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [auth, setAuth] = useState('oauth');
+  const [auth, setAuth] = useState<ManualMcpAuth>(initialAuth);
   const request = useRef<AbortController | null>(null);
   const continuing = useRef(false);
   useEffect(() => () => request.current?.abort(), []);
@@ -80,6 +88,7 @@ export function ManualMcpDialog({
           <Field label="Name">
             <Input
               name="name"
+              defaultValue={initialName}
               placeholder="My workspace"
               required
               maxLength={80}
@@ -89,6 +98,7 @@ export function ManualMcpDialog({
           <Field label="Server URL">
             <Input
               name="endpoint"
+              defaultValue={initialEndpoint}
               placeholder="https://example.com/mcp"
               required
               maxLength={2048}
