@@ -12496,6 +12496,23 @@ describe('interface components', { concurrency: interfaceLanes }, () => {
           document.querySelector('input[name="endpoint"]').value,
           'https://queued.example.test/mcp',
         );
+        let releaseBackSave;
+        holdNextMcpPost = { promise: new Promise(resolve => { releaseBackSave = resolve; }) };
+        await act(async () => {
+          document.querySelector('[role="dialog"] button[type="submit"]').click();
+        });
+        await settle(() => mcpBodies.length === 4);
+        await act(async () => {
+          window.history.replaceState(null, '', '/apps?connect=mcp-created-2');
+          window.dispatchEvent(new PopStateEvent('popstate'));
+        });
+        assert.equal(mcpPostAborted, false);
+        assert.equal(document.querySelector('input[name="name"]')?.value, 'queued-after-save');
+        await act(async () => {
+          releaseBackSave();
+        });
+        await settle(() => window.location.search === '?connect=mcp-created-4');
+        assert.equal(document.querySelector('input[name="endpoint"]'), null);
 
         await act(async () => root.unmount());
         pageDataCache.clear();

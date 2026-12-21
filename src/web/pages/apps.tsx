@@ -141,7 +141,7 @@ export function Apps({
   const manualMcpAnalytics = useRef<ReturnType<typeof appConnectionAnalytics> | null>(null);
   const manualMcpSaving = useRef(false);
   const disconnecting = useRef(false);
-  const pendingMcpInstall = useRef<McpInstallPrefill | null>(null);
+  const pendingNav = useRef<McpInstallPrefill | string | null>(null);
   function openManualMcp(trigger: HTMLButtonElement | null, prefill?: McpInstallPrefill) {
     setConnectedApp('');
     captureAnalytics('app_connect_clicked', { entry: 'apps', result: 'opened' });
@@ -160,9 +160,13 @@ export function Apps({
   useEffect(() => {
     const sync = () => {
       const next = new URLSearchParams(window.location.search).get('connect');
+      if (manualMcpSaving.current) {
+        pendingNav.current = next;
+        return;
+      }
+      pendingNav.current = null;
       setDiscoveryId(next);
       if (next) {
-        pendingMcpInstall.current = null;
         manualMcpAnalytics.current = null;
         setManualMcp(null);
       }
@@ -178,7 +182,7 @@ export function Apps({
   const dialogService = useRef('');
   const actionRequest = useRef<AbortController | null>(null);
   function openMcpInstall(prefill: McpInstallPrefill) {
-    pendingMcpInstall.current = null;
+    pendingNav.current = null;
     actionRequest.current?.abort();
     actionRequest.current = null;
     setBusy('');
@@ -188,10 +192,17 @@ export function Apps({
     setChannelChoice(null);
     openManualMcp(null, prefill);
   }
-  function flushPendingMcpInstall() {
+  function flushPendingNav() {
     if (disconnecting.current || manualMcpSaving.current) return;
-    const pending = pendingMcpInstall.current;
+    const pending = pendingNav.current;
     if (!pending) return;
+    pendingNav.current = null;
+    if (typeof pending === 'string') {
+      manualMcpAnalytics.current = null;
+      setDiscoveryId(pending);
+      setManualMcp(null);
+      return;
+    }
     openMcpInstall(pending);
   }
   useEffect(() => {
@@ -200,7 +211,7 @@ export function Apps({
       if (!prefill) return;
       window.history.replaceState(null, '', '/apps');
       if (disconnecting.current || manualMcpSaving.current) {
-        pendingMcpInstall.current = prefill;
+        pendingNav.current = prefill;
         return;
       }
       openMcpInstall(prefill);
@@ -562,7 +573,7 @@ export function Apps({
       if (actionRequest.current === request) actionRequest.current = null;
       if (!request.signal.aborted) {
         setBusy('');
-        flushPendingMcpInstall();
+        flushPendingNav();
       }
     }
   }
@@ -1015,15 +1026,17 @@ export function Apps({
             initialAuth="oauth"
             onSavingChange={(saving, created) => {
               manualMcpSaving.current = saving;
-              if (!saving && !created) flushPendingMcpInstall();
+              if (!saving && !created) flushPendingNav();
             }}
             onClose={() => {
               manualMcpSaving.current = false;
+              pendingNav.current = null;
               manualMcpAnalytics.current = null;
               setManualMcp(null);
             }}
             onCreated={(id) => {
               manualMcpSaving.current = false;
+              if (typeof pendingNav.current === 'string') pendingNav.current = null;
               manualMcpAnalytics.current?.transfer(id);
               manualMcpAnalytics.current = null;
               window.history.pushState(null, '', `/apps?connect=${id}`);
@@ -1055,7 +1068,7 @@ export function Apps({
               window.history.replaceState(null, '', '/apps');
               setDiscoveryId(null);
               void refresh();
-              flushPendingMcpInstall();
+              flushPendingNav();
             }}
             onConnected={(name) => {
               window.history.replaceState(null, '', '/apps');
@@ -1063,7 +1076,7 @@ export function Apps({
               setConnectedApp(name);
               void refresh();
               void refreshCatalog();
-              flushPendingMcpInstall();
+              flushPendingNav();
             }}
           />
         )}
