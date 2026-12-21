@@ -30,6 +30,8 @@ export interface AttemptSpec {
   effort?: ModelEffort;
   judge: string;
   skipOptionalProductJudges?: boolean;
+  skipJudges?: boolean;
+  judgeProbability?: number;
 }
 
 const infra =
@@ -167,6 +169,7 @@ async function run(spec: AttemptSpec): Promise<AttemptResult> {
     ]
       .filter(Boolean)
       .join('\n\n');
+    const skipJudges = Boolean(failure) || Boolean(spec.skipJudges);
     const scored = () =>
       grade({
         definition,
@@ -174,7 +177,7 @@ async function run(spec: AttemptSpec): Promise<AttemptResult> {
         trace,
         judge: judgeLlm,
         truth,
-        skipJudges: Boolean(failure),
+        skipJudges,
         skipOptionalProductJudges: spec.skipOptionalProductJudges,
       });
     phase = 'grade';
@@ -229,6 +232,9 @@ async function run(spec: AttemptSpec): Promise<AttemptResult> {
       firstReplySeconds: trace.firstReplySeconds,
       judgeCostUsd: judgeLlm.spent().costUsd,
       judgeTokens: judgeLlm.spent().tokens,
+      ...(spec.judgeProbability !== undefined
+        ? { judgeSampled: !spec.skipJudges, judgeProbability: spec.judgeProbability }
+        : {}),
       metrics: {
         modelUsage: trace.usage.requests ?? [],
         compactions: trace.compactions ?? 0,

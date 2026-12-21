@@ -6,6 +6,15 @@ import { join } from 'node:path';
 import { runProcess } from '../../src/providers/process.ts';
 import { agentModels } from '../../src/shared/model-defaults.ts';
 import type { ModelEffort } from '../../src/shared/models.ts';
+import {
+  decideJudge,
+  emptyPriors,
+  estimateFailureRate,
+  loadPriors,
+  samplingProbabilities,
+  savePriors,
+  updatePriors,
+} from './adaptive.ts';
 import { summarize } from './aggregate.ts';
 import { diagnoseAll } from './diagnose.ts';
 import { ensureDatabase, evalImages } from './environment.ts';
@@ -115,6 +124,8 @@ export interface RunOptions {
   canary?: boolean;
   budget?: number;
   optionalProductRate?: number;
+  judgeBudget?: number;
+  priors?: string;
   diagnose: boolean;
   quiet?: boolean;
 }
@@ -299,6 +310,8 @@ async function attemptOnce(options: {
   effort?: ModelEffort;
   judge: string;
   skipOptionalProductJudges?: boolean;
+  skipJudges?: boolean;
+  judgeProbability?: number;
   source?: string;
   task: { item: (typeof scenarios)[number]; attempt: number };
 }) {
@@ -309,6 +322,8 @@ async function attemptOnce(options: {
     effort,
     judge,
     skipOptionalProductJudges,
+    skipJudges,
+    judgeProbability,
     source,
     task,
   } = options;
@@ -325,6 +340,8 @@ async function attemptOnce(options: {
       effort,
       judge,
       ...(skipOptionalProductJudges ? { skipOptionalProductJudges: true } : {}),
+      ...(skipJudges !== undefined ? { skipJudges } : {}),
+      ...(judgeProbability !== undefined ? { judgeProbability } : {}),
     }),
   );
   const child = spawn(
@@ -519,6 +536,15 @@ export async function runSuite(options: RunOptions) {
     const tasks = selected.flatMap((item) =>
       Array.from({ length: options.repeat }, (_, index) => ({ item, attempt: index + 1 })),
     );
+    const adaptive = options.judgeBudget !== undefined && options.judgeBudget < 1;
+    const priorState = options.priors ? await loadPriors(options.priors) : emptyPriors();
+    const judgeProbs = adaptive
+      ? samplingProbabilities(
+          planned.map((item) => item.id),
+          priorState,
+          { budget: options.judgeBudget! },
+        )
+      : undefined;
     const results: AttemptResult[] = [];
     let next = 0;
     let stopped = false;
@@ -569,6 +595,11 @@ export async function runSuite(options: RunOptions) {
             task.attempt,
             optionalProductRate,
           );
+          const judgeProbability = judgeProbs?.get(task.item.id);
+          const skipJudges =
+            judgeProbability !== undefined
+              ? !decideJudge(task.item.id, task.attempt, judgeProbability, label)
+              : undefined;
           result = await attemptOnce({
             directory,
             model,
@@ -576,6 +607,7 @@ export async function runSuite(options: RunOptions) {
             effort,
             judge,
             skipOptionalProductJudges,
+            ...(skipJudges !== undefined ? { skipJudges, judgeProbability } : {}),
             source: refSource,
             task,
           });
@@ -641,6 +673,23 @@ export async function runSuite(options: RunOptions) {
     const summary = summarize(manifest, results);
     await saveRun(directory, manifest, [], summary);
     await writeFile(join(directory, 'report.html'), html(summary, results));
+    if (adaptive) {
+      const estimate = estimateFailureRate(results);
+      if (!options.quiet) {
+        console.log(
+          `Adaptive judge (${Math.round(options.judgeBudget! * 100)}% budget): estimated fail rate ${(estimate.estimatedFailureRate * 100).toFixed(1)}% (95% CI ${(estimate.ciLow * 100).toFixed(1)}%-${(estimate.ciHigh * 100).toFixed(1)}%), judged ${estimate.judged}, skipped ${estimate.skipped}, deterministic failures ${estimate.deterministicFailures}`,
+        );
+      }
+    }
+    if (options.priors) {
+      const { next, alerts } = updatePriors(priorState, results);
+      await savePriors(options.priors, next);
+      if (!options.quiet && alerts.length) {
+        console.log(
+          `Drift alerts: ${alerts.map((item) => `${item.scenario} (+${(item.delta * 100).toFixed(0)}pp)`).join(', ')}`,
+        );
+      }
+    }
     if (!options.quiet) {
       console.log(terminal(summary, results));
       console.log(

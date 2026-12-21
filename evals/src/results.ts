@@ -51,6 +51,8 @@ export interface AttemptResult {
   firstReplySeconds: number | null;
   judgeCostUsd: number | null;
   judgeTokens?: number;
+  judgeSampled?: boolean;
+  judgeProbability?: number;
   metrics?: {
     modelUsage: UsageDetails[];
     interactions: Record<string, number>;

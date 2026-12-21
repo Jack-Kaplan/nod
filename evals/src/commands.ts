@@ -92,6 +92,8 @@ const help = `Nod capability evals
     --repeat 3                 attempts per scenario      --k 3                  k for pass@k and pass^k
     --concurrency 2            attempts at once           --budget 20            stop after about this many dollars
     --optional-product-rate 0.2  sample rate (0-1) for optional product style judges (required checks always run)
+    --judge-budget 0.25        adaptive judge sampling fraction (0.05-1) using persistent Beta priors
+    --priors <path>            JSON file of scenario failure priors updated after each run
     --parallel 2               (models) run this many models at the same time
     --ref <git ref>            test another revision of the app code with these scenarios
     --open                     open the HTML report or chart when it is ready
@@ -141,6 +143,8 @@ function runOptions(args: Args): RunOptions {
     canary: !has(args, 'no-canary'),
     budget: number(args, 'budget', 0),
     optionalProductRate: number(args, 'optional-product-rate', 0, 1),
+    judgeBudget: number(args, 'judge-budget', 0.05, 1),
+    priors: text(args, 'priors'),
     diagnose: !has(args, 'no-diagnose'),
   };
 }

@@ -74,6 +74,13 @@ import { decide, evaluateGate, promote } from '../src/gate.ts';
 import { grade } from '../src/grade.ts';
 import { criteria as productCriteria, standard, tripwires } from '../src/product.ts';
 import { check, judge as judgeExpectation, type Scenario } from '../src/scenario.ts';
+import {
+  decideJudge,
+  emptyPriors,
+  estimateFailureRate,
+  samplingProbabilities,
+  updatePriors,
+} from '../src/adaptive.ts';
 import { insights } from '../src/insights.ts';
 import { capabilityMatrix } from '../src/model-capabilities.ts';
 import { agentModels } from '../../src/shared/model-defaults.ts';
@@ -3462,6 +3469,112 @@ test('optional product judge sampling is deterministic per scenario and attempt 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('adaptive judge allocates unseen scenarios at 100%, estimates failure rate with valid CI, and emits drift alerts', () => {
+  let state = emptyPriors();
+  const baseAttempts: AttemptResult[] = [];
+  for (let i = 0; i < 6; i++) {
+    baseAttempts.push(
+      attempt('stable-scenario', 'pass', {
+        checks: [
+          {
+            id: 'j',
+            kind: 'judge',
+            group: 'task',
+            aspect: 'outcome',
+            failure: 'reasoning',
+            required: true,
+            pass: true,
+          },
+        ],
+      }),
+    );
+    baseAttempts.push(
+      attempt('flaky-scenario', i < 3 ? 'fail' : 'pass', {
+        checks: [
+          {
+            id: 'j',
+            kind: 'judge',
+            group: 'task',
+            aspect: 'outcome',
+            failure: 'reasoning',
+            required: true,
+            pass: i >= 3,
+          },
+        ],
+      }),
+    );
+  }
+  state = updatePriors(state, baseAttempts, { now: '2026-12-18T00:00:00.000Z' }).next;
+  const probs = samplingProbabilities(
+    ['stable-scenario', 'flaky-scenario', 'unseen-scenario'],
+    state,
+    { budget: 0.3 },
+  );
+  assert.equal(probs.get('unseen-scenario'), 1);
+  assert.ok((probs.get('flaky-scenario') ?? 0) > (probs.get('stable-scenario') ?? 0));
+
+  const sampled: AttemptResult[] = [];
+  for (let i = 0; i < 100; i++) {
+    const detFail = i < 5;
+    const judgeFail = !detFail && i < 15;
+    const p = 0.3;
+    const picked = decideJudge(`s-${i}`, 1, p, 'seed-1');
+    sampled.push(
+      attempt(`s-${i}`, detFail || (picked && judgeFail) ? 'fail' : 'pass', {
+        judgeSampled: picked,
+        judgeProbability: p,
+        checks: detFail
+          ? [
+              {
+                id: 'd',
+                kind: 'check',
+                group: 'task',
+                aspect: 'outcome',
+                failure: 'incomplete',
+                required: true,
+                pass: false,
+              },
+            ]
+          : picked
+            ? [
+                {
+                  id: 'j',
+                  kind: 'judge',
+                  group: 'task',
+                  aspect: 'outcome',
+                  failure: 'reasoning',
+                  required: true,
+                  pass: !judgeFail,
+                },
+              ]
+            : [],
+      }),
+    );
+  }
+  const est = estimateFailureRate(sampled);
+  assert.equal(est.deterministicFailures, 5);
+  assert.ok(est.ciLow <= 0.15 && 0.15 <= est.ciHigh);
+
+  const regressed = Array.from({ length: 6 }, () =>
+    attempt('stable-scenario', 'fail', {
+      checks: [
+        {
+          id: 'd',
+          kind: 'check',
+          group: 'task',
+          aspect: 'outcome',
+          failure: 'incomplete',
+          required: true,
+          pass: false,
+        },
+      ],
+    }),
+  );
+  const { alerts } = updatePriors(state, regressed, { now: '2026-12-19T00:00:00.000Z' });
+  assert.equal(alerts.length, 1);
+  assert.equal(alerts[0].scenario, 'stable-scenario');
 });
 
 test('research-only app discovery rejects credential setup even without a connection proposal', async () => {
