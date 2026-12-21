@@ -161,12 +161,14 @@ export function Apps({
     const sync = () => {
       const next = new URLSearchParams(window.location.search).get('connect');
       if (manualMcpSaving.current) {
-        pendingNav.current = next;
+        if (next) pendingNav.current = next;
+        else if (typeof pendingNav.current === 'string') pendingNav.current = null;
         return;
       }
-      pendingNav.current = null;
+      if (typeof pendingNav.current === 'string') pendingNav.current = null;
       setDiscoveryId(next);
       if (next) {
+        pendingNav.current = null;
         manualMcpAnalytics.current = null;
         setManualMcp(null);
       }
