@@ -185,6 +185,7 @@ test('MCP install deep links validate http(s) URLs and normalize prefill params'
     'nod://mcp/install?name=n8n&url=data%3Atext%2Fhtml%2Chi',
     'nod://mcp/install?name=n8n&url=https%3A%2F%2Fuser%3Apass%40example.com%2Fmcp',
     `nod://mcp/install?name=n8n&url=https%3A%2F%2Fexample.com%2F${'x'.repeat(2050)}`,
+    `nod://mcp/install?name=n8n&url=${encodeURIComponent(`https://example.com/${'界'.repeat(350)}`)}`,
     'nod://mcp/install?name=n8n&url=https%3A%2F%2Fexample.com%2Fmcp#frag',
     'nod://mcp/other?url=https%3A%2F%2Fexample.com%2Fmcp',
     'nod://mcp/install/extra?url=https%3A%2F%2Fexample.com%2Fmcp',
@@ -11395,6 +11396,7 @@ test('the update notice shows failure recovery and keeps newer status after a la
     globalName: 'updateNotice',
     write: false,
     jsx: 'automatic',
+    loader: { '.css': 'empty' },
   });
   const page = new JSDOM('<!doctype html><div id="root"></div>', {
     url: 'https://app.example.invalid',

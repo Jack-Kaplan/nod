@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link2 } from './icons';
+import { Link2 } from '../ui/icons';
 import { api, errorMessage } from '../lib/api';
 import {
   Button,
@@ -10,8 +10,9 @@ import {
   Field,
   Input,
   Notice,
-} from './ui';
-import Select from './select';
+} from '../ui/ui';
+import Select from '../ui/select';
+import './app-discovery-dialog.css';
 
 const authOptions = [
   { value: 'oauth', label: 'Sign in through your browser' },
@@ -27,6 +28,7 @@ export function ManualMcpDialog({
   initialAuth = 'oauth',
   onClose,
   onCreated,
+  onSavingChange,
   returnFocus,
 }: {
   initialName?: string;
@@ -34,6 +36,7 @@ export function ManualMcpDialog({
   initialAuth?: ManualMcpAuth;
   onClose(): void;
   onCreated(id: string): void;
+  onSavingChange?(saving: boolean, created?: boolean): void;
   returnFocus(): HTMLElement | null;
 }) {
   const [saving, setSaving] = useState(false);
@@ -50,7 +53,9 @@ export function ManualMcpDialog({
     const controller = new AbortController();
     request.current = controller;
     setSaving(true);
+    onSavingChange?.(true);
     setError('');
+    let created = false;
     try {
       const result = await api<{ id: string }>('/api/apps/mcp', {
         method: 'POST',
@@ -59,12 +64,14 @@ export function ManualMcpDialog({
       });
       if (controller.signal.aborted) return;
       continuing.current = true;
+      created = true;
       onCreated(result.id);
     } catch (cause) {
       if (!controller.signal.aborted) setError(errorMessage(cause));
     } finally {
       if (request.current === controller) request.current = null;
       if (!controller.signal.aborted) setSaving(false);
+      onSavingChange?.(false, created);
     }
   }
 

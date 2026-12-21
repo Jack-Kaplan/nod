@@ -8,6 +8,7 @@ export function parseMcpInstallParams(params) {
     return null;
   }
   if (
+    endpoint.href.length > 2048 ||
     (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') ||
     !endpoint.hostname ||
     endpoint.username ||
