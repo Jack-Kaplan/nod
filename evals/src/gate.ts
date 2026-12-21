@@ -25,7 +25,7 @@ export interface GateResult {
 }
 
 function failureCounts(side: Side) {
-  const attempts = side.attempts.filter((item) => item.status !== 'incomplete');
+  const attempts = side.attempts.filter((item) => item.status === 'pass' || item.status === 'fail');
   const counts = new Map<string, number>();
   for (const item of attempts)
     for (const failure of new Set(
@@ -65,7 +65,7 @@ export function decide(members: Members, baseline: Side, candidate: Side): GateR
         (item) =>
           item.scenario === id &&
           item.fingerprint === members[id].fingerprint &&
-          item.status !== 'incomplete',
+          (item.status === 'pass' || item.status === 'fail'),
       );
     const [before, after] = [done(baseline), done(candidate)];
     const tally = (items: AttemptResult[]) => ({

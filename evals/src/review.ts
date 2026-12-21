@@ -39,7 +39,7 @@ export function agreement(attempts: AttemptResult[], reviews: Reviews) {
   const disagreements: string[] = [];
   for (const attempt of attempts) {
     const review = reviews[reviewKey(attempt)];
-    if (!review || attempt.status === 'incomplete') continue;
+    if (!review || attempt.status === 'incomplete' || attempt.status === 'unjudged') continue;
     const auto = attempt.status === 'pass';
     const human = review.verdict === 'trust';
     if (auto && human) both++;
@@ -68,7 +68,7 @@ export async function reviewRun(options: {
 }) {
   const reviews = await loadReviews(options.directory);
   const completed = options.attempts.filter(
-    (item) => item.status !== 'incomplete' && !reviews[reviewKey(item)],
+    (item) => (item.status === 'pass' || item.status === 'fail') && !reviews[reviewKey(item)],
   );
   const failures = completed.filter((item) => item.status === 'fail');
   const passes = completed

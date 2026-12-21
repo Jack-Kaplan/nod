@@ -61,7 +61,15 @@ export function terminal(summary: RunSummary, attempts: AttemptResult[], reviews
     const marks = attempts
       .filter((attempt) => attempt.scenario === item.scenario)
       .sort((a, b) => a.attempt - b.attempt)
-      .map((attempt) => (attempt.status === 'pass' ? '✓' : attempt.status === 'fail' ? '✗' : '~'))
+      .map((attempt) =>
+        attempt.status === 'pass'
+          ? '✓'
+          : attempt.status === 'fail'
+            ? '✗'
+            : attempt.status === 'unjudged'
+              ? '?'
+              : '~',
+      )
       .join('');
     const level = band(item.passAt1, item.attempts);
     lines.push(
@@ -415,7 +423,15 @@ export function markdown(runs: Loaded[]) {
     run.attempts
       .filter((attempt) => attempt.scenario === id)
       .sort((a, b) => a.attempt - b.attempt)
-      .map((attempt) => (attempt.status === 'pass' ? '✓' : attempt.status === 'fail' ? '✗' : '~'))
+      .map((attempt) =>
+        attempt.status === 'pass'
+          ? '✓'
+          : attempt.status === 'fail'
+            ? '✗'
+            : attempt.status === 'unjudged'
+              ? '?'
+              : '~',
+      )
       .join('');
   const costs = runs.flatMap((run) => [run.summary.costUsd, run.summary.efficiency.judgeCostUsd]);
   const spent = costs.every((cost) => cost !== null)
@@ -499,7 +515,9 @@ export function markdown(runs: Loaded[]) {
 export function changes(a: Loaded, b: Loaded) {
   const rate = (run: Loaded, scenario: string, id: string) => {
     const rows = run.attempts
-      .filter((item) => item.scenario === scenario && item.status !== 'incomplete')
+      .filter(
+        (item) => item.scenario === scenario && (item.status === 'pass' || item.status === 'fail'),
+      )
       .flatMap((item) => item.checks.filter((check) => check.id === id && !check.na));
     return rows.length
       ? { passed: rows.filter((check) => check.pass).length, total: rows.length }
@@ -568,7 +586,9 @@ export function efficiencyDrift(a: Loaded, b: Loaded): string[] {
       const pick = (run: Loaded) =>
         run.attempts.filter(
           (item) =>
-            item.scenario === id && item.status !== 'incomplete' && item.stance === 'regression',
+            item.scenario === id &&
+            (item.status === 'pass' || item.status === 'fail') &&
+            item.stance === 'regression',
         );
       const fa = pick(a);
       const fb = pick(b);

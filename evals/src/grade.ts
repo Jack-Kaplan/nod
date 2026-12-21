@@ -71,6 +71,9 @@ export async function grade(options: {
         aspect: expectation.aspect,
         failure: expectation.failure,
         required: expectation.required,
+        ...(!verdict.pass && expectation.otherwise && options.skipJudges
+          ? { needsJudge: true }
+          : {}),
         ...verdict,
       });
     } catch (error) {

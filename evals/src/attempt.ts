@@ -206,14 +206,19 @@ async function run(spec: AttemptSpec): Promise<AttemptResult> {
     const hardFailure =
       failure && failure !== refusal && blame(failure) !== 'agent' ? failure : undefined;
     const incomplete = fault ?? hardFailure;
+    const deterministicFail = checks.some(
+      (check) => check.required && !check.pass && !check.needsJudge,
+    );
     result = {
       ...base,
       task: trace.task,
       status: incomplete
         ? 'incomplete'
-        : checks.every((check) => check.pass || !check.required) && !failure && !refusal
-          ? 'pass'
-          : 'fail',
+        : failure || refusal || deterministicFail
+          ? 'fail'
+          : skipJudges
+            ? 'unjudged'
+            : 'pass',
       ...(incomplete
         ? { blame: graderFault ? ('harness' as const) : blame(incomplete), error: incomplete }
         : {}),
@@ -233,7 +238,7 @@ async function run(spec: AttemptSpec): Promise<AttemptResult> {
       judgeCostUsd: judgeLlm.spent().costUsd,
       judgeTokens: judgeLlm.spent().tokens,
       ...(spec.judgeProbability !== undefined
-        ? { judgeSampled: !spec.skipJudges, judgeProbability: spec.judgeProbability }
+        ? { judgeSampled: !skipJudges, judgeProbability: spec.judgeProbability }
         : {}),
       metrics: {
         modelUsage: trace.usage.requests ?? [],

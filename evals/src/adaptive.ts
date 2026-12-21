@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import type { AttemptResult } from './results.ts';
 
 export interface ScenarioBelief {
@@ -39,30 +39,72 @@ export function emptyPriors(): PriorState {
   return { version: 1, updatedAt: new Date(0).toISOString(), scenarios: {} };
 }
 
+export function priorKey(scenario: string, scope?: string): string {
+  return scope ? `${scope}::${scenario}` : scenario;
+}
+
 export async function loadPriors(file: string): Promise<PriorState> {
+  let raw: string;
   try {
-    const parsed = JSON.parse(await readFile(file, 'utf8')) as Partial<PriorState>;
-    if (parsed.version === 1 && parsed.scenarios && typeof parsed.scenarios === 'object') {
-      return {
-        version: 1,
-        updatedAt:
-          typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date(0).toISOString(),
-        scenarios: parsed.scenarios,
-      };
-    }
-  } catch {}
-  return emptyPriors();
+    raw = await readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyPriors();
+    throw error;
+  }
+  const parsed = JSON.parse(raw) as Partial<PriorState>;
+  if (
+    parsed.version !== 1 ||
+    !parsed.scenarios ||
+    typeof parsed.scenarios !== 'object' ||
+    Array.isArray(parsed.scenarios)
+  ) {
+    throw new Error(`Invalid priors file ${file}: expected version 1 with scenarios map.`);
+  }
+  return {
+    version: 1,
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date(0).toISOString(),
+    scenarios: parsed.scenarios,
+  };
 }
 
 export async function savePriors(file: string, state: PriorState): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
-  await writeFile(file, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  const temp = `${file}.${randomUUID()}.tmp`;
+  await writeFile(temp, `${JSON.stringify(state, null, 2)}\n`, 'utf8');
+  await rename(temp, file);
+}
+
+const priorLocks = new Map<string, Promise<void>>();
+
+export async function updatePriorsFile(
+  file: string,
+  attempts: readonly AttemptResult[],
+  options: { decay?: number; driftDelta?: number; now?: string; scope?: string } = {},
+): Promise<{ next: PriorState; alerts: DriftAlert[] }> {
+  const key = resolve(file);
+  const previous = priorLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((done) => {
+    release = done;
+  });
+  const tail = previous.then(() => current);
+  priorLocks.set(key, tail);
+  await previous;
+  try {
+    const latest = await loadPriors(file);
+    const outcome = updatePriors(latest, attempts, options);
+    await savePriors(file, outcome.next);
+    return outcome;
+  } finally {
+    release();
+    if (priorLocks.get(key) === tail) priorLocks.delete(key);
+  }
 }
 
 export function samplingProbabilities(
   scenarioIds: readonly string[],
   priors: PriorState,
-  options: { budget: number; minProb?: number; maxProb?: number },
+  options: { budget: number; minProb?: number; maxProb?: number; scope?: string },
 ): Map<string, number> {
   const budget = Math.min(1, Math.max(0.05, options.budget));
   const minProb = Math.min(budget, options.minProb ?? 0.05);
@@ -71,7 +113,7 @@ export function samplingProbabilities(
   const result = new Map<string, number>();
   const known: Array<{ id: string; score: number }> = [];
   for (const id of unique) {
-    const belief = priors.scenarios[id];
+    const belief = priors.scenarios[priorKey(id, options.scope)];
     if (!belief || belief.observations < 1) {
       result.set(id, 1);
       continue;
@@ -111,7 +153,17 @@ export function decideJudge(
 }
 
 export function hasDeterministicFailure(attempt: AttemptResult): boolean {
-  return attempt.checks.some((item) => item.kind === 'check' && item.required && !item.pass);
+  if (
+    attempt.checks.some(
+      (item) => item.kind === 'check' && item.required && !item.pass && !item.needsJudge,
+    )
+  ) {
+    return true;
+  }
+  return (
+    attempt.status === 'fail' &&
+    !attempt.checks.some((item) => item.kind === 'judge' && item.required && !item.pass)
+  );
 }
 
 export function hasJudgeOnlyFailure(attempt: AttemptResult): boolean {
@@ -150,13 +202,13 @@ export function estimateFailureRate(
       continue;
     }
     const prob = Math.min(1, Math.max(1e-6, item.judgeProbability ?? 1));
+    if (1 / prob > maxRange) maxRange = 1 / prob;
     const sampled = item.judgeSampled ?? true;
     if (sampled) {
       judged++;
       const failed = hasJudgeOnlyFailure(item) ? 1 : 0;
       if (failed) judgeOnly++;
       terms.push(failed / prob);
-      if (1 / prob > maxRange) maxRange = 1 / prob;
     } else {
       skipped++;
       terms.push(0);
@@ -182,12 +234,17 @@ export function estimateFailureRate(
 export function updatePriors(
   state: PriorState,
   attempts: readonly AttemptResult[],
-  options: { decay?: number; driftDelta?: number; now?: string } = {},
+  options: { decay?: number; driftDelta?: number; now?: string; scope?: string } = {},
 ): { next: PriorState; alerts: DriftAlert[] } {
   const decay = options.decay ?? 0.85;
   const driftDelta = options.driftDelta ?? 0.15;
+  const prefix = options.scope ? `${options.scope}::` : undefined;
   const nextScenarios: Record<string, ScenarioBelief> = {};
   for (const [id, belief] of Object.entries(state.scenarios)) {
+    if (prefix && !id.startsWith(prefix)) {
+      nextScenarios[id] = { ...belief };
+      continue;
+    }
     nextScenarios[id] = {
       alpha: 0.5 + decay * (belief.alpha - 0.5),
       beta: 4.5 + decay * (belief.beta - 4.5),
@@ -205,9 +262,10 @@ export function updatePriors(
   }
   const alerts: DriftAlert[] = [];
   for (const [scenario, list] of grouped) {
-    const prev = state.scenarios[scenario];
+    const key = priorKey(scenario, options.scope);
+    const prev = state.scenarios[key];
     const prevRate = prev ? prev.alpha / (prev.alpha + prev.beta) : null;
-    const belief = nextScenarios[scenario] ?? {
+    const belief = nextScenarios[key] ?? {
       alpha: 0.5,
       beta: 4.5,
       judgeOnlyAlpha: 0.5,
@@ -223,14 +281,16 @@ export function updatePriors(
         continue;
       }
       if (!sampled) continue;
+      const prob = Math.min(1, Math.max(1e-6, item.judgeProbability ?? 1));
+      const weight = 1 / prob;
       const judgeFail = hasJudgeOnlyFailure(item);
-      belief.alpha += judgeFail ? 1 : 0;
-      belief.beta += judgeFail ? 0 : 1;
+      belief.alpha += judgeFail ? weight : 0;
+      belief.beta += judgeFail ? 0 : weight;
       belief.judgeOnlyAlpha += judgeFail ? 1 : 0;
       belief.judgeOnlyBeta += judgeFail ? 0 : 1;
       belief.observations += 1;
     }
-    nextScenarios[scenario] = belief;
+    nextScenarios[key] = belief;
     if (prev && prev.observations >= 3 && prevRate !== null) {
       const currentRate = belief.alpha / (belief.alpha + belief.beta);
       const delta = currentRate - prevRate;

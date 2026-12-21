@@ -78,8 +78,12 @@ import {
   decideJudge,
   emptyPriors,
   estimateFailureRate,
+  hasDeterministicFailure,
+  loadPriors,
+  priorKey,
   samplingProbabilities,
   updatePriors,
+  updatePriorsFile,
 } from '../src/adaptive.ts';
 import { insights } from '../src/insights.ts';
 import { capabilityMatrix } from '../src/model-capabilities.ts';
@@ -3147,7 +3151,10 @@ test('a missed wording check is decided by the judge, never by a not-applicable 
   assert.ok(asked.some((input) => input.includes('missing Papelaria Norte')));
   assert.ok(asked.every((input) => !input.includes('- strict-count:')));
   assert.equal(verdict(await score(false), 'names-papelaria')?.pass, false);
-  assert.equal(verdict(await score(true, true), 'names-papelaria')?.pass, false);
+  const skipped = await score(true, true);
+  assert.equal(verdict(skipped, 'names-papelaria')?.pass, false);
+  assert.equal(verdict(skipped, 'names-papelaria')?.needsJudge, true);
+  assert.equal(verdict(skipped, 'strict-count')?.needsJudge, undefined);
 });
 
 test('preservedRecords flags mutated or removed seeded records and catches audited scenario gaps', async () => {
@@ -3522,7 +3529,7 @@ test('adaptive judge allocates unseen scenarios at 100%, estimates failure rate 
     const p = 0.3;
     const picked = decideJudge(`s-${i}`, 1, p, 'seed-1');
     sampled.push(
-      attempt(`s-${i}`, detFail || (picked && judgeFail) ? 'fail' : 'pass', {
+      attempt(`s-${i}`, detFail || (picked && judgeFail) ? 'fail' : picked ? 'pass' : 'unjudged', {
         judgeSampled: picked,
         judgeProbability: p,
         checks: detFail
@@ -3555,7 +3562,7 @@ test('adaptive judge allocates unseen scenarios at 100%, estimates failure rate 
   }
   const est = estimateFailureRate(sampled);
   assert.equal(est.deterministicFailures, 5);
-  assert.ok(est.ciLow <= 0.15 && 0.15 <= est.ciHigh);
+  assert.ok(est.ciLow <= 0.15 && est.ciHigh >= 0.15);
 
   const regressed = Array.from({ length: 6 }, () =>
     attempt('stable-scenario', 'fail', {
@@ -3575,6 +3582,206 @@ test('adaptive judge allocates unseen scenarios at 100%, estimates failure rate 
   const { alerts } = updatePriors(state, regressed, { now: '2026-12-19T00:00:00.000Z' });
   assert.equal(alerts.length, 1);
   assert.equal(alerts[0].scenario, 'stable-scenario');
+});
+
+test('adaptive judge keeps unjudged attempts out of pass rates and gates, handles otherwise/play failures, IPW priors, and scoped files', async () => {
+  const manifest: RunManifest = {
+    label: 'adaptive-test',
+    startedAt: '2026-12-20T00:00:00.000Z',
+    commit: 'abc1234',
+    dirty: false,
+    model: 'openai/gpt-test',
+    judge: 'anthropic/claude-test',
+    judgeBudget: 0.25,
+    repeat: 4,
+    scenarioIds: ['s1'],
+    k: 2,
+    provenance: {},
+  };
+  const unjudgedRun = [
+    attempt('s1', 'unjudged', { attempt: 1, judgeSampled: false, judgeProbability: 0.25 }),
+    attempt('s1', 'unjudged', { attempt: 2, judgeSampled: false, judgeProbability: 0.25 }),
+    attempt('s1', 'unjudged', { attempt: 3, judgeSampled: false, judgeProbability: 0.25 }),
+    attempt('s1', 'pass', { attempt: 4, judgeSampled: true, judgeProbability: 0.25 }),
+  ];
+  const summary = summarize(manifest, unjudgedRun);
+  assert.equal(summary.combined.passed, 1);
+  assert.equal(summary.combined.total, 1);
+  assert.equal(summary.scenarios[0].attempts, 1);
+  assert.equal(summary.scenarios[0].passAtK, null);
+  assert.equal(summary.coverage.completed, 4);
+  assert.equal(summary.coverage.incomplete, 0);
+
+  const allUnjudgedSummary = summarize(manifest, unjudgedRun.slice(0, 3));
+  assert.equal(allUnjudgedSummary.combined.total, 0);
+  assert.equal(meetsMinimumPassRate(allUnjudgedSummary, 0.5), false);
+
+  const gate = decide(
+    { s1: { fingerprint: 'x', proof: 'p' } },
+    {
+      manifest: { model: 'm', judge: 'j' },
+      attempts: Array.from({ length: 4 }, (_, i) => attempt('s1', 'pass', { attempt: i + 1 })),
+    },
+    { manifest: { model: 'm', judge: 'j' }, attempts: unjudgedRun },
+  );
+  assert.equal(gate.verdict, 'INCONCLUSIVE');
+  assert.equal(gate.scenarios[0].candidate.total, 1);
+
+  const rescuableSkipped = attempt('s1', 'unjudged', {
+    judgeSampled: false,
+    judgeProbability: 0.2,
+    checks: [
+      {
+        id: 'wording',
+        kind: 'check',
+        group: 'task',
+        aspect: 'outcome',
+        failure: 'incomplete',
+        required: true,
+        pass: false,
+        needsJudge: true,
+      },
+    ],
+  });
+  assert.equal(hasDeterministicFailure(rescuableSkipped), false);
+  const rescuableEst = estimateFailureRate([rescuableSkipped]);
+  assert.equal(rescuableEst.deterministicFailures, 0);
+  assert.equal(rescuableEst.skipped, 1);
+
+  const playFailed = attempt('s1', 'fail', {
+    error: 'Reached the time limit.',
+    judgeSampled: false,
+    judgeProbability: 0.2,
+    checks: [],
+  });
+  assert.equal(hasDeterministicFailure(playFailed), true);
+  const playEst = estimateFailureRate([playFailed]);
+  assert.equal(playEst.deterministicFailures, 1);
+  assert.equal(playEst.estimatedFailureRate, 1);
+
+  const lowProbUnsampled = Array.from({ length: 20 }, (_, i) =>
+    attempt('s1', i === 0 ? 'pass' : 'unjudged', {
+      attempt: i + 1,
+      judgeSampled: i === 0,
+      judgeProbability: i === 0 ? 1 : 0.05,
+    }),
+  );
+  const lowProbEst = estimateFailureRate(lowProbUnsampled);
+  assert.equal(lowProbEst.ciHigh, 1);
+
+  let stableState = emptyPriors();
+  const baselineAttempts = Array.from({ length: 20 }, (_, i) =>
+    attempt('stable-det', i < 2 ? 'fail' : 'pass', {
+      attempt: i + 1,
+      judgeSampled: true,
+      judgeProbability: 1,
+      checks:
+        i < 2
+          ? [
+              {
+                id: 'd',
+                kind: 'check',
+                group: 'task',
+                aspect: 'outcome',
+                failure: 'incomplete',
+                required: true,
+                pass: false,
+              },
+            ]
+          : [],
+    }),
+  );
+  stableState = updatePriors(stableState, baselineAttempts, {
+    now: '2026-12-18T00:00:00.000Z',
+  }).next;
+  const lowProbBatch: AttemptResult[] = [];
+  for (let i = 0; i < 100; i++) {
+    const det = i < 10;
+    const sampled = !det && i % 10 === 0;
+    lowProbBatch.push(
+      attempt('stable-det', det ? 'fail' : sampled ? 'pass' : 'unjudged', {
+        attempt: i + 1,
+        judgeSampled: sampled,
+        judgeProbability: 0.1,
+        checks: det
+          ? [
+              {
+                id: 'd',
+                kind: 'check',
+                group: 'task',
+                aspect: 'outcome',
+                failure: 'incomplete',
+                required: true,
+                pass: false,
+              },
+            ]
+          : [],
+      }),
+    );
+  }
+  const stableUpdate = updatePriors(stableState, lowProbBatch, {
+    now: '2026-12-19T00:00:00.000Z',
+  });
+  assert.equal(stableUpdate.alerts.length, 0);
+  const belief = stableUpdate.next.scenarios['stable-det'];
+  const rate = belief.alpha / (belief.alpha + belief.beta);
+  assert.ok(rate >= 0.07 && rate <= 0.13);
+
+  const dir = await mkdtemp(join(tmpdir(), 'nod-priors-'));
+  try {
+    const missing = await loadPriors(join(dir, 'missing.json'));
+    assert.deepEqual(missing.scenarios, {});
+
+    const corrupt = join(dir, 'corrupt.json');
+    await writeFile(corrupt, '{bad json', 'utf8');
+    await assert.rejects(loadPriors(corrupt));
+
+    const badVersion = join(dir, 'bad-version.json');
+    await writeFile(badVersion, JSON.stringify({ version: 99, scenarios: {} }), 'utf8');
+    await assert.rejects(loadPriors(badVersion), /Invalid priors file/);
+
+    const shared = join(dir, 'shared.json');
+    await Promise.all([
+      updatePriorsFile(shared, [attempt('s1', 'pass', { judgeSampled: true })], {
+        scope: 'model-a',
+      }),
+      updatePriorsFile(
+        shared,
+        [
+          attempt('s1', 'fail', {
+            judgeSampled: true,
+            checks: [
+              {
+                id: 'j',
+                kind: 'judge',
+                group: 'task',
+                aspect: 'outcome',
+                failure: 'reasoning',
+                required: true,
+                pass: false,
+              },
+            ],
+          }),
+        ],
+        { scope: 'model-b' },
+      ),
+    ]);
+    const loaded = await loadPriors(shared);
+    assert.ok(loaded.scenarios[priorKey('s1', 'model-a')]);
+    assert.ok(loaded.scenarios[priorKey('s1', 'model-b')]);
+    const probsA = samplingProbabilities(['s1', 'unseen'], loaded, {
+      budget: 0.3,
+      scope: 'model-a',
+    });
+    const probsB = samplingProbabilities(['s1', 'unseen'], loaded, {
+      budget: 0.3,
+      scope: 'model-b',
+    });
+    assert.equal(probsA.get('unseen'), 1);
+    assert.equal(probsB.get('unseen'), 1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('research-only app discovery rejects credential setup even without a connection proposal', async () => {

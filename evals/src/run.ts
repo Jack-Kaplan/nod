@@ -12,8 +12,7 @@ import {
   estimateFailureRate,
   loadPriors,
   samplingProbabilities,
-  savePriors,
-  updatePriors,
+  updatePriorsFile,
 } from './adaptive.ts';
 import { summarize } from './aggregate.ts';
 import { diagnoseAll } from './diagnose.ts';
@@ -77,12 +76,14 @@ export function validateResumeManifest(
     judge: string;
     shard?: Shard;
     optionalProductRate?: number;
+    judgeBudget?: number;
   },
 ) {
   const wanted = {
     model: options.model,
     backgroundModel: options.backgroundModel,
     judge: options.judge,
+    judgeBudget: options.judgeBudget,
   };
   const changed: string[] = (Object.keys(wanted) as Array<keyof typeof wanted>).filter(
     (key) => saved[key] !== wanted[key],
@@ -482,6 +483,7 @@ export async function runSuite(options: RunOptions) {
       judge,
       shard: options.shard,
       optionalProductRate: options.optionalProductRate,
+      judgeBudget: options.judgeBudget,
     }));
   }
 
@@ -515,6 +517,7 @@ export async function runSuite(options: RunOptions) {
       ...(options.backgroundModel ? { backgroundModel: options.backgroundModel } : {}),
       ...(effort ? { effort } : {}),
       judge,
+      ...(options.judgeBudget !== undefined ? { judgeBudget: options.judgeBudget } : {}),
       repeat: options.repeat,
       scenarioIds: selected.map((item) => item.id),
       ...(options.shard
@@ -537,15 +540,17 @@ export async function runSuite(options: RunOptions) {
       Array.from({ length: options.repeat }, (_, index) => ({ item, attempt: index + 1 })),
     );
     const adaptive = options.judgeBudget !== undefined && options.judgeBudget < 1;
+    const priorScope = options.ref ? `${model}@${options.ref}` : model;
     const priorState = options.priors ? await loadPriors(options.priors) : emptyPriors();
     const judgeProbs = adaptive
       ? samplingProbabilities(
           planned.map((item) => item.id),
           priorState,
-          { budget: options.judgeBudget! },
+          { budget: options.judgeBudget!, scope: priorScope },
         )
       : undefined;
     const results: AttemptResult[] = [];
+    const fresh: AttemptResult[] = [];
     let next = 0;
     let stopped = false;
     const accounting = createSpend();
@@ -639,7 +644,15 @@ export async function runSuite(options: RunOptions) {
           await writeFile(file, JSON.stringify(result, null, 2));
         }
         results.push(result!);
-        const mark = result!.status === 'pass' ? '✓' : result!.status === 'fail' ? '✗' : '~';
+        if (attempted && result) fresh.push(result);
+        const mark =
+          result!.status === 'pass'
+            ? '✓'
+            : result!.status === 'fail'
+              ? '✗'
+              : result!.status === 'unjudged'
+                ? '?'
+                : '~';
         const failed = result!.checks
           .filter((check) => !check.pass && check.required)
           .map((check) => check.id);
@@ -681,9 +694,8 @@ export async function runSuite(options: RunOptions) {
         );
       }
     }
-    if (options.priors) {
-      const { next, alerts } = updatePriors(priorState, results);
-      await savePriors(options.priors, next);
+    if (options.priors && fresh.length) {
+      const { alerts } = await updatePriorsFile(options.priors, fresh, { scope: priorScope });
       if (!options.quiet && alerts.length) {
         console.log(
           `Drift alerts: ${alerts.map((item) => `${item.scenario} (+${(item.delta * 100).toFixed(0)}pp)`).join(', ')}`,

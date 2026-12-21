@@ -109,6 +109,7 @@ const completedTask = (item: AttemptResult) =>
     item.checks.every((check) => check.pass || !check.required || check.group === 'product'));
 
 const fullyTrusted = (item: AttemptResult) => item.status === 'pass';
+const isScored = (item: AttemptResult) => item.status === 'pass' || item.status === 'fail';
 
 function scenarioSummary(
   k: number,
@@ -116,27 +117,28 @@ function scenarioSummary(
   succeeded: (item: AttemptResult) => boolean = completedTask,
 ): ScenarioSummary {
   const completed = items.filter((item) => item.status !== 'incomplete');
-  const passed = completed.filter(succeeded).length;
+  const scored = items.filter(isScored);
+  const passed = scored.filter(succeeded).length;
   return {
     scenario: items[0].scenario,
     title: items[0].title,
     capabilities: items[0].capabilities,
     stance: items[0].stance,
     fingerprint: items[0].fingerprint,
-    attempts: completed.length,
+    attempts: scored.length,
     passed,
     incomplete: items.length - completed.length,
     unitPass: mean(
-      completed.map((item) => {
+      scored.map((item) => {
         const required = item.checks.filter((check) => check.required);
         return required.length
           ? required.filter((check) => check.pass).length / required.length
           : null;
       }),
     ),
-    passAt1: completed.length ? passed / completed.length : null,
-    passAtK: passAtK(completed.length, passed, k),
-    passPowK: passPowK(completed.length, passed, k),
+    passAt1: scored.length ? passed / scored.length : null,
+    passAtK: passAtK(scored.length, passed, k),
+    passPowK: passPowK(scored.length, passed, k),
     seconds: items.reduce((total, item) => total + item.seconds, 0),
     medianSeconds: percentile(
       completed.map((item) => item.seconds),
@@ -213,9 +215,7 @@ function efficiency(attempts: AttemptResult[]): Efficiency {
 }
 
 function trust(attempts: AttemptResult[]): Trust {
-  const done = attempts.filter(
-    (item) => item.status !== 'incomplete' && item.stance === 'regression',
-  );
+  const done = attempts.filter((item) => isScored(item) && item.stance === 'regression');
   const ids = [
     ...new Set(
       done.flatMap((item) =>

@@ -12,6 +12,7 @@ export interface CheckResult {
   failure: FailureClass;
   required: boolean;
   pass: boolean;
+  needsJudge?: boolean;
   evidence?: string;
 }
 
@@ -37,7 +38,7 @@ export interface AttemptResult {
   attempt: number;
   effort?: import('../../src/shared/models.ts').ModelEffort;
   task: string;
-  status: 'pass' | 'fail' | 'incomplete';
+  status: 'pass' | 'fail' | 'incomplete' | 'unjudged';
   blame?: Blame;
   error?: string;
   checks: CheckResult[];
@@ -93,6 +94,7 @@ export interface RunManifest {
   backgroundModel?: string;
   effort?: import('../../src/shared/models.ts').ModelEffort;
   judge: string;
+  judgeBudget?: number;
   repeat: number;
   scenarioIds?: string[];
   shard?: { index: number; total: number; scenarioIds: string[] };
