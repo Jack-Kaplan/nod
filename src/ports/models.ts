@@ -67,7 +67,8 @@ export function modelErrorField(key: (typeof modelErrorFields)[number], raw: unk
 
 export function modelCheckIssue(issue: unknown) {
   if (issue === 'unsupported_choice') return 'the model does not support choice questions';
-  if (issue === 'unsupported_choices_parameter') return 'Unsupported decision parameter for choices';
+  if (issue === 'unsupported_choices_parameter')
+    return 'Unsupported decision parameter for choices';
   if (issue === 'policy_blocked') return 'account policy blocked this model';
   if (issue === 'clear_thinking_20251015') return 'the provider rejected clear_thinking_20251015';
   if (issue === 'clear_thinking') return 'the provider rejected clear_thinking';
