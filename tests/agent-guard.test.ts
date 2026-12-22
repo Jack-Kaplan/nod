@@ -5582,6 +5582,27 @@ test('downloaded .eml and message/rfc822 files are screened before saving to the
     mimeType: 'message/rfc822',
     bytes: Buffer.from('\r\nYour sign-in code is fixture-top-blank\r\n\r\nThanks'),
   };
+  const paddedBoundaryMultipartEml = {
+    name: 'padded-boundary.eml',
+    mimeType: 'message/rfc822',
+    bytes: Buffer.from(
+      [
+        'From: auth@example.test',
+        'Subject: Login',
+        'Content-Type: multipart/alternative; boundary="b3"',
+        '',
+        '--b3 \t',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+        'Your sign-in code is fixture-padded-boundary-code',
+        '--b3',
+        'Content-Type: text/plain; charset=utf-8',
+        '',
+        'Nothing sensitive here',
+        '--b3-- \t',
+      ].join('\r\n'),
+    ),
+  };
   const seenSubjects: string[] = [];
   const encodedResult = await saveIntegrationFiles(
     {
@@ -5590,6 +5611,7 @@ test('downloaded .eml and message/rfc822 files are screened before saving to the
       bad: unknownEncodingEml,
       headerless: headerlessMultipartEml,
       leadingBlank: leadingBlankEml,
+      paddedBoundary: paddedBoundaryMultipartEml,
     },
     async (file) => {
       saved.push(file.name);
@@ -5603,7 +5625,8 @@ test('downloaded .eml and message/rfc822 files are screened before saving to the
             email.text.includes('fixture-b64-code') ||
             email.text.includes('fixture-qp-code') ||
             email.text.includes('fixture-headerless-code') ||
-            email.text.includes('fixture-top-blank')
+            email.text.includes('fixture-top-blank') ||
+            email.text.includes('fixture-padded-boundary-code')
           );
         }),
     },
@@ -5616,6 +5639,7 @@ test('downloaded .eml and message/rfc822 files are screened before saving to the
   assert.equal('workspaceFile' in encodedValue.bad!, false);
   assert.equal('workspaceFile' in encodedValue.headerless!, false);
   assert.equal('workspaceFile' in encodedValue.leadingBlank!, false);
+  assert.equal('workspaceFile' in encodedValue.paddedBoundary!, false);
 });
 
 test('reading private app data taint-gates browser open/fill/type/download, fetch_content, and bash via trust', async () => {

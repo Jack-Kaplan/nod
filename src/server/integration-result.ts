@@ -225,11 +225,12 @@ function splitMultipart(body: string, boundary: string): string[] | undefined {
   const parts: string[] = [];
   let current: string[] | undefined;
   for (const line of lines) {
-    if (line === `${delimiter}--` || line.startsWith(`${delimiter}--`)) {
+    const trimmed = line.replace(/[ \t]+$/, '');
+    if (trimmed === `${delimiter}--`) {
       if (current) parts.push(current.join('\r\n'));
       return parts.length ? parts : undefined;
     }
-    if (line === delimiter) {
+    if (trimmed === delimiter) {
       if (current) parts.push(current.join('\r\n'));
       current = [];
       continue;
