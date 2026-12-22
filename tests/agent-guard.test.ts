@@ -5598,6 +5598,7 @@ test('downloaded .eml and message/rfc822 files are screened before saving to the
         '--b3',
         'Content-Type: text/plain; charset=utf-8',
         '',
+        `${' '.repeat(100_000)}x`,
         'Nothing sensitive here',
         '--b3-- \t',
       ].join('\r\n'),

@@ -225,7 +225,9 @@ function splitMultipart(body: string, boundary: string): string[] | undefined {
   const parts: string[] = [];
   let current: string[] | undefined;
   for (const line of lines) {
-    const trimmed = line.replace(/[ \t]+$/, '');
+    let end = line.length;
+    while (end > 0 && (line[end - 1] === ' ' || line[end - 1] === '\t')) end--;
+    const trimmed = end === line.length ? line : line.slice(0, end);
     if (trimmed === `${delimiter}--`) {
       if (current) parts.push(current.join('\r\n'));
       return parts.length ? parts : undefined;
