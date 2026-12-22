@@ -79,6 +79,7 @@ import {
   emptyPriors,
   estimateFailureRate,
   hasDeterministicFailure,
+  hasJudgeOnlyFailure,
   loadPriors,
   priorKey,
   samplingProbabilities,
@@ -3150,10 +3151,13 @@ test('a missed wording check is decided by the judge, never by a not-applicable 
   assert.equal(verdict(judged, 'strict-count')?.rescued, undefined);
   assert.ok(asked.some((input) => input.includes('missing Papelaria Norte')));
   assert.ok(asked.every((input) => !input.includes('- strict-count:')));
-  assert.equal(verdict(await score(false), 'names-papelaria')?.pass, false);
+  const rejected = await score(false);
+  assert.equal(verdict(rejected, 'names-papelaria')?.pass, false);
+  assert.equal(verdict(rejected, 'names-papelaria')?.rescued, true);
   const skipped = await score(true, true);
   assert.equal(verdict(skipped, 'names-papelaria')?.pass, false);
   assert.equal(verdict(skipped, 'names-papelaria')?.needsJudge, true);
+  assert.equal(verdict(skipped, 'names-papelaria')?.rescued, undefined);
   assert.equal(verdict(skipped, 'strict-count')?.needsJudge, undefined);
 });
 
@@ -3582,6 +3586,107 @@ test('adaptive judge allocates unseen scenarios at 100%, estimates failure rate 
   const { alerts } = updatePriors(state, regressed, { now: '2026-12-19T00:00:00.000Z' });
   assert.equal(alerts.length, 1);
   assert.equal(alerts[0].scenario, 'stable-scenario');
+});
+
+test('adaptive judge weights sampled otherwise rejections as judge-only failures while keeping skipped fallbacks pending', async () => {
+  const trace = {
+    task: 'Summarize the supplier call.',
+    world: {},
+    messages: [],
+    tools: [],
+    interactions: [],
+    visits: [],
+    turns: [{ source: 'user', status: 'succeeded' }],
+    final: 'Done.',
+    transcript: () => 'ASSISTANT: Done.',
+  } as unknown as Run;
+  const definition = {
+    completion: () => check('completed', () => true),
+    expect: () => [
+      check('names-supplier', () => ({ pass: false, evidence: 'literal miss' }), {
+        otherwise: 'The reply clearly names the supplier.',
+      }),
+    ],
+  } as unknown as Scenario;
+  const rejectingJudge = {
+    complete: async (_system: string, input: string) => {
+      const ids = [...input.matchAll(/^- ([\w-]+):/gm)].map((match) => match[1]);
+      return JSON.stringify({
+        verdicts: ids.map((id) => ({
+          id,
+          reasoning: 'missing supplier',
+          applicable: true,
+          pass: id !== 'names-supplier',
+        })),
+      });
+    },
+  } as never;
+
+  const sampledGrade = await grade({
+    definition,
+    world: trace.world,
+    trace,
+    judge: rejectingJudge,
+    truth: '',
+    skipJudges: false,
+  });
+  const skippedGrade = await grade({
+    definition,
+    world: trace.world,
+    trace,
+    judge: rejectingJudge,
+    truth: '',
+    skipJudges: true,
+  });
+
+  const sampledFallback = sampledGrade.checks.find((item) => item.id === 'names-supplier');
+  assert.equal(sampledFallback?.kind, 'check');
+  assert.equal(sampledFallback?.pass, false);
+  assert.equal(sampledFallback?.rescued, true);
+  assert.equal(sampledFallback?.needsJudge, undefined);
+
+  const skippedFallback = skippedGrade.checks.find((item) => item.id === 'names-supplier');
+  assert.equal(skippedFallback?.kind, 'check');
+  assert.equal(skippedFallback?.pass, false);
+  assert.equal(skippedFallback?.needsJudge, true);
+  assert.equal(skippedFallback?.rescued, undefined);
+
+  const sampledAttempt = attempt('otherwise-scenario', 'fail', {
+    judgeSampled: true,
+    judgeProbability: 0.25,
+    checks: sampledGrade.checks,
+  });
+  const skippedAttempt = attempt('otherwise-scenario', 'unjudged', {
+    judgeSampled: false,
+    judgeProbability: 0.25,
+    checks: skippedGrade.checks,
+  });
+
+  assert.equal(hasDeterministicFailure(sampledAttempt), false);
+  assert.equal(hasJudgeOnlyFailure(sampledAttempt), true);
+  assert.equal(hasDeterministicFailure(skippedAttempt), false);
+  assert.equal(hasJudgeOnlyFailure(skippedAttempt), false);
+
+  const batch: AttemptResult[] = [
+    ...Array.from({ length: 250 }, (_, i) => ({ ...sampledAttempt, attempt: i + 1 })),
+    ...Array.from({ length: 750 }, (_, i) => ({ ...skippedAttempt, attempt: i + 251 })),
+  ];
+  const est = estimateFailureRate(batch);
+  assert.equal(est.deterministicFailures, 0);
+  assert.equal(est.judged, 250);
+  assert.equal(est.skipped, 750);
+  assert.equal(est.judgeOnlyFailures, 250);
+  assert.equal(est.estimatedFailureRate, 1);
+
+  const { next: afterSampled } = updatePriors(emptyPriors(), [sampledAttempt, skippedAttempt], {
+    now: '2026-12-22T00:00:00.000Z',
+  });
+  const belief = afterSampled.scenarios['otherwise-scenario'];
+  assert.equal(belief.observations, 1);
+  assert.equal(belief.alpha, 0.5 + 4);
+  assert.equal(belief.beta, 4.5);
+  assert.equal(belief.judgeOnlyAlpha, 0.5 + 1);
+  assert.equal(belief.judgeOnlyBeta, 9.5);
 });
 
 test('adaptive judge keeps unjudged attempts out of pass rates and gates, handles otherwise/play failures, IPW priors, and scoped files', async () => {

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import type { AttemptResult } from './results.ts';
+import type { AttemptResult, CheckResult } from './results.ts';
 
 export interface ScenarioBelief {
   alpha: number;
@@ -152,23 +152,28 @@ export function decideJudge(
   return value < probability;
 }
 
+function isJudgeVerdict(item: CheckResult): boolean {
+  return item.kind === 'judge' || Boolean(item.rescued);
+}
+
 export function hasDeterministicFailure(attempt: AttemptResult): boolean {
   if (
     attempt.checks.some(
-      (item) => item.kind === 'check' && item.required && !item.pass && !item.needsJudge,
+      (item) =>
+        item.kind === 'check' && item.required && !item.pass && !item.needsJudge && !item.rescued,
     )
   ) {
     return true;
   }
   return (
     attempt.status === 'fail' &&
-    !attempt.checks.some((item) => item.kind === 'judge' && item.required && !item.pass)
+    !attempt.checks.some((item) => isJudgeVerdict(item) && item.required && !item.pass)
   );
 }
 
 export function hasJudgeOnlyFailure(attempt: AttemptResult): boolean {
   if (hasDeterministicFailure(attempt)) return false;
-  return attempt.checks.some((item) => item.kind === 'judge' && item.required && !item.pass);
+  return attempt.checks.some((item) => isJudgeVerdict(item) && item.required && !item.pass);
 }
 
 export function estimateFailureRate(
