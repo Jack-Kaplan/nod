@@ -16,7 +16,7 @@ export type DecisionConnection = {
 const services = {
   openai: { url: 'https://api.openai.com/v1/decisions', model: 'gpt-6-luna', rate: 0.1 },
   openrouter: {
-    url: 'https://openrouter.ai/api/alpha/decisions',
+    url: 'https://openrouter.ai/api/v1/decisions',
     model: 'typesafe/jev-1.13',
     rate: 0.042,
   },
@@ -84,7 +84,7 @@ export function createOpenRouterDecisionCatalog() {
           ({ architecture, endpoints }) =>
             architecture.input_modalities.includes('text') &&
             architecture.output_modalities.includes('decisions') &&
-            endpoints.includes('/api/alpha/decisions'),
+            endpoints.includes('/api/v1/decisions'),
         )
         .map(({ id }) => id),
     );
@@ -279,15 +279,13 @@ export function createDecisionModel(options: {
         httpStatus = response.status;
         if (!response.ok) {
           failure = 'decision_http';
-          if (connection.provider === 'openai')
-            throw await openAIRequestError(response, connection.key);
-          throw await modelServiceError(
-            response,
-            connection.provider === 'openrouter'
-              ? 'OpenRouter decision request'
-              : 'TypeSafe decision request',
-            [connection.key],
-          );
+          throw connection.provider === 'openai'
+            ? await openAIRequestError(response, connection.key)
+            : await modelServiceError(
+                response,
+                `${connection.provider === 'openrouter' ? 'OpenRouter' : 'TypeSafe'} decision request`,
+                [connection.key],
+              );
         }
         failure = 'decision_response';
         const text = await response.text();
@@ -358,14 +356,14 @@ export function createDecisionModel(options: {
       } catch (error) {
         status = signal?.aborted ? 'cancelled' : 'failed';
         signal?.throwIfAborted();
-        const modelLabel = `${connection.provider}/${model}`;
+        const providerModel = `${connection.provider}/${model}`;
         if (error instanceof ModelServiceError) {
-          Object.assign(error, { code: failure, model: modelLabel });
+          Object.assign(error, { code: failure, providerModel });
           throw error;
         }
         throw Object.assign(new Error('The decision service could not complete the check.'), {
           code: failure,
-          model: modelLabel,
+          providerModel,
           ...(typeof httpStatus === 'number' &&
           Number.isInteger(httpStatus) &&
           httpStatus >= 100 &&

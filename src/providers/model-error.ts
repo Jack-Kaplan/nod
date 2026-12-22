@@ -1,3 +1,5 @@
+import { modelFailureReason } from '../shared/model-quota.ts';
+
 export function modelErrorText(value: string, secrets: string[] = []) {
   const values = [
     ...new Set(
@@ -102,64 +104,58 @@ export async function modelServiceError(
   let reason = response.statusText;
   let serviceReason: string | undefined;
   let errorFields: Record<string, string> | undefined;
-  const isJson = /\/(?:json|[\w.-]+\+json)$/i.test(
-    response.headers.get('content-type')?.split(';', 1)[0].trim() ?? '',
-  );
-  if (!isJson) {
-    void response.body?.cancel().catch(() => {});
-  } else {
-    const reader = response.body?.getReader();
-    let finished = false;
-    try {
-      if (reader) {
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) {
-            finished = true;
-            break;
-          }
-          size += value.length;
-          if (size > 16_384) break;
-          chunks.push(value);
-        }
-        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        errorFields = providerErrorFields(body, secrets);
-        const error = body.error ?? body;
-        if (typeof error === 'string') {
-          if (error.trim()) reason = serviceReason = error;
-        } else if (error && typeof error === 'object') {
-          const message =
-            typeof error.message === 'string' && error.message.trim()
-              ? error.message
-              : typeof error.detail === 'string' && error.detail.trim()
-                ? error.detail
-                : undefined;
-          if (message) serviceReason = message;
-          else if (
-            detailFields.includes('description') &&
-            typeof error.description === 'string' &&
-            error.description.trim()
-          )
-            serviceReason = error.description;
-          const fields = detailFields.flatMap((name) => {
-            const value = name === 'message' && message ? message : error[name];
-            return (typeof value === 'string' && value.trim()) || typeof value === 'number'
-              ? [`${name}: ${typeof value === 'string' ? value.trim() : value}`]
-              : [];
-          });
-          if (fields.length) {
-            reason = fields.join('; ');
-            serviceReason ??= reason;
-          }
+  const reader = response.body?.getReader();
+  const deadline = setTimeout(() => void reader?.cancel().catch(() => {}), 1000);
+  try {
+    if (
+      reader &&
+      /\/(?:json|[\w.-]+\+json)$/i.test(
+        response.headers.get('content-type')?.split(';', 1)[0].trim() ?? '',
+      )
+    ) {
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.length;
+        if (size > 16_384) break;
+        chunks.push(value);
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      errorFields = providerErrorFields(body, secrets);
+      const error = body.error ?? body;
+      if (typeof error === 'string' && error.trim()) reason = serviceReason = error;
+      else if (error && typeof error === 'object') {
+        const message = [
+          error.message,
+          error.detail,
+          ...(detailFields.includes('description') ? [error.description] : []),
+        ].find((value) => typeof value === 'string' && value.trim());
+        const raw = error.metadata?.raw;
+        const upstream =
+          raw && (typeof raw === 'string' || typeof raw === 'object')
+            ? modelFailureReason(typeof raw === 'string' ? raw : JSON.stringify(raw))
+            : undefined;
+        if (upstream && /[\p{L}\p{N}]/u.test(upstream)) serviceReason = upstream;
+        else if (message) serviceReason = message;
+        const fields = detailFields.flatMap((name) => {
+          const value = name === 'message' && message ? message : error[name];
+          return (typeof value === 'string' && value.trim()) || typeof value === 'number'
+            ? [`${name}: ${value}`]
+            : [];
+        });
+        if (fields.length) {
+          reason = fields.join('; ');
+          serviceReason ??= reason;
         }
       }
-    } catch {
-    } finally {
-      if (finished) reader?.releaseLock();
-      else void reader?.cancel().catch(() => {});
     }
+  } catch {
+  } finally {
+    clearTimeout(deadline);
+    void reader?.cancel().catch(() => {});
+    reader?.releaseLock();
   }
   const details = modelErrorText(reason, secrets).slice(0, 2000);
   const trimmedReason = serviceReason?.trim();

@@ -1,6 +1,6 @@
 import type { Presentation } from './presentation';
 import type { TaskSuggestions } from './onboarding';
-import type { TrustBecause } from './trust';
+import type { AskReason, TrustBecause, TrustCheck } from './trust';
 import type { AnswerChoices } from './answer-choices';
 import type { ModelIssue, ModelSelection, WorkKind } from './models';
 import type { Bot } from './bots';
@@ -33,6 +33,9 @@ export type AgentReactionResult =
       reason: 'already_reacted' | 'unavailable' | 'unsupported' | 'delivery_failed';
     };
 export interface Message {
+  speakerBotId?: string | null;
+  speakerName?: string | null;
+  mentions?: BotMention[] | null;
   id: string;
   role: 'user' | 'assistant';
   text: string;
@@ -79,6 +82,8 @@ export interface MessageApproval {
   body?: string;
   bodyCut?: true;
   cardQuestion?: string;
+  reason?: AskReason;
+  trustCheck?: TrustCheck;
 }
 export interface SubmitMessageResponse {
   threadId: string;
@@ -174,6 +179,8 @@ export type VaultActivityReason =
   | 'injection'
   | 'unrequested'
   | 'rule'
+  | 'check_failed'
+  | 'answer_rejected'
   | 'payment'
   | 'code_typed'
   | 'said_yes'
@@ -267,6 +274,7 @@ export interface Configuration {
   conversationResetEnabled: boolean;
 }
 export interface AppState {
+  eventRevision?: string;
   chatRecovery?: { turnId: string };
   chatClearedAt?: string;
   tasks?: Task[];
@@ -286,9 +294,11 @@ export interface AppState {
   sleepNotice?: true;
   configuration: Configuration;
 }
+export type PhoneOfferTrigger = 'schedule' | 'first_answer';
 export interface PhoneOffer {
   turnId?: string;
   messageId?: string;
+  trigger?: PhoneOfferTrigger;
   channels: ChannelProvider[];
 }
 export interface MessageHistoryPage {
@@ -307,7 +317,14 @@ export interface TaskWait {
   who: string;
   via: string;
 }
+export type BotMention = { botId: string; name: string; offset: number; displayOffset?: number };
 export interface Task {
+  delegation?: {
+    messageId: string;
+    resultId: string | null;
+    name: string;
+    parentId: string | null;
+  };
   id: string;
   title: string;
   doneWhen: string;
@@ -364,6 +381,7 @@ export interface Schedule {
   runAt: string | null;
   timeZone: string;
   enabled: boolean;
+  needsInstruction?: boolean;
   revision: number;
   nextRun: string | null;
   lastRun: ScheduleRun | null;

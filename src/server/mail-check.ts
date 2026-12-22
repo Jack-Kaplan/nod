@@ -1,6 +1,6 @@
 import type { DecisionModel, DecisionQuestion } from '../ports/decisions.ts';
 import type { MemoryCurator } from '../ports/memory-curator.ts';
-import type { MailCheck } from './integration-result.ts';
+import type { Mail, MailCheck } from './integration-result.ts';
 import { spendingLimitReached } from './ledger.ts';
 import { logFailure } from './failure-log.ts';
 import { createTextRedactor } from './redaction.ts';
@@ -27,13 +27,14 @@ const providerErrorFieldValue = /^[a-zA-Z][a-zA-Z0-9_.\[\]-]{0,63}$/;
 function safeModelLabel(rawModel: unknown, redact: (value: string) => string): string | undefined {
   if (typeof rawModel !== 'string') return undefined;
   const trimmed = rawModel.trim();
-  if (!/^[\w./:@-]{1,120}$/.test(trimmed)) return undefined;
+  if (!/^[\w./:~-]{1,120}$/.test(trimmed)) return undefined;
   return redact(trimmed) === trimmed ? trimmed : undefined;
 }
 
 function safeCheckCause(
   error: unknown,
   redact: (value: string) => string,
+  email: Mail,
   maxLength: number,
 ): string | undefined {
   if (!error || typeof error !== 'object') return undefined;
@@ -51,6 +52,7 @@ function safeCheckCause(
     !Array.isArray(details.providerFields)
   ) {
     const record = details.providerFields as Record<string, unknown>;
+    const content = [email.from, email.subject, email.text].join('\n').toLowerCase();
     const parts: string[] = [];
     for (const key of providerErrorFieldKeys) {
       const raw = record[key];
@@ -58,7 +60,7 @@ function safeCheckCause(
       const value = raw.trim();
       if (!value || !providerErrorFieldValue.test(value)) continue;
       if (key === 'type' && value.toLowerCase() === 'error') continue;
-      if (redact(value) !== value) continue;
+      if (redact(value) !== value || content.includes(value.toLowerCase())) continue;
       parts.push(`${key}: ${value}`);
     }
     if (parts.length) cause = parts.join('; ');
@@ -213,10 +215,13 @@ export function createMailCheck({
               ...(httpStatus === undefined ? {} : { status: httpStatus }),
             }),
           );
-          const model = safeModelLabel((error as { model?: unknown })?.model, redact);
+          const model = safeModelLabel(
+            (error as { providerModel?: unknown })?.providerModel,
+            redact,
+          );
           const prefix = `${decisionFailures[code] ?? 'the check model request failed'}${httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`}${model ? ` on ${model}` : ''}`;
           const budget = Math.max(40, 300 - prefix.length - 2);
-          const cause = safeCheckCause(error, redact, budget);
+          const cause = safeCheckCause(error, redact, email, budget);
           return cause ? `${prefix}: ${cause}` : prefix;
         }
       }),
