@@ -1,3 +1,4 @@
+import { modelErrorField, modelErrorFields } from '../ports/models.ts';
 import { modelFailureReason } from '../shared/model-quota.ts';
 
 export function modelErrorText(value: string, secrets: string[] = []) {
@@ -22,21 +23,13 @@ export function modelErrorText(value: string, secrets: string[] = []) {
   return result;
 }
 
-const boundedErrorKeys = [
-  'type',
-  'code',
-  'status',
-  'param',
-  'error_type',
-  'provider_code',
-] as const;
-
-const boundedErrorValue = /^[a-zA-Z][a-zA-Z0-9_.\[\]-]{0,63}$/;
-
 export function providerIssue(reason?: string) {
   if (!reason) return undefined;
   if (/\bdoes not support ["']?choice\b/i.test(reason)) return 'unsupported_choice';
+  if (/\bunsupported decision parameter for ["'`]?choices\b/i.test(reason))
+    return 'unsupported_choices_parameter';
   if (/\baccount policy blocked this model\b/i.test(reason)) return 'policy_blocked';
+  if (/\bclear_thinking_20251015\b/i.test(reason)) return 'clear_thinking_20251015';
   if (/\bclear_thinking(?:_\d{8})?\b/i.test(reason)) return 'clear_thinking';
   return undefined;
 }
@@ -47,11 +40,9 @@ function providerErrorFields(
 ): Record<string, string> | undefined {
   if (!body || typeof body !== 'object') return undefined;
   const collected: Record<string, string> = {};
-  const add = (key: (typeof boundedErrorKeys)[number], raw: unknown) => {
-    if (collected[key] || typeof raw !== 'string') return;
-    const value = raw.trim();
-    if (!value || !boundedErrorValue.test(value)) return;
-    if (key === 'type' && value.toLowerCase() === 'error') return;
+  const add = (key: (typeof modelErrorFields)[number], raw: unknown) => {
+    const value = modelErrorField(key, raw);
+    if (!value || collected[key]) return;
     if (key === 'error_type' && value === collected.type) return;
     if (key === 'provider_code' && value === collected.code) return;
     if (modelErrorText(value, secrets) !== value) return;
@@ -62,7 +53,7 @@ function providerErrorFields(
     const record = value as Record<string, unknown>;
     if (record.error && typeof record.error === 'object' && !Array.isArray(record.error))
       visit(record.error, depth + 1);
-    for (const key of boundedErrorKeys) add(key, record[key]);
+    for (const key of modelErrorFields) add(key, record[key]);
     if (record.metadata && typeof record.metadata === 'object' && !Array.isArray(record.metadata)) {
       const metadata = record.metadata as Record<string, unknown>;
       if (typeof metadata.raw === 'string') {

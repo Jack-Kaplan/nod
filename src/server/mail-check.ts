@@ -1,5 +1,6 @@
 import type { DecisionModel, DecisionQuestion } from '../ports/decisions.ts';
 import type { MemoryCurator } from '../ports/memory-curator.ts';
+import { modelCheckIssue, modelErrorField, modelErrorFields } from '../ports/models.ts';
 import type { Mail, MailCheck } from './integration-result.ts';
 import { spendingLimitReached } from './ledger.ts';
 import { logFailure } from './failure-log.ts';
@@ -12,17 +13,6 @@ const decisionFailures: Record<string, string> = {
   decision_json: 'the check model returned invalid JSON',
   decision_validation: 'the check model returned an invalid response',
 };
-
-const providerErrorFieldKeys = [
-  'type',
-  'code',
-  'status',
-  'param',
-  'error_type',
-  'provider_code',
-] as const;
-
-const providerErrorFieldValue = /^[a-zA-Z][a-zA-Z0-9_.\[\]-]{0,63}$/;
 
 function safeModelLabel(rawModel: unknown, redact: (value: string) => string): string | undefined {
   if (typeof rawModel !== 'string') return undefined;
@@ -46,12 +36,8 @@ function safeCheckCause(
   };
   if (details.paused === true) return 'automatic requests to this model are paused';
   if (details.stopReason === 'length') return 'the reply stopped at the token limit';
-  const parts: string[] = [];
-  if (details.providerIssue === 'unsupported_choice')
-    parts.push('the model does not support choice questions');
-  if (details.providerIssue === 'policy_blocked') parts.push('account policy blocked this model');
-  if (details.providerIssue === 'clear_thinking')
-    parts.push('the provider rejected clear_thinking');
+  const issue = modelCheckIssue(details.providerIssue);
+  const parts: string[] = issue ? [issue] : [];
   if (
     details.providerFields &&
     typeof details.providerFields === 'object' &&
@@ -59,13 +45,9 @@ function safeCheckCause(
   ) {
     const record = details.providerFields as Record<string, unknown>;
     const content = [email.from, email.subject, email.text].join('\n').toLowerCase();
-    for (const key of providerErrorFieldKeys) {
-      const raw = record[key];
-      if (typeof raw !== 'string') continue;
-      const value = raw.trim();
-      if (!value || !providerErrorFieldValue.test(value)) continue;
-      if (key === 'type' && value.toLowerCase() === 'error') continue;
-      if (redact(value) !== value || content.includes(value.toLowerCase())) continue;
+    for (const key of modelErrorFields) {
+      const value = modelErrorField(key, record[key]);
+      if (!value || redact(value) !== value || content.includes(value.toLowerCase())) continue;
       parts.push(`${key}: ${value}`);
     }
   }

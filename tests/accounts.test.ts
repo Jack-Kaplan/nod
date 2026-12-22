@@ -595,6 +595,7 @@ test('mail checks retain the native curator HTTP status and provider reason with
   const { createServer } = await import('node:http');
   const { createPiMemoryCurator } = await import('../src/providers/pi/memory-curator.ts');
   const canary = 'synthetic-private-provider-body';
+  let recorded: string | undefined;
   let calls = 0;
   const server = createServer(async (request, response) => {
     let text = '';
@@ -650,6 +651,9 @@ test('mail checks retain the native curator HTTP status and provider reason with
         },
       },
       read: async () => ({ type: 'endpoint', url: baseUrl, key: 'fixture-native-mail-key' }),
+      prepareRequest: async () => async (error) => {
+        recorded = error;
+      },
     }),
   });
   const failures: unknown[] = [];
@@ -667,6 +671,8 @@ test('mail checks retain the native curator HTTP status and provider reason with
     /HTTP 403.*compatible\/fixture-mail-check.*account policy blocked this model/,
   );
   assert.ok(!JSON.stringify(result).includes(canary));
+  assert.ok(recorded && !recorded.includes(canary));
+  assert.match(recorded, /HTTP 403.*account policy/i);
   assert.deepEqual(failures, [
     { event: 'mail_check_failed', code: 'mail_check_request', status: 403 },
   ]);
@@ -808,7 +814,7 @@ test('mail check HTTP 400 keeps content hidden while surfacing bounded error fie
     const message = result.contentWithheld?.message ?? '';
     assert.match(message, /HTTP 400/);
     assert.match(message, /anthropic\/claude-haiku-5-5/);
-    assert.match(message, /clear_thinking/);
+    assert.match(message, /clear_thinking_20251015/);
     assert.match(message, /type: invalid_request_error/);
   });
 
@@ -830,7 +836,7 @@ test('mail check HTTP 400 keeps content hidden while surfacing bounded error fie
                   type: 'invalid_request_error',
                   code: 'invalid_value',
                   param: 'choices',
-                  message: `Invalid input near "Your sign-in code is ${privateCode}" (${secret})`,
+                  message: `Unsupported decision parameter for choices. Invalid input near "Your sign-in code is ${privateCode}" (${secret})`,
                 },
               },
               { status: 400 },
@@ -880,6 +886,7 @@ test('mail check HTTP 400 keeps content hidden while surfacing bounded error fie
       const message = result.contentWithheld?.message ?? '';
       assert.match(message, /HTTP 400/);
       assert.match(message, expectedModel);
+      assert.match(message, /Unsupported decision parameter for choices/);
       assert.match(message, /type: invalid_request_error; code: invalid_value; param: choices/);
     });
 

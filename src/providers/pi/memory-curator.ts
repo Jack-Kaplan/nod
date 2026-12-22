@@ -14,7 +14,7 @@ import { retryAssistantCall } from '@earendil-works/pi-ai/utils/retry';
 import { createPiModelRuntime } from './models.ts';
 import { cacheInput } from './prompt-cache.ts';
 import { failedBeforeAnswer } from './fallback.ts';
-import type { ModelAccess } from '../../ports/models.ts';
+import { modelCheckIssue, type ModelAccess } from '../../ports/models.ts';
 import {
   lighterEffort,
   lightestEffort,
@@ -210,8 +210,11 @@ export function createPiMemoryCurator(options: {
             try {
               const complete = await prepare(modelId, isAutomatic);
               return async (error, status) => {
-                if (error && status === 400) return;
-                await complete(error, status);
+                if (!error) return complete(error, status);
+                if (status === 400) return;
+                const issue = modelCheckIssue(providerIssue(error));
+                const http = status ? ` (HTTP ${status})` : '';
+                await complete(`Mail check failed${http}${issue ? `: ${issue}` : ''}`, status);
               };
             } catch (error) {
               if ((error as { paused?: unknown })?.paused !== true) throw error;
