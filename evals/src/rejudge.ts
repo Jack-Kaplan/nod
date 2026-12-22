@@ -184,7 +184,9 @@ export async function rejudge(options: {
       checks,
       status:
         playFailure || checks.some((check) => check.required && !check.pass) ? 'fail' : 'pass',
-      ...(attempt.judgeSampled !== undefined ? { judgeSampled: true } : {}),
+      ...(attempt.judgeSampled !== undefined || attempt.judgeProbability !== undefined
+        ? { judgeSampled: true, judgeProbability: 1 }
+        : {}),
       judgeCostUsd: spentSince(),
     });
   }

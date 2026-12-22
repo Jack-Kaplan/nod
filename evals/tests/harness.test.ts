@@ -3877,6 +3877,7 @@ test('rejudge evaluates pending otherwise fallback checks and replaces them befo
   });
   assert.equal(rescuedRun.attempts[0].status, 'pass');
   assert.equal(rescuedRun.attempts[0].judgeSampled, true);
+  assert.equal(rescuedRun.attempts[0].judgeProbability, 1);
   assert.ok(asked.some((input) => input.includes('17% of 2,340 is 397.8')));
   assert.ok(asked.some((input) => input.includes('literal pattern miss')));
   const rescuedCalc = rescuedRun.attempts[0].checks.find(
@@ -3902,6 +3903,70 @@ test('rejudge evaluates pending otherwise fallback checks and replaces them befo
   assert.equal(rejectedDay?.pass, false);
   assert.equal(rejectedDay?.rescued, true);
   assert.equal(rejectedDay?.needsJudge, undefined);
+});
+
+test('rejudge resets judgeProbability to 1 so fully rejudged runs do not over-weight judge-only failures', async () => {
+  const attempts = Array.from({ length: 4 }, (_, index) =>
+    attempt('calendar-next-local-day', index === 0 ? 'pass' : 'unjudged', {
+      attempt: index + 1,
+      fingerprint: fingerprint('calendar-next-local-day'),
+      task: `attempt-${index + 1}`,
+      judgeSampled: index === 0,
+      judgeProbability: 0.25,
+      checks: [
+        {
+          id: 'read-the-calendar-record',
+          kind: 'check',
+          group: 'task',
+          aspect: 'process',
+          failure: 'tool',
+          required: true,
+          pass: true,
+        },
+      ],
+    }),
+  );
+
+  const llm = {
+    model: { provider: 'anthropic', name: 'claude-sonnet-5-5', apiKey: 'test' },
+    spent: () => ({ tokens: 0, costUsd: 0 }),
+    complete: async (_system: string, input: string) => {
+      const ids = [...input.matchAll(/^- ([\w-]+):/gm)].map((match) => match[1]);
+      const failJudge = input.includes('attempt-2');
+      return JSON.stringify({
+        verdicts: ids.map((id) => ({
+          id,
+          reasoning:
+            failJudge && id === 'reports-the-local-date-and-time' ? 'wrong timezone' : 'ok',
+          applicable: true,
+          pass: !(failJudge && id === 'reports-the-local-date-and-time'),
+        })),
+      });
+    },
+  } as never;
+
+  const outcome = await rejudge({
+    attempts,
+    reviews: {},
+    judge: { provider: 'anthropic', name: 'claude-sonnet-5-5', apiKey: 'test' },
+    at: Date.UTC(2026, 11, 22),
+    llm,
+  });
+
+  for (const item of outcome.attempts) {
+    assert.equal(item.judgeSampled, true);
+    assert.equal(item.judgeProbability, 1);
+  }
+  assert.deepEqual(
+    outcome.attempts.map((item) => item.status),
+    ['pass', 'fail', 'pass', 'pass'],
+  );
+
+  const estimate = estimateFailureRate(outcome.attempts);
+  assert.equal(estimate.judged, 4);
+  assert.equal(estimate.skipped, 0);
+  assert.equal(estimate.judgeOnlyFailures, 1);
+  assert.equal(estimate.estimatedFailureRate, 0.25);
 });
 
 test('adaptive judge keeps unjudged attempts out of pass rates and gates, handles otherwise/play failures, IPW priors, and scoped files', async () => {
