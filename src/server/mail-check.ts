@@ -42,18 +42,23 @@ function safeCheckCause(
     paused?: unknown;
     stopReason?: unknown;
     providerFields?: unknown;
+    providerIssue?: unknown;
   };
-  let cause: string | undefined;
-  if (details.paused === true) cause = 'automatic requests to this model are paused';
-  else if (details.stopReason === 'length') cause = 'the reply stopped at the token limit';
-  else if (
+  if (details.paused === true) return 'automatic requests to this model are paused';
+  if (details.stopReason === 'length') return 'the reply stopped at the token limit';
+  const parts: string[] = [];
+  if (details.providerIssue === 'unsupported_choice')
+    parts.push('the model does not support choice questions');
+  if (details.providerIssue === 'policy_blocked') parts.push('account policy blocked this model');
+  if (details.providerIssue === 'clear_thinking')
+    parts.push('the provider rejected clear_thinking');
+  if (
     details.providerFields &&
     typeof details.providerFields === 'object' &&
     !Array.isArray(details.providerFields)
   ) {
     const record = details.providerFields as Record<string, unknown>;
     const content = [email.from, email.subject, email.text].join('\n').toLowerCase();
-    const parts: string[] = [];
     for (const key of providerErrorFieldKeys) {
       const raw = record[key];
       if (typeof raw !== 'string') continue;
@@ -63,9 +68,9 @@ function safeCheckCause(
       if (redact(value) !== value || content.includes(value.toLowerCase())) continue;
       parts.push(`${key}: ${value}`);
     }
-    if (parts.length) cause = parts.join('; ');
   }
-  if (!cause) return undefined;
+  if (!parts.length) return undefined;
+  const cause = parts.join('; ');
   return cause.length > maxLength ? `${cause.slice(0, maxLength - 1).trimEnd()}…` : cause;
 }
 

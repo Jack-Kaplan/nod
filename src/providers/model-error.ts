@@ -33,7 +33,15 @@ const boundedErrorKeys = [
 
 const boundedErrorValue = /^[a-zA-Z][a-zA-Z0-9_.\[\]-]{0,63}$/;
 
-export function providerErrorFields(
+export function providerIssue(reason?: string) {
+  if (!reason) return undefined;
+  if (/\bdoes not support ["']?choice\b/i.test(reason)) return 'unsupported_choice';
+  if (/\baccount policy blocked this model\b/i.test(reason)) return 'policy_blocked';
+  if (/\bclear_thinking(?:_\d{8})?\b/i.test(reason)) return 'clear_thinking';
+  return undefined;
+}
+
+function providerErrorFields(
   body: unknown,
   secrets: string[] = [],
 ): Record<string, string> | undefined {
@@ -61,7 +69,7 @@ export function providerErrorFields(
         try {
           visit(JSON.parse(metadata.raw), depth + 1);
         } catch {}
-      }
+      } else visit(metadata.raw, depth + 1);
       add('error_type', metadata.error_type);
       add('provider_code', metadata.provider_code);
     }
@@ -84,6 +92,10 @@ export function extractProviderErrorFields(text: string, secrets: string[] = [])
 }
 
 export class ModelServiceError extends Error {
+  get providerIssue() {
+    return providerIssue(this.reason);
+  }
+
   constructor(
     message: string,
     readonly reason?: string,

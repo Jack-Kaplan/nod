@@ -23,7 +23,7 @@ import {
 } from '../../shared/models.ts';
 import type { MemoryCurator } from '../../ports/memory-curator.ts';
 import { agentModels, memoryModels } from '../../shared/model-defaults.ts';
-import { extractProviderErrorFields } from '../model-error.ts';
+import { extractProviderErrorFields, providerIssue } from '../model-error.ts';
 import { piUsageMetrics } from './usage.ts';
 import { capturePiModelCall, piModelTrace } from './traces.ts';
 import type { ProviderUsageEvent } from '../../ports/provider-usage.ts';
@@ -195,28 +195,40 @@ export function createPiMemoryCurator(options: {
   ) {
     const access = [resolved ?? []].flat()[0];
     if (options.resolve && !access) throw new Error('The selected model is unavailable.');
-    if (access)
+    if (access) {
       await access.prepareRequest?.(
         access.textModel?.definition.choice.id ?? access.definition.choice.id,
         automatic,
       );
-    if (access) {
-      const targetAccess =
-        task === 'access' && access.prepareRequest
-          ? {
-              ...access,
-              async prepareRequest(modelId: string, isAutomatic: boolean) {
-                const complete = await access.prepareRequest!(modelId, isAutomatic);
-                return (error?: string, status?: number) =>
-                  error && status === 400 ? Promise.resolve() : complete(error, status);
-              },
+      let paused = false;
+      let targetAccess = access;
+      if (task === 'access' && access.prepareRequest) {
+        const prepare = access.prepareRequest.bind(access);
+        targetAccess = {
+          ...access,
+          async prepareRequest(modelId, isAutomatic) {
+            try {
+              const complete = await prepare(modelId, isAutomatic);
+              return async (error, status) => {
+                if (error && status === 400) return;
+                await complete(error, status);
+              };
+            } catch (error) {
+              if ((error as { paused?: unknown })?.paused !== true) throw error;
+              paused = true;
+              throw new Error('Automatic requests to this model are paused.');
             }
-          : access;
+          },
+        };
+      }
       return {
         ...(await createPiModelRuntime(targetAccess, { automatic })),
         effort: access.effort,
         hasTextCompanion: Boolean(access.textModel),
         subscription: access.method === 'subscription',
+        get paused() {
+          return paused;
+        },
       };
     }
     const runtime =
@@ -244,6 +256,7 @@ export function createPiMemoryCurator(options: {
       hasTextCompanion: false,
       subscription: false,
       requestFacts: undefined,
+      paused: false,
     };
   }
   return {
@@ -297,8 +310,8 @@ export function createPiMemoryCurator(options: {
             loaded = undefined;
             throw error;
           }));
-      const { runtime, model, effort, hasTextCompanion, subscription, requestFacts } =
-        await current;
+      const connection = await current;
+      const { runtime, model, effort, hasTextCompanion, subscription, requestFacts } = connection;
       const sessionId = ['opencode', 'opencode-go'].includes(model.provider)
         ? crypto.randomUUID()
         : !subscription && model.api === 'openai-responses'
@@ -530,8 +543,11 @@ export function createPiMemoryCurator(options: {
           {
             movesOn: failedBeforeAnswer(reply, requestFacts?.(reply)?.requestPhase),
             providerModel: `${model.provider}/${model.id}`,
+            ...(connection.paused ? { paused: true } : {}),
             ...(reply.stopReason === 'length' ? { stopReason: 'length' } : {}),
-            ...(providerFields ? { providerFields } : {}),
+            ...(task === 'access' && reply.stopReason === 'error'
+              ? { providerFields, providerIssue: providerIssue(reply.errorMessage) }
+              : {}),
           },
           status
             ? {
