@@ -65,11 +65,13 @@ export async function boundToolOutput<
   } = defaultToolOutputLimits,
   signal?: AbortSignal,
 ): Promise<T> {
-  const content = preserveFormattingTools.has(name)
-    ? raw.content
-    : raw.content.map((part) =>
-        part.type === 'text' ? { ...part, text: compactToolText(part.text) } : part,
-      );
+  const content = raw.content.map((part) => {
+    if (part.type !== 'text') return part;
+    const clean = part.text.replaceAll('\0', '\uFFFD');
+    return preserveFormattingTools.has(name)
+      ? { ...part, text: clean }
+      : { ...part, text: compactToolText(clean) };
+  });
   const result = { ...raw, content };
   const text = result.content
     .flatMap((part) => (part.type === 'text' ? [part.text] : []))

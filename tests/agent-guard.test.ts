@@ -5830,4 +5830,23 @@ test('reading private app data taint-gates browser open/fill/type/download, fetc
   assert.match(boundedText, /workspaceFile/);
   assert.match(boundedText, /\.nod\/outputs\//);
   assert.ok(executedScripts.some((script) => script.includes('.nod/outputs')));
+
+  const shortNul = await boundToolOutput(
+    'bash',
+    { content: [{ type: 'text', text: './a\0./b\0' }] },
+    createContextOutput(fakeWorkspace as never),
+  );
+  const shortNulText = shortNul.content[0]?.type === 'text' ? shortNul.content[0].text : '';
+  assert.equal(shortNulText, './a\uFFFD./b\uFFFD');
+  assert.equal(shortNulText.includes('\0'), false);
+
+  const largeNul = await boundToolOutput(
+    'bash',
+    { content: [{ type: 'text', text: 'a\0'.repeat(60_000) }] },
+    createContextOutput(fakeWorkspace as never),
+  );
+  const largeNulText = largeNul.content[0]?.type === 'text' ? largeNul.content[0].text : '';
+  assert.equal(largeNulText.includes('\0'), false);
+  assert.equal(largeNulText.includes('\\u0000'), false);
+  assert.ok(largeNulText.includes('\uFFFD'));
 });
