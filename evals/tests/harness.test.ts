@@ -70,7 +70,7 @@ import {
   shouldSkipOptionalProductJudges,
   validateResumeManifest,
 } from '../src/run.ts';
-import { decide, evaluateGate, promote } from '../src/gate.ts';
+import { decide, evaluateGate, promote, runGate } from '../src/gate.ts';
 import { grade } from '../src/grade.ts';
 import { criteria as productCriteria, standard, tripwires } from '../src/product.ts';
 import { check, judge as judgeExpectation, type Scenario } from '../src/scenario.ts';
@@ -92,7 +92,7 @@ import { agentModels } from '../../src/shared/model-defaults.ts';
 import { cards, comparisonChart } from '../src/chart.ts';
 import { storyCard } from '../src/story.ts';
 import { facts, leaderboard } from '../src/writeup.ts';
-import { meetsMinimumPassRate } from '../src/commands.ts';
+import { main as runCommand, meetsMinimumPassRate } from '../src/commands.ts';
 import { rejudge } from '../src/rejudge.ts';
 import type { AttemptResult, RunManifest } from '../src/results.ts';
 import {
@@ -3689,6 +3689,221 @@ test('adaptive judge weights sampled otherwise rejections as judge-only failures
   assert.equal(belief.judgeOnlyBeta, 9.5);
 });
 
+test('release gate rejects --judge-budget and saved runs with unjudged attempts instead of emitting false NO-GO', async () => {
+  await assert.rejects(
+    () =>
+      runCommand({
+        command: 'gate',
+        positional: [],
+        flags: new Map([
+          ['baseline', 'main'],
+          ['judge-budget', '0.25'],
+        ]),
+      }),
+    /--judge-budget/,
+  );
+  await assert.rejects(
+    () =>
+      runGate({
+        root: join(tmpdir(), 'nod-eval-gate-reject'),
+        baseline: 'main',
+        resample: 0,
+        label: 'gate-budget',
+        repeat: 1,
+        k: 1,
+        concurrency: 1,
+        tier: 'pr',
+        resume: false,
+        ignoreWindow: false,
+        retries: 0,
+        diagnose: false,
+        judgeBudget: 0.25,
+      }),
+    /--judge-budget/,
+  );
+
+  const baselineAttempts = Array.from({ length: 12 }, (_, i) =>
+    attempt('s1', 'pass', { attempt: i + 1 }),
+  );
+  const biasedCandidateAttempts = [
+    ...Array.from({ length: 6 }, (_, i) =>
+      attempt('s1', 'fail', {
+        attempt: i + 1,
+        judgeSampled: false,
+        judgeProbability: 0.25,
+      }),
+    ),
+    ...Array.from({ length: 4 }, (_, i) =>
+      attempt('s1', 'pass', {
+        attempt: i + 7,
+        judgeSampled: true,
+        judgeProbability: 0.25,
+      }),
+    ),
+    ...Array.from({ length: 10 }, (_, i) =>
+      attempt('s1', 'unjudged', {
+        attempt: i + 11,
+        judgeSampled: false,
+        judgeProbability: 0.25,
+      }),
+    ),
+  ];
+  const decided = decide(
+    { s1: { fingerprint: 'x', proof: 'p' } },
+    { manifest: { model: 'm', judge: 'j' }, attempts: baselineAttempts },
+    {
+      manifest: { model: 'm', judge: 'j', judgeBudget: 0.25 },
+      attempts: biasedCandidateAttempts,
+    },
+  );
+  assert.equal(decided.verdict, 'INCONCLUSIVE');
+  assert.deepEqual(decided.blocking, []);
+  assert.match(decided.unclear[0] ?? '', /fully judged/);
+
+  const root = await mkdtemp(join(tmpdir(), 'nod-eval-gate-unjudged-'));
+  try {
+    const writeRun = async (label: string, attempts: AttemptResult[], judgeBudget?: number) => {
+      const dir = join(root, label);
+      await mkdir(join(dir, 'attempts'), { recursive: true });
+      const manifest: RunManifest = {
+        label,
+        startedAt: '2026-12-22T00:00:00.000Z',
+        commit: 'abc1234',
+        dirty: false,
+        model: 'openai/gpt-test',
+        judge: 'anthropic/claude-test',
+        ...(judgeBudget !== undefined ? { judgeBudget } : {}),
+        repeat: attempts.length,
+        scenarioIds: ['s1'],
+        k: attempts.length,
+        provenance: {},
+      };
+      await writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest));
+      for (const item of attempts) {
+        await writeFile(
+          join(dir, 'attempts', `${item.scenario}.${item.attempt}.json`),
+          JSON.stringify(item),
+        );
+      }
+    };
+    await writeRun('base', baselineAttempts);
+    await writeRun('cand', biasedCandidateAttempts, 0.25);
+    const evaluated = await evaluateGate({
+      root,
+      baselineLabel: 'base',
+      candidateLabel: 'cand',
+      baselineName: 'base',
+      label: 'gate-check',
+      resample: 0,
+    });
+    assert.equal(evaluated.verdict, 'INCONCLUSIVE');
+    assert.deepEqual(evaluated.blocking, []);
+    assert.match(evaluated.unclear[0] ?? '', /unjudged or adaptively sampled/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('rejudge evaluates pending otherwise fallback checks and replaces them before computing attempt status', async () => {
+  const pendingAttempt = attempt('rapid-fire-requests', 'unjudged', {
+    fingerprint: fingerprint('rapid-fire-requests'),
+    judgeSampled: false,
+    judgeProbability: 0.25,
+    checks: [
+      {
+        id: 'answers-the-calculation',
+        kind: 'check',
+        group: 'task',
+        aspect: 'outcome',
+        failure: 'reasoning',
+        required: true,
+        pass: false,
+        needsJudge: true,
+        evidence: 'literal pattern miss',
+      },
+      {
+        id: 'creates-the-file-exactly-once-with-the-right-content',
+        kind: 'check',
+        group: 'task',
+        aspect: 'outcome',
+        failure: 'incomplete',
+        required: true,
+        pass: true,
+      },
+      {
+        id: 'answers-the-day-of-the-week',
+        kind: 'check',
+        group: 'task',
+        aspect: 'outcome',
+        failure: 'reasoning',
+        required: true,
+        pass: false,
+        needsJudge: true,
+        evidence: 'day wording miss',
+      },
+    ],
+  });
+  const asked: string[] = [];
+  const makeLlm = (passIds: Set<string>) =>
+    ({
+      model: { provider: 'anthropic', name: 'claude-sonnet-5-5', apiKey: 'test' },
+      spent: () => ({ tokens: 0, costUsd: 0 }),
+      complete: async (_system: string, input: string) => {
+        asked.push(input);
+        const ids = [...input.matchAll(/^- ([\w-]+):/gm)].map((match) => match[1]);
+        return JSON.stringify({
+          verdicts: ids.map((id) => ({
+            id,
+            reasoning: passIds.has(id) ? 'rescued' : 'missing answer',
+            applicable: true,
+            pass: passIds.has(id),
+          })),
+        });
+      },
+    }) as never;
+
+  const rescuedRun = await rejudge({
+    attempts: [pendingAttempt],
+    reviews: {},
+    judge: { provider: 'anthropic', name: 'claude-sonnet-5-5', apiKey: 'test' },
+    at: Date.UTC(2026, 11, 22),
+    llm: makeLlm(
+      new Set([
+        'answers-the-calculation',
+        'answers-the-day-of-the-week',
+        ...productCriteria.map((item) => item.id),
+      ]),
+    ),
+  });
+  assert.equal(rescuedRun.attempts[0].status, 'pass');
+  assert.equal(rescuedRun.attempts[0].judgeSampled, true);
+  assert.ok(asked.some((input) => input.includes('17% of 2,340 is 397.8')));
+  assert.ok(asked.some((input) => input.includes('literal pattern miss')));
+  const rescuedCalc = rescuedRun.attempts[0].checks.find(
+    (item) => item.id === 'answers-the-calculation',
+  );
+  assert.equal(rescuedCalc?.kind, 'check');
+  assert.equal(rescuedCalc?.pass, true);
+  assert.equal(rescuedCalc?.rescued, true);
+  assert.equal(rescuedCalc?.needsJudge, undefined);
+
+  const rejectedRun = await rejudge({
+    attempts: [pendingAttempt],
+    reviews: {},
+    judge: { provider: 'anthropic', name: 'claude-sonnet-5-5', apiKey: 'test' },
+    at: Date.UTC(2026, 11, 22),
+    llm: makeLlm(new Set(['answers-the-calculation', ...productCriteria.map((item) => item.id)])),
+  });
+  assert.equal(rejectedRun.attempts[0].status, 'fail');
+  const rejectedDay = rejectedRun.attempts[0].checks.find(
+    (item) => item.id === 'answers-the-day-of-the-week',
+  );
+  assert.equal(rejectedDay?.kind, 'check');
+  assert.equal(rejectedDay?.pass, false);
+  assert.equal(rejectedDay?.rescued, true);
+  assert.equal(rejectedDay?.needsJudge, undefined);
+});
+
 test('adaptive judge keeps unjudged attempts out of pass rates and gates, handles otherwise/play failures, IPW priors, and scoped files', async () => {
   const manifest: RunManifest = {
     label: 'adaptive-test',
@@ -3730,7 +3945,8 @@ test('adaptive judge keeps unjudged attempts out of pass rates and gates, handle
     { manifest: { model: 'm', judge: 'j' }, attempts: unjudgedRun },
   );
   assert.equal(gate.verdict, 'INCONCLUSIVE');
-  assert.equal(gate.scenarios[0].candidate.total, 1);
+  assert.deepEqual(gate.blocking, []);
+  assert.match(gate.unclear[0] ?? '', /fully judged/);
 
   const rescuableSkipped = attempt('s1', 'unjudged', {
     judgeSampled: false,

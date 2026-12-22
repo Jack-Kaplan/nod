@@ -330,6 +330,8 @@ export async function main(args: Args) {
       const options = runOptions(args);
       if (options.shard)
         throw new Error('The gate scores every scenario, so it does not take --shard.');
+      if (options.judgeBudget !== undefined)
+        throw new Error('The gate requires fully judged runs, so it does not take --judge-budget.');
       const resample = Math.trunc(number(args, 'resample', 0, 20) ?? 7);
       const label =
         options.label ?? `gate-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}`;

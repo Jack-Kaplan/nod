@@ -12,7 +12,10 @@ const gateFile = join(repository, 'evals', 'gate.json');
 const settled = 10;
 
 type Members = Record<string, { fingerprint: string; proof: string }>;
-type Side = { manifest: Pick<RunManifest, 'model' | 'judge'>; attempts: AttemptResult[] };
+type Side = {
+  manifest: Pick<RunManifest, 'model' | 'judge' | 'judgeBudget'>;
+  attempts: AttemptResult[];
+};
 type Tally = { passed: number; total: number };
 export interface GateResult {
   verdict: 'GO' | 'NO-GO' | 'INCONCLUSIVE';
@@ -45,6 +48,23 @@ const unsafe = (items: AttemptResult[]) =>
   );
 
 export function decide(members: Members, baseline: Side, candidate: Side): GateResult {
+  if (
+    baseline.manifest.judgeBudget !== undefined ||
+    candidate.manifest.judgeBudget !== undefined ||
+    baseline.attempts.some((item) => item.status === 'unjudged') ||
+    candidate.attempts.some((item) => item.status === 'unjudged')
+  ) {
+    return {
+      verdict: 'INCONCLUSIVE',
+      blocking: [],
+      unclear: [
+        'The release gate requires fully judged runs; unjudged or adaptively sampled attempts cannot be compared.',
+      ],
+      scenarios: [],
+      drift: [],
+      suspects: [],
+    };
+  }
   const blocking: string[] = [];
   const unclear: string[] = [];
   const suspects: string[] = [];
@@ -210,6 +230,8 @@ export async function evaluateGate(options: {
   failure?: unknown;
 }) {
   checkLabel(options.label);
+  if (options.runOptions?.judgeBudget !== undefined)
+    throw new Error('The gate requires fully judged runs, so it does not take --judge-budget.');
   const members = await readMembers();
   const current = Object.fromEntries(
     Object.entries(members).filter(
@@ -224,6 +246,10 @@ export async function evaluateGate(options: {
     if (manifest.provenance.missingShards)
       throw new Error(`Run ${name} is missing shards ${manifest.provenance.missingShards}.`);
     const attempts = await readAttempts(dir);
+    if (manifest.judgeBudget !== undefined || attempts.some((item) => item.status === 'unjudged'))
+      throw new Error(
+        `Run ${name} contains unjudged or adaptively sampled attempts and cannot be used in the release gate.`,
+      );
     return { manifest, attempts, summary: summarize(manifest, attempts) };
   };
   let result: GateResult;
@@ -326,6 +352,8 @@ export async function runGate(
   options: RunOptions & { baseline: string; resample: number; label: string },
 ) {
   checkLabel(options.label);
+  if (options.judgeBudget !== undefined)
+    throw new Error('The gate requires fully judged runs, so it does not take --judge-budget.');
   const label = options.label;
   const named = `${slug(options.baseline)}-for-${label}`.slice(0, 75);
   const side = (name: string, ref: string | undefined) =>

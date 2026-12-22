@@ -1,6 +1,7 @@
+import { defaults } from './checks.ts';
 import { createLlm, judgeCriteria, withFallback, type Llm } from './judge.ts';
 import { reviewKey } from './review.ts';
-import { standard } from './product.ts';
+import { standard, tripwires } from './product.ts';
 import { productExpectations } from './grade.ts';
 import type { AttemptResult, CheckResult, Reviews } from './results.ts';
 import type { Expectation } from './scenario.ts';
@@ -9,14 +10,41 @@ import type { Model } from './stack.ts';
 
 type Judged = Extract<Expectation, { kind: 'judge' }>;
 
-function current(scenario: string, group: 'task' | 'product', at: number) {
+function current(
+  scenario: string,
+  group: 'task' | 'product',
+  at: number,
+  pendingFallbacks: readonly CheckResult[],
+): { sources: Judged[]; rescued: Set<string> } {
   const definition = scenarios.find((item) => item.id === scenario);
-  if (definition && group === 'product') return productExpectations(definition);
-  return definition
-    ? definition
-        .expect(definition.world({ now: () => at }))
-        .filter((item): item is Judged => item.kind === 'judge')
-    : [];
+  if (!definition) return { sources: [], rescued: new Set() };
+  if (group === 'product') return { sources: productExpectations(definition), rescued: new Set() };
+  const world = definition.world({ now: () => at });
+  const shared = definition.completion
+    ? [definition.completion(world), ...defaults.slice(1)]
+    : defaults;
+  const all = [...shared, ...tripwires, ...definition.expect(world)];
+  const sources: Judged[] = all.filter((item): item is Judged => item.kind === 'judge');
+  const rescued = new Set<string>();
+  for (const pending of pendingFallbacks) {
+    const fallback = all.find((item) => item.kind === 'check' && item.id === pending.id);
+    if (!fallback || !fallback.otherwise) {
+      throw new Error(
+        `Scenario ${scenario} does not define an otherwise criterion for pending check ${pending.id}.`,
+      );
+    }
+    rescued.add(pending.id);
+    sources.push({
+      id: pending.id,
+      group: 'task',
+      kind: 'judge',
+      required: pending.required,
+      aspect: pending.aspect,
+      failure: pending.failure,
+      criterion: `${fallback.otherwise}${pending.evidence ? ` A literal code check did not find it (${pending.evidence}); decide from what was actually said or done.` : ''}`,
+    });
+  }
+  return { sources, rescued };
 }
 
 export async function rejudge(options: {
@@ -26,6 +54,7 @@ export async function rejudge(options: {
   only?: string[];
   at: number;
   fallback?: Llm;
+  llm?: Llm;
 }) {
   for (const attempt of options.attempts) {
     if (
@@ -43,7 +72,7 @@ export async function rejudge(options: {
         `Scenario ${attempt.scenario} changed its judge evidence. Run the scenario again; rejudge cannot migrate saved ground truth.`,
       );
   }
-  const llm = withFallback(await createLlm(options.judge), options.fallback);
+  const llm = options.llm ?? withFallback(await createLlm(options.judge), options.fallback);
   const next: AttemptResult[] = [];
   let same = 0;
   let compared = 0;
@@ -57,7 +86,12 @@ export async function rejudge(options: {
       next.push(attempt);
       continue;
     }
-    const checks: CheckResult[] = attempt.checks.filter((check) => check.kind === 'check');
+    const pendingFallbacks = attempt.checks.filter(
+      (check) => check.kind === 'check' && check.needsJudge,
+    );
+    const checks: CheckResult[] = attempt.checks.filter(
+      (check) => check.kind === 'check' && !check.needsJudge,
+    );
     const spentBefore = llm.spent().costUsd;
     const spentSince = () => {
       const now = llm.spent().costUsd;
@@ -70,7 +104,7 @@ export async function rejudge(options: {
         const ranAt = stamp
           ? Date.UTC(Number(stamp[1]), Number(stamp[2]) - 1, Number(stamp[3]), 12)
           : options.at;
-        const sources = current(attempt.scenario, group, ranAt);
+        const { sources, rescued } = current(attempt.scenario, group, ranAt, pendingFallbacks);
         if (!sources.length) continue;
         const verdicts = await judgeCriteria(llm, {
           standard: group === 'product' ? standard : undefined,
@@ -82,6 +116,22 @@ export async function rejudge(options: {
         const review = options.reviews[reviewKey(attempt)];
         for (const source of sources) {
           const verdict = verdicts.find((item) => item.id === source.id)!;
+          const fallback = group === 'task' && rescued.has(source.id);
+          if (fallback) {
+            checks.push({
+              id: source.id,
+              kind: 'check',
+              rescued: true,
+              group,
+              criterion: source.criterion,
+              required: source.required,
+              aspect: source.aspect,
+              failure: source.failure,
+              pass: verdict.pass && !verdict.na,
+              evidence: verdict.reasoning,
+            });
+            continue;
+          }
           const check = attempt.checks.find(
             (item) => item.kind === 'judge' && item.group === group && item.id === source.id,
           );
@@ -128,12 +178,13 @@ export async function rejudge(options: {
     const playFailure =
       attempt.status === 'fail' &&
       attempt.error &&
-      !attempt.checks.some((check) => check.required && !check.pass);
+      !attempt.checks.some((check) => check.required && !check.pass && !check.needsJudge);
     next.push({
       ...attempt,
       checks,
       status:
         playFailure || checks.some((check) => check.required && !check.pass) ? 'fail' : 'pass',
+      ...(attempt.judgeSampled !== undefined ? { judgeSampled: true } : {}),
       judgeCostUsd: spentSince(),
     });
   }
