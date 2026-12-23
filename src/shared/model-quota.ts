@@ -3,6 +3,7 @@ import { modelProviderNames } from './models.ts';
 export interface ModelFailureSummary {
   kind:
     | 'credits_depleted'
+    | 'safety_block'
     | 'sign_in'
     | 'zero_quota'
     | 'daily_quota'
@@ -41,7 +42,14 @@ function formatRetryDelay(retryAfterMs?: number) {
   return `about ${amount} ${unit}${amount === 1 ? '' : 's'}`;
 }
 
+const safetyBlock =
+  /\bcontent[_ ]filter|\bcontent[_ ]policy|\bcyber[_ ]policy|\bcontent management policy|\bsafety[_ ](?:filter|system|polic)|\busage polic|\bstopped with: sensitive\b|\bmodel refused to complete the request\b|\b(?:flagged|blocked|declined|refused|rejected|restricted)\b.{0,160}\b(?:safety|cyber\w*|harmful|high-risk|abuse)|\b(?:safety|cyber\w*|harmful|high-risk|abuse)\b.{0,160}\b(?:flagged|blocked|declined|refused|rejected|restricted)\b/is;
+
+export const modelSafetyBlock = (text: string) => safetyBlock.test(text);
+
 export function modelFailureAdvice(text: string) {
+  if (modelSafetyBlock(text))
+    return "The model provider's safety filter stopped this request. Your message is still in the chat, so you can send it again, reword it or choose another model.";
   const quota = modelQuotaFailure(text);
   if (quota?.kind === 'credits_depleted')
     return 'This account is out of credits. Add credits with the provider or choose another connection.';
@@ -107,7 +115,8 @@ export function describeModelFailure(text: string): ModelFailureSummary | undefi
     /\b(?:HTTP\s*429|RESOURCE_EXHAUSTED|rate[_\s-]?limit|too many requests|insufficient_quota|quota\s+(?:exceeded|exhausted)|(?:exceeded|exhausted)\s+(?:your\s+)?(?:current\s+)?quota)\b/i.test(
       normalized,
     );
-  if (!quota && !isTpm && !isSignIn && !isRateLimit) return undefined;
+  const isSafety = !quota && !isTpm && !isSignIn && !isRateLimit && modelSafetyBlock(normalized);
+  if (!quota && !isTpm && !isSignIn && !isRateLimit && !isSafety) return undefined;
 
   const modelMatch = details.match(
     /(?:The model request failed:\s*)?([a-z0-9._-]+\s*\/\s*[a-z0-9._:@/-]+)\s*:/i,
@@ -132,6 +141,15 @@ export function describeModelFailure(text: string): ModelFailureSummary | undefi
   const who = provider ?? 'The model provider';
   const whose = provider ? `${provider}'s` : "The model provider's";
 
+  if (isSafety)
+    return {
+      kind: 'safety_block',
+      title: 'Stopped by a safety filter',
+      sentence: `${whose} safety filter stopped this request.`,
+      guidance:
+        'Your message is still in the chat. Try again, reword it, or choose another model. Security topics can set this off even when the request is fine.',
+      ...base,
+    };
   if (quota?.kind === 'credits_depleted') {
     return {
       kind: 'credits_depleted',
