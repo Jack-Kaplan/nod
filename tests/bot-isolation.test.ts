@@ -45,6 +45,7 @@ test(
     const plans = new Map<string, Step[]>();
     const seen = new Map<string, string[]>();
     const curated: string[] = [];
+    const answered: unknown[] = [];
     const moves: Array<{ bot: WorkspaceBot; uploads: string[] }> = [];
     const add = (message: Numbered) => ({
       op: 'add',
@@ -60,7 +61,10 @@ test(
       configured: true,
       curate: async ({ task, input }: { task: string; input: unknown }) => {
         const value = input as Record<string, any>;
-        if (task === 'remember') return { ops: [add(value.current)] };
+        if (task === 'remember') {
+          answered.push(value.answers);
+          return { ops: [add(value.current)] };
+        }
         if (task === 'skill') return { skill: value.draft };
         if (task === 'reflect') {
           curated.push(JSON.stringify(value));
@@ -198,6 +202,8 @@ test(
         assert.ok(!log.join('\n').includes('refused'), log.slice(2).join('\n'));
         sources[name] = messageId;
       }
+      assert.equal(answered.length, 3);
+      assert.match(JSON.stringify(answered[1]), /"from":"assistant","text":"[^"]*red/i);
       const schedule = (
         await pool.query("SELECT id FROM schedules WHERE owner_id=$1 AND title='Check zebra-red'", [
           ownerId,
