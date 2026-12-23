@@ -56,6 +56,7 @@ import {
 } from './thread.ts';
 import { laterSupersedingTurnSql, reactionReplySql } from './turn-chain.ts';
 import { VaultError } from './vault.ts';
+import { chatScope, sees } from './bot-isolation.ts';
 import { loopbackHost } from '../shared/loopback.ts';
 import { isMessageReaction } from '../shared/emoji.ts';
 import { accessKey, registerLocalAccess } from './access.ts';
@@ -975,6 +976,8 @@ export async function createApp(dependencies: AppDependencies = {}) {
           return { ok: false as const, code: 'not_found' as const };
       }
       const targetId = visual.data.botId;
+      const chats = await chatScope(client, ownerId, row.bot_id);
+      if (!sees(chats, targetId)) return { ok: false as const, code: 'not_found' as const };
       const prior = (
         await client.query<{ id: string; message_id: string | null }>(
           'SELECT id,message_id FROM turns WHERE owner_id=$1 AND source_id=$2',

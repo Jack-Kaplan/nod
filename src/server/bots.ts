@@ -18,6 +18,7 @@ import {
 import { pickBotClayAvatar } from '../shared/clay-avatar.ts';
 import { plainText } from '../shared/plain-text.ts';
 import type { ModelSelection } from '../shared/models.ts';
+import type { WorkspaceBot } from '../ports/computer.ts';
 import { modelSelectionInput } from './models.ts';
 import { activeThreadSql } from './history.ts';
 import { cancellationTransaction } from './db.ts';
@@ -38,6 +39,7 @@ export const botChange = z
     instructions: z.string().trim().max(botInstructionsLimit).optional(),
     avatar: botAvatarSchema.optional(),
     model: modelSelectionInput.optional(),
+    isolated: z.boolean().optional(),
   })
   .strict();
 
@@ -113,7 +115,8 @@ export function createBots(options: {
   nodModel?: () => ModelSelection | null;
   clearBrowser?: (id: string) => Promise<unknown>;
   removeSchedule?: (id: string) => Promise<unknown>;
-  retireWorkspace?: (bot: { id: string; uid: number }) => Promise<unknown>;
+  retireWorkspace?: (bot: WorkspaceBot) => Promise<unknown>;
+  isolate?: (client: PoolClient, threadId: string, bot: WorkspaceBot) => Promise<unknown>;
   offerThemes?: (id: string) => void;
   analytics?: CaptureAnalytics;
 }) {
@@ -127,6 +130,7 @@ export function createBots(options: {
       instructions: string;
       avatar: string;
       model: ModelSelection;
+      isolated: boolean;
       created_at: Date;
       status: string | null;
       question: string | null;
@@ -136,7 +140,7 @@ export function createBots(options: {
       latest_id: string | null;
       latest_at: Date | null;
     }>(
-      `SELECT b.id,b.name,b.job,b.instructions,b.avatar,b.model,b.created_at,t.status,q.text AS question,
+      `SELECT b.id,b.name,b.job,b.instructions,b.avatar,b.model,b.isolated,b.created_at,t.status,q.text AS question,
          last.role AS last_role,last.text AS last_text,last.created_at AS last_at,latest.id AS latest_id,latest.created_at AS latest_at
        FROM bots b
        LEFT JOIN LATERAL (SELECT u.id,u.status FROM turns u WHERE u.owner_id=b.owner_id AND u.bot_id=b.id
@@ -164,6 +168,7 @@ export function createBots(options: {
         instructions: row.instructions,
         avatar: row.avatar,
         model: row.model,
+        isolated: row.isolated,
         createdAt: row.created_at.toISOString(),
         status,
         question: status === 'needs_you' && row.question ? line(row.question, 400) : null,
@@ -293,17 +298,19 @@ export function createBots(options: {
   }
 
   async function update(client: PoolClient, id: string, change: BotChange) {
-    const current = await client.query(
-      'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL FOR UPDATE',
-      [id, ownerId],
-    );
-    if (!current.rowCount) throw failure('This bot was removed.', 404);
+    const current = (
+      await client.query<{ uid: number; name: string; isolated: boolean }>(
+        'SELECT uid,name,isolated FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL FOR UPDATE',
+        [id, ownerId],
+      )
+    ).rows[0];
+    if (!current) throw failure('This bot was removed.', 404);
     const name = change.name === undefined ? undefined : await freeName(client, change.name, id);
     if (change.avatar) await keepAvatar(client, change.avatar);
     if (change.model) checkModel(change.model);
     await client.query(
       `UPDATE bots SET name=COALESCE($3,name),job=COALESCE($4,job),instructions=COALESCE($5,instructions),
-         avatar=COALESCE($6,avatar),model=COALESCE($7::jsonb,model),updated_at=now()
+         avatar=COALESCE($6,avatar),model=COALESCE($7::jsonb,model),isolated=COALESCE($8,isolated),updated_at=now()
        WHERE id=$1 AND owner_id=$2`,
       [
         id,
@@ -313,8 +320,33 @@ export function createBots(options: {
         change.instructions ?? null,
         change.avatar ?? null,
         change.model ? JSON.stringify(change.model) : null,
+        change.isolated ?? null,
       ],
     );
+    if (change.isolated !== undefined && change.isolated !== current.isolated)
+      await setIsolation(client, { id, uid: current.uid, isolated: change.isolated }, current.name);
+  }
+
+  async function setIsolation(client: PoolClient, bot: WorkspaceBot, name: string) {
+    const busy = await client.query(
+      `SELECT 1 FROM turns u WHERE u.owner_id=$1 AND u.bot_id=$2
+         AND (u.status IN ('queued','running') OR ${waitingTurnSql('u')})
+       UNION ALL
+       SELECT 1 FROM tasks WHERE owner_id=$1 AND bot_id=$2 AND state='open' AND coordinator_id IS NOT NULL LIMIT 1`,
+      [ownerId, bot.id],
+    );
+    if (busy.rowCount)
+      throw failure(
+        `${name} has work in progress. Let it finish or stop it, then change isolation.`,
+        409,
+      );
+    if (bot.isolated)
+      await client.query(
+        `UPDATE tasks SET report_main=false,coordinator_id=NULL,main_message_id=NULL,main_result_id=NULL
+         WHERE owner_id=$1 AND bot_id=$2 AND main_message_id IS NOT NULL`,
+        [ownerId, bot.id],
+      );
+    await options.isolate?.(client, (await activeThread(client, ownerId)).id, bot);
   }
 
   async function remove(client: PoolClient, threadId: string, id: string, actor: 'user' | 'agent') {
@@ -359,8 +391,8 @@ export function createBots(options: {
   }
 
   async function retire() {
-    const { rows } = await pool.query<{ id: string; uid: number }>(
-      'SELECT id,uid FROM bots WHERE owner_id=$1 AND archived_at IS NOT NULL AND retired_at IS NULL',
+    const { rows } = await pool.query<WorkspaceBot>(
+      'SELECT id,uid,isolated FROM bots WHERE owner_id=$1 AND archived_at IS NOT NULL AND retired_at IS NULL',
       [ownerId],
     );
     for (const bot of rows)

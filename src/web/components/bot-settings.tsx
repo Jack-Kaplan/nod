@@ -1,4 +1,4 @@
-import { lazy, Suspense, useState, useEffect, useRef, type ReactNode } from 'react';
+import { lazy, Suspense, useId, useState, useEffect, useRef, type ReactNode } from 'react';
 import type { Task } from '../../shared/contracts';
 import { botInstructionsLimit, botNameLimit, type BotOpenSource } from '../../shared/bot-profile';
 import { defaultBotClayAvatar, parseClayAvatar } from '../../shared/clay-avatar';
@@ -20,6 +20,7 @@ import {
   Loading,
   Notice,
 } from '../ui/ui';
+import { Switch } from '../ui/check-controls';
 import { Tabs } from '../ui/tabs';
 import { PanelWork, type WorkView } from './bot-work';
 import { RemoveBotDialog } from './remove-bot-dialog';
@@ -630,6 +631,36 @@ function InstructionsDialog({ bot, onClose }: { bot: Bot; onClose(): void }) {
   );
 }
 
+function IsolatedRow({ bot }: { bot: Bot }) {
+  const [busy, setBusy] = useState(false);
+  const label = useId();
+  const description = useId();
+  return (
+    <>
+      <div className="panel-row-head panel-row-still">
+        <span id={label}>Isolated</span>
+        <Switch
+          className="panel-row-switch"
+          checked={bot.isolated}
+          disabled={busy}
+          aria-labelledby={label}
+          aria-describedby={description}
+          onCheckedChange={(isolated) => {
+            setBusy(true);
+            void changeBot(bot.id, { isolated })
+              .catch((cause) => toast(errorMessage(cause)))
+              .finally(() => setBusy(false));
+          }}
+        />
+      </div>
+      <p className="panel-row-note" id={description}>
+        Nod and other bots can’t read {bot.name}’s chat, memory or files, and {bot.name} can’t read
+        theirs. Apps and saved logins stay shared.
+      </p>
+    </>
+  );
+}
+
 function RemoveBotLink({ bot }: { bot: Bot }) {
   const [open, setOpen] = useState(false);
   return (
@@ -725,6 +756,9 @@ export function BotPanelContent({
               </div>
               <div className="panel-row">
                 <InstructionsRow key={bot.id} bot={bot} />
+              </div>
+              <div className="panel-row">
+                <IsolatedRow key={bot.id} bot={bot} />
               </div>
             </div>
             <RemoveBotLink key={bot.id} bot={bot} />

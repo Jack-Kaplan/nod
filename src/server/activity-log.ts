@@ -4,6 +4,7 @@ import type { TrustEntry, TrustSource, TrustStep } from '../shared/trust.ts';
 import { actionText, becauseText } from '../shared/trust.ts';
 import type { VaultActivityEntry } from '../shared/contracts.ts';
 import { vaultActivityTitle, vaultReasons } from '../shared/vault-activity.ts';
+import type { ChatScope } from './bot-isolation.ts';
 import { activityRange, type ActivityRange } from './ledger.ts';
 
 const sources: Record<TrustSource, string> = {
@@ -47,10 +48,12 @@ interface Span {
 type Cursor = { at: string; id: string };
 
 interface Sources {
+  scope(chat: string | null): Promise<ChatScope>;
   bounds(range: ActivityRange): Promise<Span>;
   within(
     range: ActivityRange,
     limit: number,
+    scope?: ChatScope,
   ): Promise<Span & { entries: TrustEntry[]; complete: boolean }>;
   chunk(
     span: Span,
@@ -125,12 +128,15 @@ const cell = (value: string | number | undefined) => {
 const line = (row: Array<string | number | undefined>) => `${row.map(cell).join(',')}\r\n`;
 
 export function createActivityLog(log: Sources) {
-  async function read(input: unknown, limit: number) {
+  async function read(input: unknown, limit: number, chat: string | null) {
     const range = activityRange.parse(input ?? {});
-    const requests = await log.within(range, limit);
-    const vault = range.session
-      ? { entries: [], complete: true }
-      : await log.vault(requests.start, requests.end, limit);
+    const scope = await log.scope(chat);
+    const partial = scope.isolated || scope.hidden.size > 0;
+    const requests = await log.within(range, limit, scope);
+    const vault =
+      range.session || partial
+        ? { entries: [], complete: true }
+        : await log.vault(requests.start, requests.end, limit);
     const merged = [
       ...requests.entries.map(fromRequest),
       ...vault.entries.map((entry) => fromVault(entry, requests.locale)),
@@ -141,6 +147,12 @@ export function createActivityLog(log: Sources) {
       timeZone: requests.timeZone,
       entries: entries.map((entry) => ({ ...entry, at: time(entry.at) })),
       complete: requests.complete && vault.complete && entries.length === merged.length,
+      ...(partial
+        ? {
+            leftOut:
+              'Isolated chats and Vault uses. The owner can see them in Settings > Activity.',
+          }
+        : {}),
     };
   }
 

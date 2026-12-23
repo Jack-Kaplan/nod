@@ -300,7 +300,7 @@ export async function loadConversationLanguage(
 export function createCommunication(options: {
   pool: Pool;
   ownerId: string;
-  preferences?: () => Promise<string[]>;
+  preferences?: (chat: string | null) => Promise<string[]>;
   review: ModelReview;
 }) {
   function privateLinks(value: unknown): unknown {
@@ -313,9 +313,13 @@ export function createCommunication(options: {
   }
 
   async function languageContext(threadId: string | null, turnId?: string) {
-    const rememberedPreferences = ((await options.preferences?.()) ?? []).map(languageText);
+    const remembered = async (chat: string | null) =>
+      ((await options.preferences?.(chat)) ?? []).map(languageText);
     if (!threadId)
-      return { userMessages: [] as Array<{ at: string; text: string }>, rememberedPreferences };
+      return {
+        userMessages: [] as Array<{ at: string; text: string }>,
+        rememberedPreferences: await remembered(null),
+      };
     const receipts = (
       await options.pool.query("SELECT to_regclass('chat_verification_submissions') AS name")
     ).rows[0]?.name;
@@ -332,6 +336,7 @@ export function createCommunication(options: {
         ).rows[0]
       : undefined;
     const botId = turnMeta?.bot_id ?? null;
+    const rememberedPreferences = await remembered(botId);
     const background =
       turnId && turnMeta?.background ? { turnId, sessionId: turnMeta.session_id } : undefined;
     const botParam = background ? '$5::uuid' : '$3::uuid';

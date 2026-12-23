@@ -5,7 +5,7 @@ import type { MemoryCurator } from '../ports/memory-curator.ts';
 import type { TaskSuggestions } from '../shared/onboarding.ts';
 import { refresh } from './events.ts';
 import { logFailure } from './failure-log.ts';
-import { learnableText, sensitiveTopics } from './memory-learning.ts';
+import { sharedText, sensitiveTopics } from './memory-learning.ts';
 import { unsafe } from './memory-tree.ts';
 
 const instructions = (sensitive: boolean) =>
@@ -67,18 +67,18 @@ export function createBotThemes(options: {
     if (options.signal?.aborted || !memory.enabled || (await options.limitReached())) return;
     const [recent, helpers, bot] = await Promise.all([
       pool.query<{ text: string }>(
-        `${learnableText} ORDER BY m.created_at DESC,m.id DESC LIMIT ${recentMessages}`,
+        `${sharedText} ORDER BY m.created_at DESC,m.id DESC LIMIT ${recentMessages}`,
         [ownerId],
       ),
       pool.query<{ name: string; job: string }>(
-        'SELECT name,job FROM bots WHERE owner_id=$1 AND id<>$2 AND archived_at IS NULL',
+        'SELECT name,job FROM bots WHERE owner_id=$1 AND id<>$2 AND archived_at IS NULL AND NOT isolated',
         [ownerId, botId],
       ),
       pool.query<{ name: string; thread_id: string }>(
         `SELECT b.name,m.thread_id FROM bots b
          JOIN messages m ON m.owner_id=b.owner_id AND m.bot_id=b.id
          JOIN threads t ON t.id=m.thread_id AND t.owner_id=m.owner_id AND t.archived_at IS NULL
-         WHERE b.owner_id=$1 AND b.id=$2 AND b.archived_at IS NULL
+         WHERE b.owner_id=$1 AND b.id=$2 AND b.archived_at IS NULL AND NOT b.isolated
            AND (SELECT count(*) FROM messages o WHERE o.owner_id=b.owner_id AND o.bot_id=b.id AND o.thread_id=t.id)=1`,
         [ownerId, botId],
       ),

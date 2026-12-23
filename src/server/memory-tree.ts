@@ -10,6 +10,7 @@ import {
   type MemoryView,
 } from '../shared/memory.ts';
 import { holdsCard, secretToken } from '../shared/secret-text.ts';
+import { sees, type ChatScope } from './bot-isolation.ts';
 
 export const areas = memoryAreas;
 export const maxBytes = 256 * 1024;
@@ -79,6 +80,7 @@ const skillSchema = z.object({
   history: z.array(skillVersionSchema).max(5).optional(),
   failures: z.number().int().nonnegative().optional(),
   stale: z.boolean().optional(),
+  bot: z.uuid().optional(),
 });
 const archivedSkillSchema = skillSchema.omit({ history: true }).extend({ archived: timestamp });
 
@@ -144,6 +146,7 @@ export interface Tree {
   archive: Archived[];
   skills: Skill[];
   skillArchive: ArchivedSkill[];
+  concealed?: { paths: ReadonlySet<string>; skills: ReadonlySet<string> };
 }
 
 export const emptyTree = (): Tree => ({
@@ -200,7 +203,7 @@ export const statusOf = (entry: Entry) =>
 export function freeSlug(tree: Tree, target: Area, base: string) {
   const taken = new Set(tree.entries.filter((entry) => entry.area === target).map((e) => e.slug));
   let value = base;
-  for (let n = 2; taken.has(value); n++)
+  for (let n = 2; taken.has(value) || tree.concealed?.paths.has(`${target}/${value}`); n++)
     value = `${base.slice(0, 47 - String(n).length).replace(/-+$/, '')}-${n}`;
   return value;
 }
@@ -224,6 +227,38 @@ export const areaEntries = (tree: Tree, target: Area) =>
 export function archive(tree: Tree, entry: Entry, reason: Reason, now: string, by?: string) {
   tree.entries = tree.entries.filter((item) => item !== entry);
   tree.archive = [...tree.archive, { ...entry, archived: now, reason, ...(by ? { by } : {}) }];
+}
+
+export function visibleTree(tree: Tree, scope: ChatScope): Tree {
+  const visible = (item: { bot?: string }) => sees(scope, item.bot);
+  return {
+    ...tree,
+    entries: tree.entries.filter(visible),
+    archive: tree.archive.filter(visible),
+    skills: tree.skills.filter(visible),
+    skillArchive: tree.skillArchive.filter(visible),
+  };
+}
+
+export function changeVisible<T>(tree: Tree, scope: ChatScope, change: (tree: Tree) => T): T {
+  const hidden = (item: { bot?: string }) => !sees(scope, item.bot);
+  const entries = tree.entries.filter(hidden);
+  const archive = tree.archive.filter(hidden);
+  const skills = tree.skills.filter(hidden);
+  const skillArchive = tree.skillArchive.filter(hidden);
+  Object.assign(tree, visibleTree(tree, scope), {
+    concealed: {
+      paths: new Set(entries.map(pathOf)),
+      skills: new Set(skills.map((skill) => skill.name)),
+    },
+  });
+  const result = change(tree);
+  delete tree.concealed;
+  tree.entries = [...entries, ...tree.entries];
+  tree.archive = [...archive, ...tree.archive];
+  tree.skills = [...skills, ...tree.skills];
+  tree.skillArchive = [...skillArchive, ...tree.skillArchive];
+  return result;
 }
 
 export function parse(bytes?: Uint8Array): Tree {

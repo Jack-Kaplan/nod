@@ -3,8 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ConnectedCli, Workspace } from '../../ports/computer.ts';
 import { threadIdentity } from '../../ports/thread-identity.ts';
+import { workspaceHome } from '../../ports/workspace-home.ts';
 import {
   botAccount,
+  isolatedGroup,
   pruneWorkspaceToolOutputs,
   retireWorkspaceBot,
   runWorkspaceCommand,
@@ -234,6 +236,7 @@ type CommandInput = {
   onData?(chunk: Buffer): void;
   session?: boolean;
   bot?: BotAccount;
+  locker?: boolean;
 };
 type CommandResult = { stdout: Buffer; stderr: Buffer; exitCode: number };
 
@@ -353,6 +356,82 @@ export function createCommandWorkspace(options: {
       );
     return result;
   }
+  async function step(
+    id: string,
+    script: string,
+    user: { bot?: BotAccount; locker?: boolean } = {},
+    signal?: AbortSignal,
+  ) {
+    const result = await command(id, ['/bin/sh', '-c', script], {
+      signal,
+      timeoutMs: 30_000,
+      ...user,
+    });
+    if (result.exitCode)
+      throw new Error(
+        `The bot folders could not be prepared: ${result.stderr.toString().trim() || `exit code ${result.exitCode}`}.`,
+      );
+    return result.stdout.toString();
+  }
+  async function prepareBot(thread: string, bot: BotAccount, signal?: AbortSignal) {
+    const shared = `/workspace/${thread}`;
+    const alone = `/workspace/${bot.id}`;
+    const folder = `bots/${bot.id}`;
+    const note = `team/${bot.id}.md`;
+    const root = bot.isolated ? alone : shared;
+    const path = `${root}/${folder}`;
+    const own = bot.isolated ? [folder, 'bots/.tmp'] : [folder, note];
+    const user = { bot: { id: bot.id, uid: bot.uid } };
+    const move = bot.isolated
+      ? `if [ -O ${shared}/${folder} ] && [ ! -e ${path} ]; then rm -f ${shared}/${folder}/team && mv ${shared}/${folder} ${path}; fi && if [ -O ${shared}/${note} ]; then mv ${shared}/${note} ${path}/team-note.md; fi && for p in /workspace/*/${folder} /workspace/*/${note}; do if [ -O "$p" ]; then chmod go= "$p" || exit 1; fi; done`
+      : `if [ -O ${alone}/${folder} ] && [ ! -e ${path} ]; then rm -rf ${alone}/bots/.tmp && mv ${alone}/${folder} ${path} && if [ -f ${path}/team-note.md ]; then mv ${path}/team-note.md ${shared}/${note}; fi && for p in /workspace/*/${folder} /workspace/*/${note}; do if [ -O "$p" ]; then chmod go=rX "$p" || exit 1; fi; done; fi`;
+    const finish = bot.isolated
+      ? `mkdir -p ${path}/.home ${root}/bots/.tmp && chmod 700 ${path} ${root}/bots/.tmp`
+      : `mkdir -p ${path}/.home && [ "$(stat -c %u ${path})" = "$(id -u)" ] && ln -sfn ../../team ${path}/team`;
+    const settle = async () =>
+      (
+        await step(
+          thread,
+          `cd ${root} && taken=$(for p in ${own.join(' ')}; do if [ -e "$p" ] || [ -L "$p" ]; then [ "$(stat -c %u "$p")" = "$(id -u)" ] || echo "$p"; fi; done) && if [ -n "$taken" ]; then echo "$taken"; else ${move} && ${finish}; fi`,
+          user,
+          signal,
+        )
+      )
+        .split('\n')
+        .filter((name) => own.includes(name));
+    await step(
+      thread,
+      bot.isolated
+        ? `mkdir -p ${root}/bots && chmod 755 ${root} && chmod 1777 ${root}/bots`
+        : `chmod 705 ${root} && mkdir -p ${root}/team ${root}/bots && chmod 1777 ${root}/team ${root}/bots`,
+      {},
+      signal,
+    );
+    const taken = await settle();
+    if (taken.length) {
+      await step(
+        thread,
+        `cd ${root} && for p in ${taken.join(' ')}; do mv -- "$p" "$(dirname "$p")/.taken-$(date +%s%N)-$(basename "$p")"; done`,
+        {},
+        signal,
+      );
+      if ((await settle()).length)
+        throw new Error('The bot folders could not be prepared: another user holds them.');
+    }
+    if (!bot.isolated) return;
+    await step(
+      thread,
+      `for d in /workspace/*; do if [ -O "$d" ] && [ -d "$d" ] && [ ! -d "$d/bots/\${d##*/}" ]; then chgrp ${isolatedGroup} "$d" && chmod g= "$d" || exit 1; fi; done; chgrp ${isolatedGroup} /home/node && chmod g= /home/node`,
+      { locker: true },
+      signal,
+    );
+    await step(
+      bot.id,
+      `if ls ${shared} >/dev/null 2>&1; then echo 'this workspace cannot keep an isolated bot out of shared files' >&2; exit 1; fi`,
+      { bot },
+      signal,
+    );
+  }
   const available = () => !disposed && !fence && options.available?.() !== false;
   return {
     connectedCliAvailable: Boolean(options.runConnectedCommand),
@@ -394,6 +473,16 @@ export function createCommandWorkspace(options: {
           },
         }
       : {}),
+    isolateBot: async (threadId: string, account: BotAccount, uploads: string[]) => {
+      const thread = threadIdentity(threadId);
+      const bot = botAccount(account);
+      await prepareBot(thread, bot);
+      if (bot.isolated && uploads.length)
+        await step(
+          thread,
+          `rm -f -- ${uploads.map((id) => `/workspace/${thread}/${threadIdentity(id)}-*`).join(' ')}`,
+        );
+    },
     available,
     dispose: async () => {
       disposed = true;
@@ -401,7 +490,7 @@ export function createCommandWorkspace(options: {
       lifecycle.abort();
       await Promise.allSettled([...pending]);
     },
-    async writeArtifact(id, path, bytes, signal) {
+    async writeArtifact(id, path, bytes, signal, bot) {
       threadIdentity(id);
       if (!bytes.byteLength) throw new Error('A file needs at least one byte.');
       const base = `/workspace/${id}`;
@@ -421,7 +510,7 @@ export function createCommandWorkspace(options: {
               data: Buffer.from(chunk).toString('base64'),
               done: offset + chunk.byteLength === bytes.byteLength,
             },
-            { maxBytes: 1024, signal },
+            { maxBytes: 1024, signal, bot },
           );
         }
       } catch (error) {
@@ -429,12 +518,12 @@ export function createCommandWorkspace(options: {
           id,
           artifactWriteProgram,
           { base, path: target, temporary, remove: true },
-          { maxBytes: 1024 },
+          { maxBytes: 1024, bot },
         ).catch(() => {});
         throw error;
       }
     },
-    async readArtifact(id, path, maxBytes) {
+    async readArtifact(id, path, maxBytes, _purpose, bot) {
       threadIdentity(id);
       if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
         throw new Error('The artifact size limit is invalid.');
@@ -452,7 +541,7 @@ export function createCommandWorkspace(options: {
             id,
             artifactReadProgram,
             { base, path: target, maxBytes, offset, identity },
-            { maxBytes: artifactChunk + 1024 },
+            { maxBytes: artifactChunk + 1024, bot },
           ));
         } catch (error) {
           if (error instanceof Error && error.message === artifactReadFailures.get('missing'))
@@ -485,44 +574,11 @@ export function createCommandWorkspace(options: {
       if (resolve(input.workspacePath) !== resolve(options.workspaceRoot, id))
         throw new Error('The task workspace does not match its configured root.');
       const bot = input.bot && botAccount(input.bot);
-      const root = `/workspace/${id}`;
-      const path = bot ? `${root}/bots/${bot.id}` : root;
-      const step = async (script: string, owner?: BotAccount) => {
-        const result = await command(id, ['/bin/sh', '-c', script], {
-          signal: input.signal,
-          timeoutMs: 30_000,
-          ...(owner ? { bot: owner } : {}),
-        });
-        if (result.exitCode)
-          throw new Error(
-            `The bot folders could not be prepared: ${result.stderr.toString().trim() || `exit code ${result.exitCode}`}.`,
-          );
-        return result.stdout.toString();
-      };
+      const home = workspaceHome(id, bot).id;
+      const path = bot ? `/workspace/${home}/bots/${bot.id}` : `/workspace/${id}`;
       let ready: Promise<void> | undefined;
       const prepare = () =>
-        (ready ??= (async () => {
-          const own = [`bots/${bot!.id}`, `team/${bot!.id}.md`];
-          const settle = async () =>
-            (
-              await step(
-                `cd ${root} && taken=$(for p in ${own.join(' ')}; do if [ -e "$p" ] || [ -L "$p" ]; then [ "$(stat -c %u "$p")" = "$(id -u)" ] || echo "$p"; fi; done) && if [ -n "$taken" ]; then echo "$taken"; else mkdir -p ${path}/.home && [ "$(stat -c %u ${path})" = "$(id -u)" ] && ln -sfn ../../team ${path}/team; fi`,
-                bot,
-              )
-            )
-              .split('\n')
-              .filter((name) => own.includes(name));
-          await step(
-            `chmod 755 ${root} && mkdir -p ${root}/team ${root}/bots && chmod 1777 ${root}/team ${root}/bots`,
-          );
-          const taken = await settle();
-          if (!taken.length) return;
-          await step(
-            `cd ${root} && for p in ${taken.join(' ')}; do mv -- "$p" "$(dirname "$p")/.taken-$(date +%s%N)-$(basename "$p")"; done`,
-          );
-          if ((await settle()).length)
-            throw new Error('The bot folders could not be prepared: another user holds them.');
-        })().catch((error) => {
+        (ready ??= prepareBot(id, bot!, input.signal).catch((error) => {
           ready = undefined;
           throw error;
         }));
@@ -534,7 +590,7 @@ export function createCommandWorkspace(options: {
         async exec(script, { input: stdin, signal, timeoutMs = 600_000, onData, notices } = {}) {
           if (bot) await prepare();
           const result = await command(
-            id,
+            home,
             [
               '/bin/bash',
               '--noprofile',

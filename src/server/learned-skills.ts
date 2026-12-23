@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import type { MemoryCurator } from '../ports/memory-curator.ts';
 import { skillChars, skillDescriptionChars } from '../shared/memory.ts';
@@ -231,7 +232,7 @@ export function createLearnedSkills(options: {
       write(),
     signal?: AbortSignal,
     actor: 'agent' | 'background' = 'agent',
-    chat: 'nod' | 'bot' = 'nod',
+    chat: string | null = null,
   ) {
     try {
       const result = await learning(raw, turn, commit, signal, actor, chat);
@@ -250,7 +251,7 @@ export function createLearnedSkills(options: {
     commit: <T>(write: (client?: import('pg').PoolClient) => Promise<T>) => Promise<T>,
     signal: AbortSignal | undefined,
     actor: 'agent' | 'background',
-    chat: 'nod' | 'bot',
+    chat: string | null,
   ) {
     signal?.throwIfAborted();
     const input = skillInput.parse(raw);
@@ -263,7 +264,7 @@ export function createLearnedSkills(options: {
         'That name belongs to a built-in guide. Name a learned skill after its site, app and flow, or pass overlayFor with a distinct overlay name.',
       );
     if (await addedName(input.name)) throw skillRefusal('name_taken', addedClashMessage);
-    const tree = await memory.load();
+    const tree = await memory.visible(chat);
     if (!tree.enabled)
       throw skillRefusal('memory_off', 'Memory is turned off, so skills are not saved.');
     const current = tree.skills.find((skill) => skill.name === input.name);
@@ -293,6 +294,8 @@ export function createLearnedSkills(options: {
         (fresh) => {
           if (fresh.generation !== tree.generation)
             throw new Error('Memory changed while this skill was being prepared. Save it again.');
+          if (fresh.concealed?.skills.has(input.name))
+            throw skillRefusal('name_taken', 'That skill name is taken. Choose another name.');
           const now = new Date().toISOString();
           const existing = fresh.skills.find((item) => item.name === input.name);
           if (existing?.updated !== current?.updated)
@@ -329,16 +332,17 @@ export function createLearnedSkills(options: {
             ...(history?.length ? { history } : {}),
             ...(overlayTarget ? { overlayFor: overlayTarget } : {}),
             ...((existing?.turn ?? turn) ? { turn: existing?.turn ?? turn } : {}),
+            ...(!existing && chat ? { bot: chat } : {}),
           };
           fresh.skills = [...fresh.skills.filter((item) => item !== existing), next];
           const archived = makeRoom(fresh, next);
           return { status: existing ? 'updated' : 'saved', name: next.name, archived };
         },
-        { client },
+        { client, seenBy: chat },
       );
     });
     remembered('save', actor, {
-      chat,
+      chat: chat ? 'bot' : 'nod',
       change: saved.status === 'saved' ? 'new' : 'update',
     });
     letGo(saved.archived);
@@ -347,7 +351,7 @@ export function createLearnedSkills(options: {
 
   async function read(
     name: string,
-    chat?: 'nod' | 'bot',
+    chat: string | null,
   ): Promise<{
     name: string;
     description: string;
@@ -358,18 +362,23 @@ export function createLearnedSkills(options: {
     source?: string;
     added?: true;
   }> {
-    const skill = (await memory.load()).skills.find((item) => item.name === name);
+    const kind = chat ? 'bot' : 'nod';
+    const skill = (await memory.visible(chat)).skills.find((item) => item.name === name);
     if (!skill) {
       const added = await options.added?.read(name);
       if (added) {
-        if (chat)
-          options.analytics?.({ event: 'skill_read', properties: { skill_type: 'added', chat } });
+        options.analytics?.({
+          event: 'skill_read',
+          properties: { skill_type: 'added', chat: kind },
+        });
         return added;
       }
       throw new Error('Select a skill from the skill library or the learned skills.');
     }
-    if (chat)
-      options.analytics?.({ event: 'skill_read', properties: { skill_type: 'learned', chat } });
+    options.analytics?.({
+      event: 'skill_read',
+      properties: { skill_type: 'learned', chat: kind },
+    });
     if (Date.now() - Date.parse(skill.used ?? skill.learned) > day)
       await memory
         .edit(
@@ -390,8 +399,8 @@ export function createLearnedSkills(options: {
     };
   }
 
-  async function overlayFor(builtInName: string) {
-    const overlays = (await memory.load()).skills.filter(
+  async function overlayFor(builtInName: string, chat: string | null) {
+    const overlays = (await memory.visible(chat)).skills.filter(
       (item) => item.overlayFor === builtInName && !item.stale,
     );
     if (!overlays.length) return undefined;
@@ -462,11 +471,11 @@ export function createLearnedSkills(options: {
     remembered('save', 'owner');
   }
 
-  async function index() {
+  async function index(chat: string | null) {
     const added = (await options.added?.index()) ?? [];
     const addedNames = new Set(added.map(({ name }) => name));
     return [
-      ...(await memory.load()).skills
+      ...(await memory.visible(chat)).skills
         .filter((skill) => !skill.stale && !addedNames.has(skill.name))
         .map(({ name, description, overlayFor: target }) => ({
           name,
@@ -609,8 +618,25 @@ export function createLearnedSkills(options: {
     remembered('forget', 'owner');
   }
 
+  async function assign(client: PoolClient, ownerId: string, bot: string) {
+    const tree = await memory.load();
+    const { rows } = await client.query<{ id: string }>(
+      'SELECT id FROM turns WHERE owner_id=$1 AND bot_id=$2 AND id=ANY($3::uuid[])',
+      [ownerId, bot, [...tree.skills, ...tree.skillArchive].flatMap((skill) => skill.turn ?? [])],
+    );
+    const learnedHere = new Set(rows.map((row) => row.id));
+    await memory.edit(
+      (tree) => {
+        for (const skill of [...tree.skills, ...tree.skillArchive])
+          if (skill.turn && learnedHere.has(skill.turn)) skill.bot = bot;
+      },
+      { allowDisabled: true, client },
+    );
+  }
+
   return {
     learn,
+    assign,
     read,
     overlayFor,
     recordOutcome,

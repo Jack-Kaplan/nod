@@ -6,6 +6,8 @@ import type { ProviderUsageEvent } from '../src/ports/provider-usage.ts';
 import { createLedger } from '../src/server/ledger.ts';
 import { fakeExecution, fakeWorkspace } from './runtime-fixtures.ts';
 
+const everyChat = { chat: null, isolated: false, hidden: new Set<string>() };
+
 test(
   'usage write failures preserve model outcomes and remain strict before new work',
   {
@@ -775,9 +777,9 @@ test(
           };
           await pool.query('VACUUM ANALYZE threads, messages, turns');
           const search = createHistorySearch({ pool: trackedPool, ownerId: owner });
-          const result = await search({ query: 'needlequartztoken' });
+          const result = await search({ query: 'needlequartztoken' }, everyChat);
           assert.equal(result.totalMatches, 3);
-          const multiResult = await search({ query: 'needlequartztoken marker' });
+          const multiResult = await search({ query: 'needlequartztoken marker' }, everyChat);
           assert.equal(multiResult.totalMatches, 3);
           for (const nodes of executedPlans) {
             assert.equal(

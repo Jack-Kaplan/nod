@@ -16793,7 +16793,7 @@ const memoryFixture = async (tables: string[] = []) => {
   url.searchParams.set('options', `-c search_path=${schema}`);
   const pool = new pg.Pool({ connectionString: url.href });
   await pool.query(
-    "CREATE TABLE threads (id uuid PRIMARY KEY, owner_id text NOT NULL, archived_at timestamptz); CREATE TABLE messages (id uuid PRIMARY KEY, owner_id text NOT NULL, role text NOT NULL, text text NOT NULL, turn_id uuid, thread_id uuid, suggestions jsonb, approval_answer boolean, attachments jsonb NOT NULL DEFAULT '[]', bot_id uuid, created_at timestamptz NOT NULL DEFAULT now()); CREATE TABLE turns (id uuid PRIMARY KEY, owner_id text NOT NULL, channel text, message_id uuid, withdrawn boolean NOT NULL DEFAULT false); CREATE TABLE preferences (owner_id text PRIMARY KEY, time_zone text); CREATE TABLE bots (id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), archived_at timestamptz)",
+    "CREATE TABLE threads (id uuid PRIMARY KEY, owner_id text NOT NULL, archived_at timestamptz); CREATE TABLE messages (id uuid PRIMARY KEY, owner_id text NOT NULL, role text NOT NULL, text text NOT NULL, turn_id uuid, thread_id uuid, suggestions jsonb, approval_answer boolean, attachments jsonb NOT NULL DEFAULT '[]', bot_id uuid, created_at timestamptz NOT NULL DEFAULT now()); CREATE TABLE turns (id uuid PRIMARY KEY, owner_id text NOT NULL, channel text, message_id uuid, withdrawn boolean NOT NULL DEFAULT false); CREATE TABLE preferences (owner_id text PRIMARY KEY, time_zone text); CREATE TABLE bots (id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), archived_at timestamptz,isolated boolean NOT NULL DEFAULT false)",
   );
   for (const table of tables) await pool.query(table);
   const ownerId = 'memory-fixture-owner';
@@ -16886,7 +16886,7 @@ test(
       assert.equal(await memory.note(home, penny), undefined);
       assert.equal(await memory.note(billPath, penny), bill.text);
       assert.deepEqual(
-        (await memory.find({ query: 'Iberdrola' })).map((note) => note.bot),
+        (await memory.find({ query: 'Iberdrola' }, null)).map((note) => note.bot),
         [penny],
       );
       await pool.query(
@@ -16934,7 +16934,7 @@ test(
         saved: [{ path, text: short }],
         archived: [],
       });
-      assert.equal(await memory.context(), `${path}: ${short}`);
+      assert.equal(await memory.context(null), `${path}: ${short}`);
       const invented = randomUUID();
       const asked = calls.length;
       await assert.rejects(
@@ -16947,7 +16947,7 @@ test(
       );
       assert.equal(calls.length, asked);
       const reopened = createMemoryService({ pool, ownerId, store });
-      assert.equal(((await reopened.read({ path })) as { text: string }).text, short);
+      assert.equal(((await reopened.read({ path }, null)) as { text: string }).text, short);
       const detailed = 'Make progress reports detailed from now on.';
       const correction = await post(detailed);
       await remember(
@@ -16961,7 +16961,7 @@ test(
         (await memory.view()).archive.map((entry) => [entry.path, entry.reason]),
         [[path, 'obsolete']],
       );
-      assert.equal(((await reopened.read({ path })) as { text: string }).text, detailed);
+      assert.equal(((await reopened.read({ path }, null)) as { text: string }).text, detailed);
       const repeated = await post(detailed);
       await remember([add('preferences', 'detailed-reports', detailed)], repeated);
       assert.deepEqual(
@@ -16971,7 +16971,7 @@ test(
       const tokyo = '我住在东京';
       await remember([add('about', 'home-city', tokyo)], await post(tokyo));
       assert.deepEqual(
-        (await memory.find({ query: '东京' })).map((hit) => hit.path),
+        (await memory.find({ query: '东京' }, null)).map((hit) => hit.path),
         ['about/home-city'],
       );
 
@@ -17025,7 +17025,7 @@ test(
       await store.write('memory/MEMORY.md', Buffer.from(JSON.stringify(document)), {
         expectedVersion: (await memoryObject()).version,
       });
-      assert.doesNotMatch(await memory.context(), /sk-fixture|broken/);
+      assert.doesNotMatch(await memory.context(null), /sk-fixture|broken/);
       await remember([add('about', 'chess', chess)], await post(chess));
       assert.doesNotMatch(
         Buffer.from((await memoryObject()).bytes).toString('utf8'),
@@ -17101,7 +17101,7 @@ test(
         saved: [{ path: 'preferences/idioma-espanol', text: 'Prefers replies in Spanish.' }],
         archived: [],
       });
-      const evidence = await memory.read({ path: 'preferences/idioma-espanol' });
+      const evidence = await memory.read({ path: 'preferences/idioma-espanol' }, null);
       assert.ok('sources' in evidence);
       assert.deepEqual(
         evidence.sources.map(({ id, text }) => ({ id, text })),
@@ -17346,7 +17346,7 @@ test(
           ['ana', 'inferred', 1],
         ],
       );
-      assert.deepEqual((await memory.context()).split('\n'), [
+      assert.deepEqual((await memory.context(null)).split('\n'), [
         'preferences/meeting-notes: Wants meeting notes as bullet points. (tentative)',
         "people/ana: Ana is the user's sister. (tentative)",
       ]);
@@ -17376,7 +17376,7 @@ test(
         calls[1].input.memory ?? '',
         /meeting-notes: Wants meeting notes as bullet points\. \(tentative\)/,
       );
-      assert.deepEqual((await memory.context()).split('\n'), [
+      assert.deepEqual((await memory.context(null)).split('\n'), [
         'preferences/meeting-notes: Wants meeting notes as bullet points.',
         "people/ana: Ana is the user's sister. (tentative)",
       ]);
@@ -17878,7 +17878,7 @@ test(
     const { buildFeedbackReport } = await import('../src/server/bug-report.ts');
     await f.pool.query(`
       CREATE TABLE threads(id text,owner_id text,archived_at timestamptz);
-      CREATE TABLE bots(id uuid,owner_id text,name text,job text,instructions text DEFAULT '',model jsonb,created_at timestamptz DEFAULT now(),archived_at timestamptz);
+      CREATE TABLE bots(id uuid,owner_id text,name text,job text,instructions text DEFAULT '',model jsonb,created_at timestamptz DEFAULT now(),archived_at timestamptz,isolated boolean NOT NULL DEFAULT false);
       CREATE TABLE messages(id uuid,owner_id text,turn_id uuid,role text,text text,attachments jsonb DEFAULT '[]',reply_to_message_id uuid,created_at timestamptz DEFAULT now());
       CREATE TABLE turns(id uuid,owner_id text,parent_turn_id uuid,session_id uuid,source text,channel text,status text,error text,background boolean,waiting_reason text,created_at timestamptz DEFAULT now(),started_at timestamptz,finished_at timestamptz,proactive boolean);
       CREATE TABLE turn_events(id uuid,turn_id uuid,run_id uuid,parent_run_id uuid,session_id uuid,call_id uuid,type text,summary text,created_at timestamptz DEFAULT now());
@@ -18531,7 +18531,7 @@ test(
     const { buildFeedbackReport } = await import('../src/server/bug-report.ts');
     await f.pool.query(`
       CREATE TABLE threads(id text,owner_id text,archived_at timestamptz);
-      CREATE TABLE bots(id uuid,owner_id text,name text,job text,instructions text DEFAULT '',model jsonb,created_at timestamptz DEFAULT now(),archived_at timestamptz);
+      CREATE TABLE bots(id uuid,owner_id text,name text,job text,instructions text DEFAULT '',model jsonb,created_at timestamptz DEFAULT now(),archived_at timestamptz,isolated boolean NOT NULL DEFAULT false);
       CREATE TABLE messages(id uuid,owner_id text,turn_id uuid,bot_id uuid,role text,text text,attachments jsonb DEFAULT '[]',reply_to_message_id uuid,created_at timestamptz DEFAULT now());
       CREATE TABLE turns(id uuid,owner_id text,parent_turn_id uuid,session_id uuid,bot_id uuid,source text,channel text,status text,error text,background boolean,waiting_reason text,created_at timestamptz DEFAULT now(),started_at timestamptz,finished_at timestamptz,proactive boolean);
       CREATE TABLE turn_events(id uuid,turn_id uuid,run_id uuid,parent_run_id uuid,session_id uuid,call_id uuid,type text,summary text,created_at timestamptz DEFAULT now());
@@ -19497,7 +19497,7 @@ test(
       await pool.query(`CREATE TABLE threads(id uuid PRIMARY KEY, owner_id text NOT NULL, archived_at timestamptz);
         CREATE TABLE turns(id uuid PRIMARY KEY, owner_id text NOT NULL, thread_id uuid, session_id uuid, bot_id uuid, source text,
           status text, channel text DEFAULT 'web', message_id uuid, created_at timestamptz DEFAULT now(), started_at timestamptz);
-        CREATE TABLE bots(id uuid PRIMARY KEY, owner_id text NOT NULL);
+        CREATE TABLE bots(id uuid PRIMARY KEY, owner_id text NOT NULL,isolated boolean NOT NULL DEFAULT false);
         CREATE TABLE tasks(id uuid PRIMARY KEY, owner_id text NOT NULL, session_id uuid, title text, now_text text,
           message_id uuid, created_at timestamptz DEFAULT now());
         CREATE TABLE turn_events(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), turn_id uuid, type text, summary text DEFAULT '',
@@ -19934,7 +19934,7 @@ test(
       await pool.query(`CREATE TABLE threads(id uuid PRIMARY KEY, owner_id text NOT NULL, archived_at timestamptz);
         CREATE TABLE turns(id uuid PRIMARY KEY, owner_id text NOT NULL, thread_id uuid, session_id uuid, bot_id uuid, source text,
           status text, channel text DEFAULT 'web', message_id uuid, created_at timestamptz DEFAULT now(), started_at timestamptz);
-        CREATE TABLE bots(id uuid PRIMARY KEY, owner_id text NOT NULL);
+        CREATE TABLE bots(id uuid PRIMARY KEY, owner_id text NOT NULL,isolated boolean NOT NULL DEFAULT false);
         CREATE TABLE tasks(id uuid PRIMARY KEY, owner_id text NOT NULL, session_id uuid, title text, now_text text,
           message_id uuid, created_at timestamptz DEFAULT now());
         CREATE TABLE turn_events(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), turn_id uuid, type text, summary text DEFAULT '',

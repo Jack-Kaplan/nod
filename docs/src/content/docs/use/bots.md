@@ -41,7 +41,7 @@ Bots don't assign work to each other. When a bot or Nod writes something another
 
 ## What each bot owns
 
-Each bot writes only its own things and can read everyone's, Nod's included.
+Each bot writes only its own things and can read everyone's, Nod's included, unless you [isolate it](#isolate-a-bot).
 
 | Its own   | What it holds                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -50,6 +50,22 @@ Each bot writes only its own things and can read everyone's, Nod's included.
 | Team note | A short note in the workspace's `team` folder on what you asked it, what it owns, its output files and what it found. Ask any bot "What is Penny working on?" and it checks Penny's live status and note.                                                                                                                                                                                                                  |
 
 Your apps, Vault, rules and settings are shared: bots use them with the same [approvals](/trust/approvals/) as Nod. Bots also read and follow Nod's guides and skills, and save and fix skills the same way Nod does.
+
+## Isolate a bot
+
+Turn on **Isolated** in a bot's **Settings** tab when it shouldn't share what it knows, such as a red team bot and a blue team bot. Nod and your other bots then can't read its chat, memory, learned skills, tasks, schedules, files or team note, and it can't read theirs. You still see everything: its chat, its notes in **Settings > Memory**, and its files in Artifacts.
+
+Isolation works both ways, so an isolated bot is on its own:
+
+- Nod can't give it work, change it or stop it. Write in its chat, or use its settings.
+- It can't create or change other bots, or receive drafts from them.
+- It doesn't see notes you added yourself or anything you told Nod. Tell it what it needs in its own chat.
+
+Only you can turn isolation on or off, and only while the bot has no work in progress. No bot can change it, even if you ask it to in chat.
+
+Some things stay shared: connected apps, saved logins, skills you added, your rules and settings, and on the desktop app your computer's files, apps and Chrome. A bot that can post to an app can leave a message there for another bot to read.
+
+Turning isolation on hides what the bot already has, but it can't take back what others already read, copied or saved. For a clean start, turn it on before you first write to a new bot. Turning it off shares everything again.
 
 ## Change a bot
 

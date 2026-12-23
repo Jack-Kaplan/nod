@@ -223,6 +223,11 @@ export interface WorkspaceSession {
     timeoutSeconds?: number,
   ): Promise<ConnectedCliResult>;
 }
+export interface WorkspaceBot {
+  id: string;
+  uid: number;
+  isolated?: boolean;
+}
 export interface Workspace {
   connectedCliAvailable?: boolean;
   available?(): boolean;
@@ -231,20 +236,23 @@ export interface Workspace {
     path: string,
     bytes: Uint8Array,
     signal?: AbortSignal,
+    bot?: WorkspaceBot,
   ): Promise<void>;
   readArtifact(
     threadId: string,
     path: string,
     maxBytes: number,
     purpose?: 'attachment' | 'publication',
+    bot?: WorkspaceBot,
   ): Promise<Uint8Array>;
   open(input: {
     threadId: string;
     workspacePath: string;
     signal: AbortSignal;
-    bot?: { id: string; uid: number };
+    bot?: WorkspaceBot;
   }): WorkspaceSession;
-  retireBot?(threadId: string, bot: { id: string; uid: number }): Promise<void>;
+  isolateBot?(threadId: string, bot: WorkspaceBot, uploads: string[]): Promise<void>;
+  retireBot?(threadId: string, bot: WorkspaceBot): Promise<void>;
   pruneToolOutputs?(
     maxAgeMs: number | (() => Promise<number> | number),
     options?: { signal?: AbortSignal; keep?: ReadonlySet<string> },

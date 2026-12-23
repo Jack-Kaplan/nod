@@ -23,6 +23,7 @@ import type { DecisionModel } from '../ports/decisions.ts';
 import type { SpeechProvider } from '../ports/speech.ts';
 import type { TrustAction, TrustEntry, TrustStep, TrustView } from '../shared/trust.ts';
 import { trustStepPage as stepPage } from '../shared/trust.ts';
+import { visibleChatSql, type ChatScope } from './bot-isolation.ts';
 import { becauseOf, type TrustBasis } from './trust-basis.ts';
 import { workKindSql, workOriginSql } from './turn-chain.ts';
 import { recordedAction, toolTitle } from './action-presentation.ts';
@@ -1084,6 +1085,7 @@ export function createLedger({
     start,
     end,
     limit,
+    scope,
   }: {
     before?: { at: string; id: string };
     after?: { at: string; id: string } | null;
@@ -1091,6 +1093,7 @@ export function createLedger({
     start?: Date | null;
     end?: Date | null;
     limit: number | null;
+    scope?: ChatScope;
   }) {
     const { rows } = await pool.query(
       `SELECT u.id,u.source,u.source_id,u.channel,u.status,u.error,u.created_at,
@@ -1117,7 +1120,8 @@ export function createLedger({
              'model',NULLIF(details->>'model',''),
              'billing',CASE WHEN cost_usd IS NULL AND details ? 'estimateUsd' THEN 'plan' ELSE 'api' END)) AS models
          FROM model_usage WHERE turn_id=u.id AND owner_id=$1) c ON true
-       WHERE u.owner_id=$1 AND ($2::timestamptz IS NULL OR (u.created_at,u.id)<($2,$3::uuid))
+       WHERE u.owner_id=$1 AND ${scope ? visibleChatSql('u', scope) : 'TRUE'}
+         AND ($2::timestamptz IS NULL OR (u.created_at,u.id)<($2,$3::uuid))
          AND ($4::uuid IS NULL OR u.session_id=$4)
          AND ($5::timestamptz IS NULL OR u.created_at>=$5) AND ($6::timestamptz IS NULL OR u.created_at<$6)
          AND ($8::timestamptz IS NULL OR (u.created_at,u.id)>($8,$9::uuid))
@@ -1177,8 +1181,13 @@ export function createLedger({
     return { entries, cursors };
   }
 
-  async function entries(before?: { at: string; id: string }, session?: string) {
-    const { entries: rows, cursors } = await select({ before, session, limit: pageSize + 1 });
+  async function entries(before?: { at: string; id: string }, session?: string, scope?: ChatScope) {
+    const { entries: rows, cursors } = await select({
+      before,
+      session,
+      limit: pageSize + 1,
+      scope,
+    });
     const page = rows.slice(0, pageSize);
     return {
       entries: page,
@@ -1256,13 +1265,14 @@ export function createLedger({
     };
   }
 
-  async function within(range: ActivityRange, limit: number) {
+  async function within(range: ActivityRange, limit: number, scope?: ChatScope) {
     const span = await bounds(range);
     const { entries } = await select({
       session: span.session,
       start: span.start,
       end: span.end,
       limit: limit + 1,
+      scope,
     });
     return { ...span, entries: entries.slice(0, limit), complete: entries.length <= limit };
   }
@@ -1282,7 +1292,7 @@ export function createLedger({
     return { entries, next: cursors.at(-1) ?? null };
   }
 
-  async function read(): Promise<TrustView> {
+  async function read(scope?: ChatScope): Promise<TrustView> {
     const [summary, daily, page, current, preparation] = await Promise.all([
       pool.query(
         `WITH usage_window AS (
@@ -1319,7 +1329,7 @@ export function createLedger({
          FROM model_usage WHERE owner_id=$1 AND created_at>=${monthStart} GROUP BY 1`,
         [ownerId],
       ),
-      entries(),
+      entries(undefined, undefined, scope),
       limits(),
       preparationLimit(),
     ]);

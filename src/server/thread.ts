@@ -1,3 +1,5 @@
+import { workspaceHome } from '../ports/workspace-home.ts';
+import { assertReach, chatScope } from './bot-isolation.ts';
 import { resolveMentions } from '../shared/bot-mentions.ts';
 import type { BotMention } from '../shared/contracts.ts';
 
@@ -241,11 +243,11 @@ export interface TurnRef {
 }
 
 export function turnWorkspaceDir(
-  threadId: string,
+  workspaceId: string,
   botId?: string | null,
   taskId?: string | null,
 ): string {
-  const root = botId ? `/workspace/${threadId}/bots/${botId}` : `/workspace/${threadId}`;
+  const root = botId ? `/workspace/${workspaceId}/bots/${botId}` : `/workspace/${workspaceId}`;
   return taskId ? `${root}/tasks/${taskId}` : root;
 }
 
@@ -387,14 +389,14 @@ export interface ThreadDependencies {
   computerUse?: boolean;
   chromeBrowser?: boolean;
   mcpServers?: () => Promise<NonNullable<RuntimeContext['mcpServers']>>;
-  memoryContext?: () => Promise<RuntimeContext['memory']>;
+  memoryContext?: (chat: string | null) => Promise<RuntimeContext['memory']>;
   recall?: (
     text: string,
     before: Date | undefined,
     exclude: string | null,
     bot: string | null,
   ) => Promise<NonNullable<RuntimeContext['relatedConversation']>>;
-  learnedSkills?: () => Promise<RuntimeContext['learnedSkills']>;
+  learnedSkills?: (chat: string | null) => Promise<RuntimeContext['learnedSkills']>;
   task?: (
     turn: TurnRef,
     input: unknown,
@@ -712,6 +714,7 @@ async function assertPassTarget(
   );
   if (!found.rowCount)
     throw new Error('A pass card names a bot from bots. That bot does not exist.');
+  assertReach(await chatScope(client, ownerId, chat), target);
 }
 
 export async function insertAssistantMessage(
@@ -2459,8 +2462,8 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
       [ownerId],
     ),
     dependencies.accountProfile?.().catch(() => undefined),
-    dependencies.memoryContext?.().catch(() => ''),
-    dependencies.learnedSkills?.().catch(() => undefined),
+    dependencies.memoryContext?.(turn.bot_id ?? null).catch(() => ''),
+    dependencies.learnedSkills?.(turn.bot_id ?? null).catch(() => undefined),
     turn.background
       ? dependencies.connectedApps?.()
       : dependencies.connectedApps?.().catch(() => undefined),
@@ -2486,8 +2489,15 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
       turn.background ? { turnId: turn.id, sessionId: turn.session_id } : undefined,
       turn.bot_id ?? null,
     ),
-    pool.query<{ id: string; uid: number; name: string; job: string; instructions: string }>(
-      'SELECT id,uid,name,job,instructions FROM bots WHERE owner_id=$1 AND archived_at IS NULL ORDER BY created_at,id',
+    pool.query<{
+      id: string;
+      uid: number;
+      name: string;
+      job: string;
+      instructions: string;
+      isolated: boolean;
+    }>(
+      'SELECT id,uid,name,job,instructions,isolated FROM bots WHERE owner_id=$1 AND archived_at IS NULL ORDER BY created_at,id',
       [ownerId],
     ),
     pool.query<{ title: string; status: string; createdAt: Date }>(
@@ -2502,6 +2512,13 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
   const preference = preferences.rows[0];
   const bot = team.rows.find((row) => row.id === turn.bot_id);
   if (turn.bot_id && !bot) throw turnStopped();
+  const known = team.rows
+    .filter((row) => !bot?.isolated || row === bot)
+    .map(({ id, name, job, isolated }) =>
+      isolated && id !== bot?.id
+        ? { id, name, job: '', isolated: true as const }
+        : { id, name, job },
+    );
   const related =
     !turn.background && sourceMessageId && dependencies.recall
       ? await dependencies
@@ -2572,11 +2589,11 @@ async function loadTurnContext(turn: any, dependencies: ThreadDependencies) {
       ...(mcpServers?.length ? { mcpServers } : {}),
       ...(bot ? { bot } : {}),
       mentions: source.mentions.flatMap((pin) =>
-        team.rows
+        known
           .filter((b) => b.id === pin.botId)
           .map(({ id, name, job }) => ({ id, name, job, label: pin.name })),
       ),
-      bots: team.rows.map(({ id, name, job }) => ({ id, name, job })),
+      bots: known,
     },
   };
 }
@@ -2669,6 +2686,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
   const turnId = turn.id as string;
   const fenceToken = typeof turn.fence_token === 'number' ? turn.fence_token : undefined;
   const threadId = turn.thread_id as string;
+  let home = workspaceHome(threadId);
   const ref: TurnRef = { threadId, turnId, browserId: turn.session_id, chat: turn.bot_id ?? null };
   const artifacts = dependencies.artifacts ?? localArtifacts;
   const controller = new AbortController();
@@ -2904,15 +2922,15 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     >();
     const skippedPaths = new Set<string>();
     for (const reference of references) {
-      const path = posix.resolve(`/workspace/${threadId}`, reference.path);
+      const path = posix.resolve(`/workspace/${home.id}`, reference.path);
       if (published.has(path) || stagedFiles.has(path) || skippedPaths.has(path)) continue;
       const read = dependencies.readArtifact;
       if (!read) throw new Error('Workspace file delivery is unavailable.');
       await ensureCurrent();
       try {
-        const resolved = artifacts.resolvePublication(threadId, path);
+        const resolved = artifacts.resolvePublication(home.id, path);
         const bytes = Buffer.from(
-          await read(threadId, resolved.relativePath, fileBytes, 'publication'),
+          await read(home.id, resolved.relativePath, fileBytes, 'publication'),
         );
         stagedFiles.set(path, { bytes, resolved });
       } catch (error) {
@@ -2930,7 +2948,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         const files = new Map(attachments.map((file) => [file.id, file]));
         const replacements: Array<{ start: number; end: number; artifact: Artifact }> = [];
         for (const reference of references) {
-          const path = posix.resolve(`/workspace/${threadId}`, reference.path);
+          const path = posix.resolve(`/workspace/${home.id}`, reference.path);
           if (skippedPaths.has(path)) continue;
           let artifact = created.get(path) ?? published.get(path);
           if (!artifact) {
@@ -3003,15 +3021,18 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
   };
   const shared: Artifact[] = [];
   try {
-    if (
-      (turn.source_id && (await dependencies.skipTurn?.(turn.source_id))) ||
-      (turn.bot_id &&
-        !(
-          await pool.query(
-            'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL',
+    const bot = turn.bot_id
+      ? (
+          await pool.query<{ id: string; isolated: boolean }>(
+            'SELECT id,isolated FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL',
             [turn.bot_id, ownerId],
           )
-        ).rowCount)
+        ).rows[0]
+      : undefined;
+    home = workspaceHome(threadId, bot);
+    if (
+      (turn.source_id && (await dependencies.skipTurn?.(turn.source_id))) ||
+      (turn.bot_id && !bot)
     ) {
       await current((client) => finishTurn(client, turnId, 'cancelled'));
       outcome = 'skipped';
@@ -3020,7 +3041,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     await dependencies.startTurn?.(ref);
     const taskContext = await dependencies.taskContext?.(ref);
     if (taskContext?.messageId) ref.taskMessageId = taskContext.messageId;
-    const workspaceDir = turnWorkspaceDir(threadId, turn.bot_id, taskContext?.id);
+    const workspaceDir = turnWorkspaceDir(home.id, turn.bot_id, taskContext?.id);
     ref.workspaceDir = workspaceDir;
     const resolveWorkspacePath = (path: string) =>
       path && !path.includes('\0') && !path.includes('\\')
@@ -3031,7 +3052,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
     const workspacePath = join(dataRoot, 'workspaces', threadId);
     await mkdir(workspacePath, { recursive: true });
     const workspaceReference = (path: string) =>
-      taskContext || turn.bot_id ? `/workspace/${threadId}/${path}` : path;
+      taskContext || turn.bot_id ? `/workspace/${home.id}/${path}` : path;
     const stage = async (
       id: string,
       fileName: string,
@@ -3039,9 +3060,9 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       operation?: AbortSignal,
     ) => {
       operation?.throwIfAborted();
-      const name = stagedUploadName(id, fileName);
+      const name = `${home.inbox}${stagedUploadName(id, fileName)}`;
       if (dependencies.writeArtifact)
-        await dependencies.writeArtifact(threadId, name, bytes, operation);
+        await dependencies.writeArtifact(home.id, name, bytes, operation);
       else
         await writeFile(join(workspacePath, name), bytes, {
           mode: 0o644,
@@ -3146,7 +3167,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           input: inputAttachments.some((file) => file.id === upload.id),
           path: join(workspacePath, name ?? `${upload.id}-${basename(upload.name)}`),
           mimeType: upload.mime_type,
-          ...(name ? { workspaceFile: `/workspace/${threadId}/${name}` } : {}),
+          ...(name ? { workspaceFile: `/workspace/${home.id}/${name}` } : {}),
           ...(source ? { source } : {}),
           ...(upload.artifact_group_id
             ? { version: { id: upload.artifact_group_id, version: upload.artifact_version } }
@@ -3386,7 +3407,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         (request: BrowserStep, admit?: (asks: boolean, read?: boolean) => Promise<void>) => {
           if (request.step.action !== 'upload')
             return dependencies.browserStep(ref, request, signal, admit);
-          const base = `/workspace/${threadId}`;
+          const base = `/workspace/${home.id}`;
           const targetPath = resolveWorkspacePath(request.step.path);
           if (!targetPath.startsWith(base + '/'))
             throw new Error(`Files must stay within the task workspace (${base}).`);
@@ -3571,10 +3592,10 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         const read = dependencies.readArtifact;
         if (!read) throw new Error('Workspace file delivery is unavailable.');
         const targetPath = resolveWorkspacePath(path);
-        const resolved = artifacts.resolvePublication(threadId, targetPath, name, target);
+        const resolved = artifacts.resolvePublication(home.id, targetPath, name, target);
         await ensureCurrent();
         const bytes = Buffer.from(
-          await read(threadId, resolved.relativePath, fileBytes, 'publication'),
+          await read(home.id, resolved.relativePath, fileBytes, 'publication'),
         );
         const artifact = await current(async (client) => {
           const plan = await artifacts.planArtifact(threadId, resolved, bytes, client, target);
@@ -3599,11 +3620,11 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
       readWorkspaceFile:
         dependencies.readArtifact &&
         fenced((path, maxBytes) => {
-          const base = `/workspace/${threadId}`;
+          const base = `/workspace/${home.id}`;
           const targetPath = resolveWorkspacePath(path);
           if (!targetPath.startsWith(base + '/'))
             throw new Error(`Files must stay within the task workspace (${base}).`);
-          return dependencies.readArtifact!(threadId, posix.relative(base, targetPath), maxBytes);
+          return dependencies.readArtifact!(home.id, posix.relative(base, targetPath), maxBytes);
         }),
       publishScreenshot: async (bytes, name) => {
         const fileName =

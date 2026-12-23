@@ -26,6 +26,7 @@ const inputs = [
   'src/providers/container-browser/xvfb.sh',
   'src/providers/docker/install-rtk.sh',
   'src/providers/docker/save-video.py',
+  'src/providers/docker/soffice.sh',
   'src/providers/docker/workspace-artifacts.txt',
   'src/providers/docker/workspace-network.sh',
   'src/providers/docker/workspace-video.txt',

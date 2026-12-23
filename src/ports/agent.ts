@@ -190,9 +190,16 @@ export interface RuntimeContext {
     messageId?: string | null;
   };
   tasks?: import('../shared/contracts.ts').Task[];
-  bot?: { id: string; uid: number; name: string; job: string; instructions: string };
+  bot?: {
+    id: string;
+    uid: number;
+    name: string;
+    job: string;
+    instructions: string;
+    isolated?: boolean;
+  };
   mentions?: Array<{ id: string; name: string; job: string; label: string }>;
-  bots?: Array<{ id: string; name: string; job: string }>;
+  bots?: Array<{ id: string; name: string; job: string; isolated?: true }>;
   workspacePath: string;
   signal: AbortSignal;
   attachments: Array<{

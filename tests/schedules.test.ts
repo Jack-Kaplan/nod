@@ -4049,7 +4049,8 @@ test(
       CREATE TABLE turns(id uuid PRIMARY KEY,owner_id text,message_id uuid,withdrawn boolean NOT NULL DEFAULT false);
       CREATE TABLE approvals(owner_id text,source_message_id uuid,action text);
       CREATE TABLE preferences(owner_id text,time_zone text);
-      CREATE TABLE schedules(owner_id text,title text);`);
+      CREATE TABLE schedules(owner_id text,title text);
+      CREATE TABLE bots(id uuid PRIMARY KEY,owner_id text,isolated boolean);`);
     const thread = randomUUID();
     const say = async (
       owner: string,
@@ -4201,7 +4202,7 @@ test(
       CREATE TABLE turns(id uuid PRIMARY KEY,owner_id text,message_id uuid,withdrawn boolean NOT NULL DEFAULT false);
       CREATE TABLE approvals(owner_id text,source_message_id uuid,action text);
       CREATE TABLE preferences(owner_id text,time_zone text);
-      CREATE TABLE bots(id uuid PRIMARY KEY,owner_id text,name text,job text,archived_at timestamptz);`);
+      CREATE TABLE bots(id uuid PRIMARY KEY,owner_id text,name text,job text,archived_at timestamptz,isolated boolean NOT NULL DEFAULT false);`);
     const thread = randomUUID();
     await pool.query('INSERT INTO threads VALUES($1,$2,NULL)', [thread, 'owner-a']);
     const say = async (
@@ -4393,7 +4394,7 @@ test(
       );
       CREATE UNIQUE INDEX threads_active_owner ON threads(owner_id) WHERE archived_at IS NULL;
       CREATE TABLE bots (
-        id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL, archived_at timestamptz
+        id uuid PRIMARY KEY, owner_id text NOT NULL, name text NOT NULL, archived_at timestamptz,isolated boolean NOT NULL DEFAULT false
       );
       CREATE TABLE turns (
         id uuid PRIMARY KEY, owner_id text NOT NULL, thread_id uuid NOT NULL REFERENCES threads(id),

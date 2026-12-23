@@ -65,6 +65,10 @@ For source installs, `pnpm start` uses the Docker daemon's CPU count when it is 
 
 The self-hosted server reaches Docker through a restricted proxy for its workspace and browser containers. The proxy checks the complete start request, even when the Docker client sends it in parts. It then passes the command stream through a raw connection so the HTTP time limits do not stop a long command. Its Compose configuration allows separate memory limits through `NOD_WORKSPACE_MEMORY` and `NOD_BROWSER_MEMORY`.
 
+### Isolated bots
+
+Each bot runs its commands as its own Linux user, and other bots can read its folder. An [isolated bot](/use/bots/#isolate-a-bot) gets its own root, `/workspace/<bot>`, and Nod moves its folder there with mode `0700`. It also runs in its own group, `1004`. The shared workspace folders, `/home/node`, `/tmp` and `/var/tmp` give that group no access, so Linux refuses the read whatever path the bot tries. Its temporary files go in its own folder through `TMPDIR`. Nod checks that the shared folder is closed before the bot's first command in each turn, and runs nothing if it isn't. That's why a Mac source install, where Docker doesn't enforce these permissions, can't turn isolation on. The server reads and writes an isolated bot's files as that bot's user.
+
 ## Command permission
 
 Every model-issued Bash command passes the same Trust checker as app and browser actions. The runtime supplies the exact command, its actual folder and its effective time limit, including for delegates and nested calls. It waits behind an earlier app confirmation and checks Stop and application shutdown again before dispatch. The same cancellation signal reaches the command process. A failed check or a command that needs confirmation is refused. No pending shell approval is saved. A command that is allowed still passes the current turn and owner-request checks before it runs.

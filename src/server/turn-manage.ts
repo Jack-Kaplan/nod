@@ -3,6 +3,7 @@ import type { ModelSelection } from '../shared/models.ts';
 import { untrustedBlock } from '../shared/untrusted.ts';
 import type { createActivityLog } from './activity-log.ts';
 import { turnOrigin, type createApprovals } from './approvals.ts';
+import type { ChatScope } from './bot-isolation.ts';
 import type { createChannels } from './channels.ts';
 import { refresh } from './events.ts';
 import type { registerFeedback } from './feedback.ts';
@@ -51,6 +52,7 @@ export function createTurnManage(options: {
   learning: MemoryLearningService;
   getChannels(): ChannelsService | undefined;
   activityLog: ActivityLogService;
+  scope(chat: string | null): Promise<ChatScope>;
 }) {
   const {
     ownerId,
@@ -248,7 +250,7 @@ export function createTurnManage(options: {
     }
     if (action === 'skill_read') {
       const name = String(args.name);
-      const result = await learnedSkills.read(name, turn.chat ? 'bot' : 'nod');
+      const result = await learnedSkills.read(name, turn.chat ?? null);
       let used = turnUsedSkills.get(turn.turnId);
       if (!used) {
         used = new Set();
@@ -258,7 +260,7 @@ export function createTurnManage(options: {
       return result;
     }
     if (action === 'skill_overlays') {
-      const overlays = await learnedSkills.overlayFor(String(args.name));
+      const overlays = await learnedSkills.overlayFor(String(args.name), turn.chat ?? null);
       if (overlays?.length) {
         let used = turnUsedSkills.get(turn.turnId);
         if (!used) {
@@ -283,7 +285,7 @@ export function createTurnManage(options: {
         (write) => withTurnLock(turnLock, write),
         signal,
         'agent',
-        turn.chat ? 'bot' : 'nod',
+        turn.chat ?? null,
       );
     }
     await admit?.(false);
@@ -314,7 +316,9 @@ export function createTurnManage(options: {
       return untrustedBlock(
         'usage',
         JSON.stringify(
-          Object.keys(args).length ? await activityLog.read(args, 200) : await ledger.read(),
+          Object.keys(args).length
+            ? await activityLog.read(args, 200, turn.chat ?? null)
+            : await ledger.read(await options.scope(turn.chat ?? null)),
         ),
       );
     const source = { ...provenance, turnId: turn.turnId };

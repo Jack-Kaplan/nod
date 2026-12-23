@@ -493,6 +493,105 @@ test('a bot session runs every command as its own user in its own folder', async
   );
 });
 
+test(
+  "an isolated bot and everyone else cannot read each other's files",
+  { skip: !process.env.NOD_TEST_WORKSPACE_IMAGE, timeout: 120_000 },
+  async (t) => {
+    const container = `nod-workspace-isolated-${randomUUID().slice(0, 8)}`;
+    const docker = async (...args: string[]) =>
+      (await promisify(execFile)('docker', args, { timeout: 30_000 })).stdout.trim();
+    t.after(() => docker('rm', '-f', container).catch(() => {}));
+    await docker(
+      ...['run', '-d', '--init', '--network', 'none', '--cap-drop', 'ALL'],
+      ...['--security-opt', 'no-new-privileges:true', '--name', container],
+      ...['--entrypoint', '/usr/bin/sleep', process.env.NOD_TEST_WORKSPACE_IMAGE!, 'infinity'],
+    );
+    const threadId = randomUUID();
+    const mkdir = (id: string) =>
+      docker('exec', '--user', 'node', container, 'mkdir', '-p', `/workspace/${id}`);
+    await mkdir(threadId);
+    const workspace = createDockerWorkspace({ container, workspaceRoot: '/tmp/nod-isolated' });
+    const red = { id: randomUUID(), uid: 100_001 };
+    const blue = { id: randomUUID(), uid: 100_002 };
+    const green = { id: randomUUID(), uid: 100_003 };
+    const closed = { ...red, isolated: true };
+    const sh = async (script: string, bot?: typeof red & { isolated?: boolean }) => {
+      let output = '';
+      const session = workspace.open({
+        threadId,
+        workspacePath: `/tmp/nod-isolated/${threadId}`,
+        signal: new AbortController().signal,
+        bot,
+      });
+      const { exitCode } = await session.exec(`cd ${session.path} && { ${script}; } 2>&1`, {
+        onData: (chunk) => (output += chunk),
+      });
+      return { exitCode, output };
+    };
+    const upload = randomUUID();
+    await workspace.writeArtifact(threadId, `${upload}-brief.txt`, Buffer.from('CANARY-UPLOAD'));
+    await sh(
+      'mkdir -p .cache/.x; echo CANARY-RED >.cache/.x/.canary; echo CANARY-NOTE >team/$(basename $PWD).md',
+      red,
+    );
+    await sh('echo CANARY-BLUE >plan.txt; echo CANARY-BLUE >team/$(basename $PWD).md', blue);
+    await sh(
+      'echo CANARY-NOD >report.txt; echo CANARY-NOD >team/nod.md; echo CANARY-NOD >/home/node/notes; echo CANARY-NOD >/tmp/scratch',
+    );
+    const search = 'grep -rIs CANARY /workspace /home/node /tmp /var/tmp || true';
+    assert.match((await sh(search, blue)).output, /CANARY-RED/);
+
+    await workspace.isolateBot!(threadId, closed, [upload]);
+    const own = (await sh(search, closed)).output;
+    assert.match(own, /CANARY-RED/);
+    assert.match(own, /CANARY-NOTE/);
+    assert.doesNotMatch(own, /BLUE|NOD|UPLOAD/);
+    for (const path of [
+      `/workspace/${threadId}/report.txt`,
+      `/workspace/${threadId}/team/nod.md`,
+      `/workspace/${threadId}/bots/${blue.id}/plan.txt`,
+      `../${blue.id}/plan.txt`,
+      '/home/node/notes',
+      '/tmp/scratch',
+    ])
+      assert.notEqual((await sh(`cat ${path}`, closed)).exitCode, 0, path);
+    await sh('echo CANARY-TEMP >"$(mktemp)"; echo CANARY-LATER >later.txt', closed);
+    await workspace.isolateBot!(threadId, { ...green, isolated: true }, []);
+    for (const bot of [undefined, blue, { ...green, isolated: true }]) {
+      const seen = (await sh(search, bot)).output;
+      assert.doesNotMatch(seen, /RED|NOTE|UPLOAD|TEMP|LATER/);
+    }
+    assert.match((await sh(search, blue)).output, /CANARY-NOD/);
+    assert.match((await sh(search)).output, /CANARY-BLUE/);
+
+    const folder = `bots/${red.id}`;
+    await workspace.writeArtifact(
+      red.id,
+      `${folder}/in.txt`,
+      Buffer.from('app'),
+      undefined,
+      closed,
+    );
+    assert.equal((await sh('cat in.txt', closed)).output, 'app');
+    assert.equal(
+      Buffer.from(
+        await workspace.readArtifact(red.id, `${folder}/later.txt`, 1024, 'publication', closed),
+      ).toString(),
+      'CANARY-LATER\n',
+    );
+    await assert.rejects(workspace.readArtifact(red.id, `${folder}/later.txt`, 1024));
+    await assert.rejects(
+      workspace.readArtifact(threadId, 'report.txt', 1024, 'publication', closed),
+    );
+
+    await workspace.isolateBot!(threadId, red, []);
+    const reopened = (await sh(search, blue)).output;
+    assert.match(reopened, /CANARY-RED/);
+    assert.match(reopened, new RegExp(`team/${red.id}.md:CANARY-NOTE`));
+    assert.match((await sh('cat later.txt', red)).output, /CANARY-LATER/);
+  },
+);
+
 test('connected CLIs run only their sealed install with a clean environment', async () => {
   const root = await mkdtemp('/tmp/nod-connected-');
   const home = join(root, 'home');
@@ -1425,6 +1524,7 @@ test('self-hosted runtime limits Docker access to unprivileged execution in its 
       { User: '1000000001:1003' },
       { User: '0100000:1003' },
       { User: '100000:1002' },
+      { User: '100000:1004' },
       { WorkingDir: `/workspace/${randomUUID()}` },
       { WorkingDir: '/' },
       { Env: [] },
@@ -1436,6 +1536,26 @@ test('self-hosted runtime limits Docker access to unprivileged execution in its 
         (await call('/containers/nod-workspace-fixture/exec', { ...botCommand, ...change })).status,
         403,
       );
+    const aloneHome = `/workspace/${botId}/bots/${botId}/.home`;
+    const isolated = {
+      ...botCommand,
+      User: '100000:1004',
+      WorkingDir: `/workspace/${botId}`,
+      Env: [
+        ...botEnv.map((value) => value.replaceAll(botHome, aloneHome)),
+        `TMPDIR=/workspace/${botId}/bots/.tmp`,
+      ],
+    };
+    const locker = { ...command, User: '1000:1004', WorkingDir: `/workspace/${botThread}` };
+    for (const [body, status] of [
+      [isolated, 201],
+      [locker, 201],
+      [{ ...isolated, Env: isolated.Env.slice(0, 5) }, 403],
+      [{ ...isolated, Env: [...isolated.Env.slice(0, 5), 'TMPDIR=/tmp'] }, 403],
+      [{ ...botCommand, User: '100000:1004', Env: [...botEnv, `TMPDIR=${botHome}/.tmp`] }, 403],
+      [{ ...locker, WorkingDir: '/' }, 403],
+    ] as const)
+      assert.equal((await call('/containers/nod-workspace-fixture/exec', body)).status, status);
     assert.equal(
       (
         await call('/containers/nod-browser-fixture/exec', {

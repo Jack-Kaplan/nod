@@ -67,6 +67,8 @@ type Step = {
   rejected?: boolean;
 };
 
+const everyChat = { chat: null, isolated: false, hidden: new Set<string>() };
+
 test(
   'memory keeps only the owner’s own words, silently, and moves a pasted import into notes',
   { skip: !process.env.TEST_DATABASE_URL, timeout: 120_000 },
@@ -472,9 +474,12 @@ test(
         (entry) => entry.text === punctuation,
       );
       assert.ok(punctuationNote);
-      const supported = await application.memory.read({
-        path: `preferences/${punctuationNote.slug}`,
-      });
+      const supported = await application.memory.read(
+        {
+          path: `preferences/${punctuationNote.slug}`,
+        },
+        null,
+      );
       assert.ok('sources' in supported);
       assert.deepEqual(
         supported.sources.map(({ id, text }) => ({ id, text })),
@@ -1034,7 +1039,7 @@ test('memory refuses card numbers and login links but keeps links with long nume
 
 test('memory notes keep their line breaks from every writer while other control characters stay out', async () => {
   const memory = createMemoryService({
-    pool: {} as pg.Pool,
+    pool: { query: async () => ({ rows: [] }) } as unknown as pg.Pool,
     ownerId: 'multiline-owner',
     store: memoryObjectStore(),
   });
@@ -1047,7 +1052,9 @@ test('memory notes keep their line breaks from every writer while other control 
   const tree = await memory.load();
   assert.ok(tree.entries.some((entry) => entry.text === 'Line one\nLine three'));
   assert.ok(tree.archive.some((entry) => entry.text === 'Line one\nLine two'));
-  assert.ok((await memory.context()).includes('about/line-one-line-two: Line one\n  Line three'));
+  assert.ok(
+    (await memory.context(null)).includes('about/line-one-line-two: Line one\n  Line three'),
+  );
   for (const text of ['Line one\rLine two', 'Bell\u0007', 'Escape\u001b[31m'])
     await assert.rejects(memory.add({ area: 'about', text }), text);
 
@@ -1156,7 +1163,8 @@ test('memory notes keep their line breaks from every writer while other control 
       ownerId: 'quote-owner',
       store: memoryObjectStore(),
       pool: {
-        query: async (_sql: string, values: unknown[]) => {
+        query: async (sql: string, values: unknown[]) => {
+          if (sql.includes('FROM bots WHERE')) return { rows: [] };
           assert.deepEqual(values, ['quote-owner', [ids[1]]]);
           return {
             rows: [{ id: ids[1], text: source, created_at: new Date(when), channel: 'web' }],
@@ -1174,7 +1182,7 @@ test('memory notes keep their line breaks from every writer while other control 
       ),
     );
     assert.deepEqual(result.rejected, [], said);
-    const note = await supported.read({ path: 'preferences/email-signoff' });
+    const note = await supported.read({ path: 'preferences/email-signoff' }, null);
     assert.ok('sources' in note);
     assert.deepEqual(
       note.sources.map(({ id, text }) => ({ id, text })),
@@ -1182,7 +1190,7 @@ test('memory notes keep their line breaks from every writer while other control 
     );
     assert.equal((await supported.view()).notes[0].sources[0].quote, quoted);
     source = 'A different synthetic message.';
-    const changed = await supported.read({ path: 'preferences/email-signoff' });
+    const changed = await supported.read({ path: 'preferences/email-signoff' }, null);
     assert.ok('sources' in changed);
     assert.equal(changed.sources[0].text, null);
     assert.equal((await supported.view()).notes[0].sources[0].quote, undefined);
@@ -1885,7 +1893,7 @@ test('an owner creates a skill that Nod lists and cannot overwrite', async () =>
   assert.equal(saved?.body, 'Open the billing page.\nDownload the CSV.');
   assert.equal(saved?.version, 1);
   assert.ok(saved?.edited);
-  assert.deepEqual(await skills.index(), [{ name: 'fernhill-statement-csv', description }]);
+  assert.deepEqual(await skills.index(null), [{ name: 'fernhill-statement-csv', description }]);
   await assert.rejects(
     skills.learn(
       { action: 'save', name: 'fernhill-statement-csv', description, body: 'Agent steps.' },
@@ -2212,7 +2220,7 @@ test(
     );
     const long = await added.preview({ text: text('Long flow', 'Step.\n'.repeat(3000)) });
     await added.add({ text: text('Long flow', 'Step.\n'.repeat(3000)), hash: long.hash });
-    assert.equal((await skills.read('long-flow')).body, long.body);
+    assert.equal((await skills.read('long-flow', null)).body, long.body);
     await added.forget('long-flow');
     const wordy = 'Use when I ask for a Fernway report ' + 'and its synthetic details '.repeat(30);
     const described = await added.preview({
@@ -2223,7 +2231,9 @@ test(
       text: `---\nname: Wordy flow\ndescription: ${wordy}\n---\nSteps.`,
       hash: described.hash,
     });
-    const listed = (await skills.index()).find((skill) => skill.name === 'wordy-flow')!.description;
+    const listed = (await skills.index(null)).find(
+      (skill) => skill.name === 'wordy-flow',
+    )!.description;
     assert.ok(listed.length <= 200 + ' (added skill)'.length);
     assert.match(
       listed,
@@ -2247,14 +2257,14 @@ test(
       /already exists/,
     );
     assert.deepEqual(
-      (await skills.index()).find((skill) => skill.name === 'fernway-invoice'),
+      (await skills.index(null)).find((skill) => skill.name === 'fernway-invoice'),
       {
         name: 'fernway-invoice',
         description: 'Use when I ask for a Fernway invoice. (added skill)',
       },
     );
     assert.equal(
-      (await skills.read('fernway-invoice')).body,
+      (await skills.read('fernway-invoice', null)).body,
       'Open Fernway Hosting, then Billing.',
     );
     assert.equal((await added.list())[0]?.inUse, true);
@@ -2344,8 +2354,11 @@ test(
     );
     const [changed] = await added.list();
     assert.equal(changed?.inUse, false);
-    assert.ok(!(await skills.index()).some((skill) => skill.name === 'fernway-invoice'));
-    await assert.rejects(skills.read('fernway-invoice'), /out of use until the owner confirms/);
+    assert.ok(!(await skills.index(null)).some((skill) => skill.name === 'fernway-invoice'));
+    await assert.rejects(
+      skills.read('fernway-invoice', null),
+      /out of use until the owner confirms/,
+    );
     await assert.rejects(added.confirm('fernway-invoice', { hash: preview.hash }), /changed/);
     await pool.query(
       "UPDATE added_skills SET body='Sign in at https://user:pass@billing.example/.' WHERE name='fernway-invoice'",
@@ -2728,7 +2741,7 @@ test('a full skill list archives the least used skill Nod wrote and the owner ca
     [{ name: flow(0), history: undefined }],
   );
   assert.equal((await memory.load()).skillArchive[0]?.body, 'Open the flow-00 page again.');
-  assert.ok(!(await skills.index()).some((skill) => skill.name === flow(0)));
+  assert.ok(!(await skills.index(null)).some((skill) => skill.name === flow(0)));
   assert.ok((await names()).includes('owner-flow'));
   assert.equal(events.filter((event) => event.properties.operation === 'archive').length, 1);
   assert.ok(
@@ -2877,7 +2890,7 @@ test('learned skill overlays, version history rollback, and staleness demotion w
     },
     randomUUID(),
   );
-  assert.deepEqual(await skills.overlayFor('travel'), [
+  assert.deepEqual(await skills.overlayFor('travel', null), [
     {
       name: 'my-travel-prefs',
       description: 'Use when booking flights.',
@@ -2896,20 +2909,20 @@ test('learned skill overlays, version history rollback, and staleness demotion w
     },
     randomUUID(),
   );
-  assert.equal((await skills.read('my-travel-prefs')).version, 2);
+  assert.equal((await skills.read('my-travel-prefs', null)).version, 2);
 
   await skills.restore('my-travel-prefs', 1);
-  assert.equal((await skills.read('my-travel-prefs')).body, 'Prefer nonstop flights.');
-  assert.equal((await skills.read('my-travel-prefs')).version, 3);
+  assert.equal((await skills.read('my-travel-prefs', null)).body, 'Prefer nonstop flights.');
+  assert.equal((await skills.read('my-travel-prefs', null)).version, 3);
 
   await skills.recordOutcome('my-travel-prefs', false);
-  assert.equal((await skills.overlayFor('travel'))?.length, 1);
+  assert.equal((await skills.overlayFor('travel', null))?.length, 1);
   await skills.recordOutcome('my-travel-prefs', false);
-  assert.equal(await skills.overlayFor('travel'), undefined);
-  assert.deepEqual(await skills.index(), []);
+  assert.equal(await skills.overlayFor('travel', null), undefined);
+  assert.deepEqual(await skills.index(null), []);
 
   await skills.recordOutcome('my-travel-prefs', true);
-  assert.equal((await skills.overlayFor('travel'))?.length, 1);
+  assert.equal((await skills.overlayFor('travel', null))?.length, 1);
 });
 
 test(
@@ -3125,7 +3138,7 @@ test(
     await pool.query(`CREATE TABLE threads(id uuid PRIMARY KEY,owner_id text,archived_at timestamptz);
       CREATE TABLE messages(id uuid PRIMARY KEY,owner_id text,thread_id uuid,turn_id uuid,role text,text text,hidden_at timestamptz,bot_id uuid,created_at timestamptz);
       CREATE TABLE turns(id uuid PRIMARY KEY,owner_id text,thread_id uuid,message_id uuid,prompt text,status text,source text,channel text,withdrawn boolean NOT NULL DEFAULT false,created_at timestamptz);
-      CREATE TABLE bots(id uuid PRIMARY KEY,owner_id text,name text,archived_at timestamptz);
+      CREATE TABLE bots(id uuid PRIMARY KEY,owner_id text,name text,archived_at timestamptz,isolated boolean NOT NULL DEFAULT false);
       CREATE TABLE preferences(owner_id text,time_zone text);`);
     const active = randomUUID(),
       archived = randomUUID(),
@@ -3185,7 +3198,7 @@ test(
       const found: string[] = [];
       let cursor: string | undefined;
       for (;;) {
-        const page = await search({ query: 'Maple fair cedar elm', cursor, order });
+        const page = await search({ query: 'Maple fair cedar elm', cursor, order }, everyChat);
         assert.equal(page.totalMatches, 45);
         found.push(
           ...page.messages.filter((message) => message.match).map((message) => message.id),
@@ -3198,12 +3211,15 @@ test(
       assert.equal(found.includes(hiddenId), false);
       assert.deepEqual(new Set(found), new Set(records.map((record) => record.id)));
     }
-    const wide = await search({ query: 'Maple fair', order: 'relevance' }, 40);
-    const rest = await search({
-      query: 'Maple fair',
-      order: 'relevance',
-      cursor: wide.nextCursor!,
-    });
+    const wide = await search({ query: 'Maple fair', order: 'relevance' }, everyChat, 40);
+    const rest = await search(
+      {
+        query: 'Maple fair',
+        order: 'relevance',
+        cursor: wide.nextCursor!,
+      },
+      everyChat,
+    );
     const matched = [wide, rest].map(({ messages }) =>
       messages.filter(({ match }) => match).map(({ id }) => id),
     );
@@ -3213,12 +3229,12 @@ test(
     );
     assert.equal(rest.complete, true);
     assert.equal(new Set(matched.flat()).size, 45);
-    await assert.rejects(search({ query: 'Maple', cursor: other.id }), /cursor/);
-    await assert.rejects(search({ query: 'Maple', before: old.id }), /unavailable/);
-    await assert.rejects(search({ around: other.id }), /unavailable/);
-    await assert.rejects(search({ around: old.id }), /unavailable/);
-    await assert.rejects(search({ around: hiddenId }), /unavailable/);
-    const datePage = await search({ from: '2026-01-01', to: '2026-01-01' });
+    await assert.rejects(search({ query: 'Maple', cursor: other.id }, everyChat), /cursor/);
+    await assert.rejects(search({ query: 'Maple', before: old.id }, everyChat), /unavailable/);
+    await assert.rejects(search({ around: other.id }, everyChat), /unavailable/);
+    await assert.rejects(search({ around: old.id }, everyChat), /unavailable/);
+    await assert.rejects(search({ around: hiddenId }, everyChat), /unavailable/);
+    const datePage = await search({ from: '2026-01-01', to: '2026-01-01' }, everyChat);
     assert.equal(datePage.totalMatches, 45);
     const scoped = Array.from({ length: 10 }, (_, index) => ({
       id: randomUUID(),
@@ -3231,12 +3247,15 @@ test(
         [record.id, 'owner-a', active, 'user', record.text, record.at],
       );
     for (const before of [undefined, scoped[9].id]) {
-      const ranked = await search({
-        query: 'quartz cedar elm',
-        from: '2026-01-02',
-        to: '2026-01-02',
-        before,
-      });
+      const ranked = await search(
+        {
+          query: 'quartz cedar elm',
+          from: '2026-01-02',
+          to: '2026-01-02',
+          before,
+        },
+        everyChat,
+      );
       assert.equal(ranked.messages.find((message) => message.match)?.id, scoped[0].id);
     }
     const store = memoryObjectStore();
@@ -3250,7 +3269,7 @@ test(
       }),
     );
     await store.write('memory/MEMORY.md', render(tree), { expectedVersion: null });
-    const read = await memory.read({ path: 'about/maple' });
+    const read = await memory.read({ path: 'about/maple' }, null);
     assert.ok('sources' in read);
     assert.deepEqual(
       read.sources.map((source) => source.text),
@@ -3288,7 +3307,7 @@ test(
         .find((note) => note.path === 'about/amber')!
         .sources[0].text!.includes(privateDetail),
     );
-    const narrow = await memory.read({ path: 'about/amber' });
+    const narrow = await memory.read({ path: 'about/amber' }, null);
     assert.ok('sources' in narrow);
     assert.equal(narrow.sources[0].text, 'Prefers amber light.');
     const recall = createMemoryRecall({
@@ -3331,7 +3350,7 @@ test(
       'The source was changed.',
       old.id,
     ]);
-    const changed = await memory.read({ path: 'about/amber' });
+    const changed = await memory.read({ path: 'about/amber' }, null);
     assert.ok('sources' in changed);
     assert.equal(changed.sources[0].text, null);
     const earlier = [
@@ -4517,6 +4536,7 @@ test('memory v2 personalization excludes assistant messages from update_check se
   const recall = createMemoryRecall({
     pool: {
       async query(sql: string) {
+        if (sql.includes('FROM bots WHERE')) return { rows: [] };
         if (sql.includes('COUNT(*)')) return { rows: [{ total: 2 }] };
         return {
           rows: [

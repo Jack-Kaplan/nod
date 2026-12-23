@@ -14449,6 +14449,7 @@ test(
         },
       });
       const activity = createActivityLog({
+        scope: async (chat) => ({ chat, isolated: false, hidden: new Set<string>() }),
         bounds: ledger.bounds,
         within: ledger.within,
         chunk: ledger.chunk,
@@ -14884,7 +14885,7 @@ test(
             row[11] === row[8]!.replace('page', 'output'),
         ),
       );
-      assert.deepEqual((await activity.read({ from: '2000-01-01' }, 200)).entries, []);
+      assert.deepEqual((await activity.read({ from: '2000-01-01' }, 200, null)).entries, []);
       const tied = Array.from({ length: 31 }, () => randomUUID());
       await pool.query(
         `INSERT INTO turns(id,owner_id,source,prompt,thread_id,session_id,created_at)

@@ -39,8 +39,7 @@ export function createProcedureCurator(options: {
 
   async function inspectTask(taskId: string) {
     if (!curator.configured) return;
-    const tree = await memory.load();
-    if (!tree.enabled) return;
+    if (!(await memory.enabled())) return;
     const task = (
       await pool.query<{
         id: string;
@@ -61,6 +60,7 @@ export function createProcedureCurator(options: {
       )
     ).rows[0];
     if (!task || !task.turn_id) return;
+    const tree = await memory.visible(task.bot_id);
     const steps = (
       await pool.query<{ summary: string }>(
         `SELECT e.summary FROM turn_events e JOIN turns u ON u.id=e.turn_id
@@ -108,10 +108,12 @@ export function createProcedureCurator(options: {
             ownerMessages,
             steps,
             result: redact(task.result.slice(0, 800)),
-            existingSkills: (await learnedSkills.index()).map(({ name, description }) => ({
-              name,
-              description,
-            })),
+            existingSkills: (await learnedSkills.index(task.bot_id)).map(
+              ({ name, description }) => ({
+                name,
+                description,
+              }),
+            ),
             usedSkills: tree.skills
               .filter((skill) => !skill.edited && matchesEvent(skill.name, read))
               .map(({ name, description, body }) => ({ name, description, body })),
@@ -124,7 +126,7 @@ export function createProcedureCurator(options: {
     if (!reply.success || !reply.data.skill) return;
     const candidate = reply.data.skill;
     if (
-      (await memory.load()).skills.some((skill) => skill.name === candidate.name) &&
+      (await memory.visible(task.bot_id)).skills.some((skill) => skill.name === candidate.name) &&
       (!matchesEvent(candidate.name, read) || matchesEvent(candidate.name, changed))
     )
       return;
@@ -143,7 +145,7 @@ export function createProcedureCurator(options: {
         undefined,
         undefined,
         'background',
-        task.bot_id ? 'bot' : 'nod',
+        task.bot_id,
       )
       .catch((error) => logFailure('procedure_curate_save_failed', error, { taskId }));
   }

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Pool } from 'pg';
 import { ownerTimeZoneSql } from './preferences.ts';
+import { visibleChatSql, type ChatScope } from './bot-isolation.ts';
 import { withdrawnSql } from './turn-chain.ts';
 export function activeThreadSql(alias = 'm') {
   return `${alias}.thread_id=(SELECT th.id FROM threads th WHERE th.owner_id=${alias}.owner_id AND th.archived_at IS NULL)`;
@@ -51,15 +52,16 @@ export function createHistorySearch({
 }) {
   const kept = (alias: string) =>
     standing ? ` AND NOT (${alias}.role='user' AND ${withdrawnSql(alias)})` : '';
-  return async function search(raw: unknown, size = 20) {
+  return async function search(raw: unknown, chats: ChatScope, size = 20) {
+    const visible = (alias: string) => visibleChatSql(alias, chats);
     const { query, before, cursor, from, to, around, order } = inputSchema.parse(raw);
     if (around) {
       const { rows } = await pool.query<HistoryMessage>(
         `WITH target AS (
-           SELECT m.created_at,m.id,m.bot_id FROM messages m WHERE m.id=$2 AND m.owner_id=$1 AND m.hidden_at IS NULL AND ${activeThreadSql('m')}
+           SELECT m.created_at,m.id,m.bot_id FROM messages m WHERE m.id=$2 AND m.owner_id=$1 AND m.hidden_at IS NULL AND ${activeThreadSql('m')} AND ${visible('m')}
            UNION ALL
            (SELECT m.created_at,m.id,m.bot_id FROM turns u JOIN messages m ON m.turn_id=u.id AND m.owner_id=u.owner_id AND m.thread_id=u.thread_id
-            WHERE u.id=$2 AND u.owner_id=$1 AND ${activeThreadSql('u')} AND m.hidden_at IS NULL
+            WHERE u.id=$2 AND u.owner_id=$1 AND ${activeThreadSql('u')} AND m.hidden_at IS NULL AND ${visible('m')}
             ORDER BY m.created_at,m.id LIMIT 1)),
          hit AS (SELECT created_at,id,bot_id FROM target LIMIT 1),
          nearby AS (
@@ -78,8 +80,8 @@ export function createHistorySearch({
     const boundary = before
       ? (
           await pool.query<{ at: Date }>(
-            `SELECT m.created_at AS at FROM messages m WHERE m.id=$2 AND m.owner_id=$1 AND m.hidden_at IS NULL AND ${activeThreadSql('m')}
-           UNION ALL SELECT u.created_at FROM turns u WHERE u.id=$2 AND u.owner_id=$1 AND ${activeThreadSql('u')} LIMIT 1`,
+            `SELECT m.created_at AS at FROM messages m WHERE m.id=$2 AND m.owner_id=$1 AND m.hidden_at IS NULL AND ${activeThreadSql('m')} AND ${visible('m')}
+           UNION ALL SELECT u.created_at FROM turns u WHERE u.id=$2 AND u.owner_id=$1 AND ${activeThreadSql('u')} AND ${visible('u')} LIMIT 1`,
             [ownerId, before],
           )
         ).rows[0]
@@ -94,7 +96,7 @@ export function createHistorySearch({
       const created = timestamp
         ? `${alias}.created_at`
         : `(${alias}.created_at AT TIME ZONE terms.zone)::date`;
-      return `${alias}.owner_id=$1 AND ${alias}.thread_id=terms.thread_id
+      return `${alias}.owner_id=$1 AND ${alias}.thread_id=terms.thread_id AND ${visible(alias)}
         AND ($3::timestamptz IS NULL OR (${alias}.created_at,${alias}.id)<($3,$4::uuid))
         AND ($5::${type} IS NULL OR ${created}>=$5)
         AND ($6::${type} IS NULL OR ${created}<=$6)`;

@@ -5,8 +5,9 @@ import {
   type SpawnOptionsWithoutStdio,
 } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 import { serviceEnvironment } from '../process.ts';
-import type { ConnectedCli } from '../../ports/computer.ts';
+import type { ConnectedCli, WorkspaceBot } from '../../ports/computer.ts';
 import { botIdentity, threadIdentity } from '../../ports/thread-identity.ts';
 import {
   appEnvironmentNamePattern,
@@ -75,25 +76,24 @@ export const connectedUser = (cli: ConnectedCli) =>
   20_000 + (createHash('sha256').update(cli.id).digest().readUInt32BE() % 40_000);
 
 const botGroup = 1003;
+export const isolatedGroup = 1004;
 
-export interface BotAccount {
-  id: string;
-  uid: number;
-}
+export type BotAccount = WorkspaceBot;
 
 export function botAccount(bot: BotAccount): BotAccount {
   if (!Number.isInteger(bot.uid) || bot.uid < 100_000 || bot.uid > 1_000_000_000)
     throw new Error('Invalid bot user.');
-  return { id: botIdentity(bot.id), uid: bot.uid };
+  return { id: botIdentity(bot.id), uid: bot.uid, ...(bot.isolated ? { isolated: true } : {}) };
 }
 
-function botEnvironment(home: string) {
+function botEnvironment(home: string, isolated = false) {
   return [
     `HOME=${home}`,
     `NPM_CONFIG_PREFIX=${home}/.local`,
     `PIPX_HOME=${home}/.local/pipx`,
     `PIPX_BIN_DIR=${home}/.local/bin`,
     `PATH=${home}/.local/bin:/opt/nod-artifacts/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`,
+    ...(isolated ? [`TMPDIR=${posix.dirname(posix.dirname(home))}/.tmp`] : []),
   ].flatMap((value) => ['--env', value]);
 }
 
@@ -357,6 +357,7 @@ function launcher(options: {
   threadId: string;
   cli?: ConnectedCli;
   bot?: BotAccount;
+  locker?: boolean;
   spawn?: WorkspaceCommandLauncher;
 }) {
   if (!/^nod-workspace(?:-[a-zA-Z0-9_-]+)?$/.test(options.container))
@@ -373,9 +374,11 @@ function launcher(options: {
         options.cli
           ? `${connectedUser(options.cli)}:1002`
           : bot
-            ? `${bot.uid}:${botGroup}`
-            : 'node',
-        ...(bot ? botEnvironment(`/workspace/${id}/bots/${bot.id}/.home`) : []),
+            ? `${bot.uid}:${bot.isolated ? isolatedGroup : botGroup}`
+            : options.locker
+              ? `1000:${isolatedGroup}`
+              : 'node',
+        ...(bot ? botEnvironment(`/workspace/${id}/bots/${bot.id}/.home`, bot.isolated) : []),
         '--workdir',
         workdir,
         options.container,
@@ -411,6 +414,7 @@ export async function runWorkspaceCommand(options: {
   environment?: Record<string, string>;
   cli?: ConnectedCli;
   bot?: BotAccount;
+  locker?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
   maxBytes?: number;
@@ -420,14 +424,16 @@ export async function runWorkspaceCommand(options: {
   transportGraceMs?: number;
 }): Promise<{ stdout: Buffer; stderr: Buffer; exitCode: number }> {
   const launch = launcher(options);
+  const workspace = `/workspace/${threadIdentity(options.threadId)}`;
   try {
     return await runSupervisedCommand({
       ...options,
-      launch: launch(options.cli ? '/var/tmp' : `/workspace/${threadIdentity(options.threadId)}`),
+      launch: launch(options.cli ? '/var/tmp' : workspace),
     });
   } catch (error) {
     if (error instanceof WorkspaceCommandError && error.uncertain)
-      error.stop = (signal) => stopUser(launch('/var/tmp'), signal);
+      error.stop = (signal) =>
+        stopUser(launch(options.bot?.isolated ? workspace : '/var/tmp'), signal);
     throw error;
   }
 }
@@ -581,12 +587,12 @@ else:
      if bots_fd is not None:
       try:
        for bot in list_dirs(bots_fd):
-        b_fd=open_dir(bots_fd,bot)
+        try: uid=os.lstat(bot,dir_fd=bots_fd).st_uid
+        except OSError: continue
+        if 100000<=uid<=1000000000: bots.append([thread,bot,uid])
+        b_fd=open_dir(bots_fd,bot) if uid==os.geteuid() else None
         if b_fd is not None:
-         try:
-          uid=os.fstat(b_fd).st_uid
-          if uid==os.geteuid(): prune_workspace(b_fd)
-          elif 100000<=uid<=1000000000: bots.append([thread,bot,uid])
+         try: prune_workspace(b_fd)
          finally: os.close(b_fd)
       finally: os.close(bots_fd)
     finally: os.close(t_fd)
@@ -671,7 +677,11 @@ export async function retireWorkspaceBot(options: {
   spawn?: WorkspaceCommandLauncher;
 }) {
   const bot = botAccount(options.bot);
-  await stopUser(launcher(options)('/var/tmp'));
+  await stopUser(
+    bot.isolated
+      ? launcher({ ...options, threadId: bot.id })(`/workspace/${bot.id}`)
+      : launcher(options)('/var/tmp'),
+  );
   const removed = await runSupervisedCommand({
     args: [
       '/bin/rm',

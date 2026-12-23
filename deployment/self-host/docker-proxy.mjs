@@ -85,9 +85,12 @@ export function createRuntimeProxy({
               !/^\/workspace\/[0-9a-f-]{36}$/.test(body.WorkingDir || ''))
           )
             return denied(response);
+        } else if (body.User === '1000:1004') {
+          if (!emptyEnv || !/^\/workspace\/[0-9a-f-]{36}$/.test(body.WorkingDir || ''))
+            return denied(response);
         } else if (/^[2-5]\d{4}:1002$/.test(body.User || '')) {
           if (!emptyEnv || body.WorkingDir !== '/var/tmp') return denied(response);
-        } else if (!isBotUser(body.User) || !allowedBotEnv(body.Env, body.WorkingDir))
+        } else if (!isBotUser(body.User) || !allowedBotEnv(body.Env, body.WorkingDir, body.User))
           return denied(response);
         creating = true;
       } else if (execute && executions.has(execute[1])) {
@@ -201,18 +204,29 @@ export function createRuntimeProxy({
 }
 
 function isBotUser(user) {
-  const match = /^([1-9]\d{5,9}):1003$/.exec(user || '');
+  const match = /^([1-9]\d{5,9}):100[34]$/.exec(user || '');
   if (!match) return false;
   const uid = Number(match[1]);
   return Number.isSafeInteger(uid) && uid >= 100_000 && uid <= 1_000_000_000;
 }
 
-function allowedBotEnv(env, workdir) {
-  if (!Array.isArray(env) || env.length !== 5 || env.some((value) => typeof value !== 'string'))
+function allowedBotEnv(env, workdir, user) {
+  const isolated = user.endsWith(':1004');
+  if (
+    !Array.isArray(env) ||
+    env.length !== (isolated ? 6 : 5) ||
+    env.some((value) => typeof value !== 'string')
+  )
     return false;
   const match = /^HOME=(\/workspace\/([0-9a-f-]{36})\/bots\/[0-9a-f-]{36}\/\.home)$/.exec(env[0]);
   if (!match) return false;
   const [, home, thread] = match;
+  if (
+    isolated &&
+    (!home.startsWith(`/workspace/${thread}/bots/${thread}/`) ||
+      env[5] !== `TMPDIR=/workspace/${thread}/bots/.tmp`)
+  )
+    return false;
   if (workdir !== '/var/tmp' && workdir !== `/workspace/${thread}`) return false;
   return (
     env[1] === `NPM_CONFIG_PREFIX=${home}/.local` &&

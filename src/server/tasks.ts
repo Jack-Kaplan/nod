@@ -312,8 +312,13 @@ export function createTasks(options: {
 
   async function ownModels() {
     return (
-      await pool.query<{ id: string; title: string; model: ModelSelection }>(
-        `SELECT id,title,model FROM tasks WHERE owner_id=$1 AND session_id=id AND model IS NOT NULL
+      await pool.query<{
+        id: string;
+        title: string;
+        model: ModelSelection;
+        botId: string | null;
+      }>(
+        `SELECT id,title,model,bot_id AS "botId" FROM tasks WHERE owner_id=$1 AND session_id=id AND model IS NOT NULL
          AND state='open' ORDER BY updated_at DESC`,
         [ownerId],
       )
@@ -637,12 +642,14 @@ export function createTasks(options: {
           request.id ||
           !(
             await client.query(
-              'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL',
+              'SELECT 1 FROM bots WHERE id=$1 AND owner_id=$2 AND archived_at IS NULL AND NOT isolated',
               [request.botId, ownerId],
             )
           ).rowCount)
       )
-        throw failure('Stop a named bot from main chat or specify one task ID.');
+        throw failure(
+          'Stop a named bot that is not isolated from main chat, or specify one task ID.',
+        );
       if (!request.id) {
         const cancelled = await cancelTurns(
           client,
@@ -671,12 +678,14 @@ export function createTasks(options: {
         if (
           (
             await client.query(
-              'SELECT id FROM bots WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND archived_at IS NULL FOR SHARE',
+              'SELECT id FROM bots WHERE owner_id=$1 AND id=ANY($2::uuid[]) AND archived_at IS NULL AND NOT isolated FOR SHARE',
               [ownerId, [...targets]],
             )
           ).rowCount !== targets.size
         )
-          throw failure('A requested bot is unavailable.');
+          throw failure(
+            'A requested bot is unavailable or isolated. The owner gives an isolated bot work in its own chat.',
+          );
       }
       if (current.task_id) throw failure('This session already has a task. Use update.');
       let startAfter: Date | undefined;

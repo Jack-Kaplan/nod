@@ -35,6 +35,7 @@ export interface Bot {
   instructions: string;
   avatar: BotAvatar;
   model: ModelSelection;
+  isolated: boolean;
   createdAt: string;
   status: BotStatus;
   question: string | null;

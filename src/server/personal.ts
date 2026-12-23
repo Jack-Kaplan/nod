@@ -7,6 +7,8 @@ import { afterCommit, savepoint } from './transaction.ts';
 import { createPreferencesStore } from './preferences.ts';
 import { controlInput, forgetInput, forgetReview, type MemoryService } from './memory.ts';
 import { turnChat } from './thread.ts';
+import { assertReach, chatScope, sees } from './bot-isolation.ts';
+import { locate } from './memory-tree.ts';
 import type { LearnedSkills } from './learned-skills.ts';
 import type { AddedSkills } from './added-skills.ts';
 import type { MemoryUpdate, MemoryView } from '../shared/memory.ts';
@@ -28,7 +30,9 @@ type PersonalDependencies = ScheduleDependencies & {
   models?: ReturnType<typeof createModelService>;
   localFilesAvailable?: boolean;
   taskModels?: {
-    list(): Promise<Array<{ id: string; title: string; model: ModelSelection }>>;
+    list(): Promise<
+      Array<{ id: string; title: string; model: ModelSelection; botId: string | null }>
+    >;
     title(id: string, client?: PoolClient): Promise<string>;
     set(client: PoolClient | undefined, id: string, model: ModelSelection | null): Promise<boolean>;
   };
@@ -72,13 +76,33 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     turnId?: string,
     client?: PoolClient,
   ) {
-    if (!(action === 'model_select' && args.scope === 'task') || !turnId) return;
+    if (!turnId) return;
+    const db = client ?? pool;
+    const byId =
+      ['schedule_update', 'schedule_pause', 'schedule_cancel'].includes(action) ||
+      (action === 'model_select' && args.scope === 'schedule');
+    if (byId || args.botId) {
+      const target = z.uuid().safeParse(byId ? args.id : args.botId);
+      const bots = !target.success
+        ? []
+        : byId
+          ? (
+              await db.query<{ bot_id: string | null }>(
+                'SELECT bot_id FROM schedules WHERE id=$1 AND owner_id=$2',
+                [target.data, ownerId],
+              )
+            ).rows.map((row) => row.bot_id)
+          : [target.data];
+      const scope = await chatScope(db, ownerId, await turnChat(turnId, db));
+      for (const bot of bots) assertReach(scope, bot);
+    }
+    if (!(action === 'model_select' && args.scope === 'task')) return;
     const id = z.uuid().safeParse(args.id);
     if (!id.success)
       throw Object.assign(new Error('Choose a task by its id.'), {
         statusCode: 400,
       });
-    const { rows } = await (client ?? pool).query<{ own: boolean }>(
+    const { rows } = await db.query<{ own: boolean }>(
       `SELECT t.bot_id IS NOT DISTINCT FROM u.bot_id AS own FROM tasks t
        JOIN turns u ON u.id=$3 AND u.owner_id=t.owner_id WHERE t.owner_id=$1 AND t.id=$2::uuid`,
       [ownerId, id.data, turnId],
@@ -192,10 +216,11 @@ export function createPersonalService(dependencies: PersonalDependencies) {
       if (!provenance.sourceMessageId || !provenance.ownerRooted)
         throw new Error('Only a request from the owner can forget a note.');
       const { path } = forgetInput.parse(args);
-      const note = await memory.note(path, await turnChat(provenance.turnId));
+      const chat = await turnChat(provenance.turnId);
+      const note = await memory.note(path, chat);
       if (note === undefined)
         throw new Error(
-          (await memory.note(path)) === undefined
+          !locate(await memory.visible(chat), path)
             ? 'This note is no longer in memory.'
             : 'This note was saved in another chat. You can forget only your own notes.',
         );
@@ -224,16 +249,19 @@ export function createPersonalService(dependencies: PersonalDependencies) {
     if (action === 'models_get') {
       if (!dependencies.models) throw new Error('Model settings are unavailable.');
       const { connections, selection, routes, light } = dependencies.models.view();
+      const scope = await chatScope(pool, ownerId, await turnChat(provenance?.turnId));
       return {
         routes,
         light,
         ownModels: {
           schedules: (await schedules.list()).flatMap((schedule) =>
-            schedule.model
+            schedule.model && sees(scope, schedule.botId)
               ? [{ id: schedule.id, title: schedule.title, model: schedule.model }]
               : [],
           ),
-          tasks: (await dependencies.taskModels?.list()) ?? [],
+          tasks: ((await dependencies.taskModels?.list()) ?? [])
+            .filter((task) => sees(scope, task.botId))
+            .map(({ botId: _botId, ...task }) => task),
         },
         connections: connections.map(
           ({ id, provider, method, label, status, managed, models }) => ({
@@ -331,11 +359,11 @@ export function createPersonalService(dependencies: PersonalDependencies) {
       );
     if (action === 'memory_find') {
       if (!memory) throw new Error('Memory is unavailable.');
-      return memory.find(args);
+      return memory.find(args, await turnChat(provenance?.turnId));
     }
     if (action === 'memory_read') {
       if (!memory) throw new Error('Memory is unavailable.');
-      return memory.read(args);
+      return memory.read(args, await turnChat(provenance?.turnId));
     }
     if (action === 'memory_control') {
       if (!memory) throw new Error('Memory is unavailable.');
@@ -363,7 +391,11 @@ export function createPersonalService(dependencies: PersonalDependencies) {
       remembered('forget', 'agent');
       return result;
     }
-    if (action === 'history_search') return searchHistory(args);
+    if (action === 'history_search')
+      return searchHistory(
+        args,
+        await chatScope(pool, ownerId, await turnChat(provenance?.turnId)),
+      );
     throw new Error('This personal-data action is not available.');
   }
 

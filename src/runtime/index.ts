@@ -41,6 +41,7 @@ import type { Computer, Workspace, WorkspaceSession } from '../ports/computer.ts
 import { BrowserActionError } from '../ports/computer.ts';
 import { integrationResultSucceeded, ScheduledAppReadError } from '../ports/integrations.ts';
 import { threadIdentity } from '../ports/thread-identity.ts';
+import { workspaceHome } from '../ports/workspace-home.ts';
 import {
   compactHistory,
   compactMemory,
@@ -724,10 +725,17 @@ export function createAgentRuntime(dependencies: {
     const spill = async (text: string) => {
       if (text.length <= inlineChars) return text;
       if (dependencies.workspace.available?.() === false) return text.slice(0, inlineChars);
-      const name = `${randomUUID()}-error.txt`;
+      const home = workspaceHome(threadId, context.bot);
+      const name = `${home.inbox}${randomUUID()}-error.txt`;
       try {
-        await dependencies.workspace.writeArtifact(threadId, name, Buffer.from(text), signal);
-        return `${text.slice(0, 2000)}\nThe full error is saved in the workspace file ${context.taskContext || context.bot ? `/workspace/${threadId}/${name}` : name}. Read it there.`;
+        await dependencies.workspace.writeArtifact(
+          home.id,
+          name,
+          Buffer.from(text),
+          signal,
+          context.bot,
+        );
+        return `${text.slice(0, 2000)}\nThe full error is saved in the workspace file ${context.taskContext || context.bot ? `/workspace/${home.id}/${name}` : name}. Read it there.`;
       } catch {
         return text.slice(0, inlineChars);
       }
@@ -1706,10 +1714,11 @@ export function createAgentRuntime(dependencies: {
                           signal,
                         )
                       : await dependencies.workspace.readArtifact(
-                          threadId,
+                          workspaceHome(threadId, context.bot).id,
                           relative(root, path),
                           limit,
                           'attachment',
+                          context.bot,
                         ),
                   )
                 : undefined;

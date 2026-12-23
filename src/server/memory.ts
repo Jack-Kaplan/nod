@@ -6,6 +6,7 @@ import { ObjectStoreConflict, type PrivateObjectStore } from '../ports/object-st
 import { snapshotAnalytics, type CaptureAnalytics } from './analytics.ts';
 import { captureSettingChanges } from './analytics-settings.ts';
 import { activeThreadSql } from './history.ts';
+import { chatScope } from './bot-isolation.ts';
 import {
   archive,
   area,
@@ -31,6 +32,8 @@ import {
   slugFor,
   unsafe,
   view as memoryView,
+  visibleTree,
+  changeVisible,
   type Area,
   type Entry,
   type Tree,
@@ -105,6 +108,9 @@ export function createMemoryService(options: {
     return { tree, bytes: object.bytes, version: object.version };
   }
 
+  const scopeOf = (chat: string | null, client: Pick<Pool, 'query'> = options.pool) =>
+    chatScope(client, options.ownerId, chat);
+
   async function edit<T>(
     change: (tree: Tree) => T,
     {
@@ -112,19 +118,24 @@ export function createMemoryService(options: {
       chat,
       client,
       retired,
+      seenBy,
     }: {
       allowDisabled?: boolean;
       chat?: string | null;
+      seenBy?: string | null;
       client?: Pick<Pool, 'query'>;
       retired?: ReadonlySet<string>;
     } = {},
   ): Promise<T> {
     const activeStore = storeFor(client);
+    const reader = chat === undefined ? seenBy : chat;
+    const scope = reader === undefined ? undefined : await scopeOf(reader, client);
     for (let attempt = 0; ; attempt++) {
       const current = await load(client, true);
       if (!current.tree.enabled && !allowDisabled) throw new Error('Memory is turned off.');
-      const result =
-        chat === undefined ? change(current.tree) : within(current.tree, chat, change, retired);
+      const apply = (tree: Tree) =>
+        chat === undefined ? change(tree) : within(tree, chat, change, retired);
+      const result = scope ? changeVisible(current.tree, scope, apply) : apply(current.tree);
       const bytes = render(current.tree);
       if (current.bytes ? Buffer.from(current.bytes).equals(bytes) : isEmpty(current.tree))
         return result;
@@ -184,8 +195,8 @@ export function createMemoryService(options: {
     return result;
   }
 
-  async function context() {
-    const { tree } = await load();
+  async function context(chat: string | null) {
+    const tree = visibleTree((await load()).tree, await scopeOf(chat));
     return [
       ...(tree.enabled ? [] : ['savingEnabled: false']),
       ...(tree.sensitive ? ['sensitiveTopics: allowed'] : []),
@@ -558,8 +569,9 @@ export function createMemoryService(options: {
     );
   }
 
-  async function view() {
-    const { tree } = await load();
+  async function view(chat?: string | null) {
+    const saved = (await load()).tree;
+    const tree = chat === undefined ? saved : visibleTree(saved, await scopeOf(chat));
     const ids = [...new Set([...tree.entries, ...tree.archive].flatMap((entry) => entry.sources))];
     const found = await sources(ids);
     const learnedIn = tree.skills.flatMap((skill) => skill.turn ?? []);
@@ -599,12 +611,14 @@ export function createMemoryService(options: {
     settings,
     view,
     load: async () => (await load()).tree,
-    find: async (raw: unknown) => {
+    visible: async (chat: string | null, client?: Pick<Pool, 'query'>) =>
+      visibleTree((await load(client)).tree, await scopeOf(chat, client)),
+    find: async (raw: unknown, chat: string | null) => {
       const input = findInput.parse(raw);
-      return find((await load()).tree, input.query, input.area);
+      return find(visibleTree((await load()).tree, await scopeOf(chat)), input.query, input.area);
     },
-    read: async (raw: unknown) => {
-      const { tree } = await load();
+    read: async (raw: unknown, chat: string | null) => {
+      const tree = visibleTree((await load()).tree, await scopeOf(chat));
       const result = open(tree, readInput.parse(raw).path);
       if (!('sources' in result)) return result;
       const quote = locate(tree, result.path)?.quote;
@@ -624,8 +638,15 @@ export function createMemoryService(options: {
       };
     },
     note: async (raw: unknown, chat?: string | null, client?: Pick<Pool, 'query'>) => {
-      const retired = chat === undefined ? new Set<string>() : await archivedBots(client);
-      return noteText((await load(client)).tree, path.parse(raw), chat, retired);
+      const target = path.parse(raw);
+      const { tree } = await load(client);
+      if (chat === undefined) return noteText(tree, target);
+      return noteText(
+        visibleTree(tree, await scopeOf(chat, client)),
+        target,
+        chat,
+        await archivedBots(client),
+      );
     },
   };
 }

@@ -4,6 +4,7 @@ import type { RuntimeContext } from '../ports/agent.ts';
 import type { MemoryBrief, MemoryPrecheck } from '../ports/memory-recall.ts';
 import type { MemoryNote } from '../shared/memory.ts';
 import { extractEmails } from '../shared/text.ts';
+import { chatScope } from './bot-isolation.ts';
 import { createHistorySearch } from './history.ts';
 import { allowsPrefix, unsafe, words } from './memory-tree.ts';
 import type { MemoryService } from './memory.ts';
@@ -446,6 +447,7 @@ export function createMemoryRecall(options: {
     recent: Array<{ text: string }>,
   ): Promise<MemoryBrief | undefined> {
     const { signal } = context;
+    const scope = await chatScope(options.pool, options.ownerId, context.bot?.id ?? null);
     const plan = compileRecallPlan(context.prompt, recent);
     const precheck = buildCrossChannelPrecheck(context, plan.entities);
     if (!plan.keywords.length && !plan.entities.length && !notes.length && !precheck) return;
@@ -530,11 +532,11 @@ export function createMemoryRecall(options: {
       const [relevanceResults, updateResult] = await Promise.all([
         Promise.all(
           plan.queries.map((query) =>
-            search({ query, order: 'relevance' }, plan.mode === 'aggregate' ? 40 : 20),
+            search({ query, order: 'relevance' }, scope, plan.mode === 'aggregate' ? 40 : 20),
           ),
         ),
         plan.updateQuery
-          ? search({ query: plan.updateQuery, order: 'newest' })
+          ? search({ query: plan.updateQuery, order: 'newest' }, scope)
           : Promise.resolve(undefined),
       ]);
       for (let i = 0; i < plan.queries.length; i++) {
@@ -577,7 +579,7 @@ export function createMemoryRecall(options: {
       (context.background && !context.taskContext)
     )
       return;
-    const view = await options.memory.view();
+    const view = await options.memory.view(context.bot?.id ?? null);
     const today = new Date().toISOString().slice(0, 10);
     const notes = view.notes.filter(
       (note) => (!note.expires || note.expires >= today) && !unsafe(note.text),

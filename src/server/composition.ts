@@ -56,6 +56,7 @@ import {
   type BrowserAction,
   type Computer,
   type Workspace,
+  type WorkspaceBot,
 } from '../ports/computer.ts';
 import { fileBytes } from '../shared/files.ts';
 import { localeRegion, timeZoneRegion } from '../shared/date-locale.ts';
@@ -220,6 +221,8 @@ import { createScheduleIdeas } from './schedule-ideas.ts';
 import { createBotThemes } from './bot-themes.ts';
 import { createMemoryService, importMemoryFile } from './memory.ts';
 import { createMemoryRecall } from './memory-recall.ts';
+import { assertReach, chatScope, sees } from './bot-isolation.ts';
+import { workspaceHome } from '../ports/workspace-home.ts';
 import { createLearnedSkills } from './learned-skills.ts';
 import { createAddedSkills } from './added-skills.ts';
 import { automaticSpeechVoice, createSpeech } from './speech.ts';
@@ -240,6 +243,7 @@ import {
   stopThread,
   stopThreadWorkers,
   sweepTurns,
+  turnChat,
   turnStreamedReply,
   turnWorkspaceDir,
   withTurnLock,
@@ -1284,8 +1288,8 @@ async function initializeApplication(
     pool,
     ownerId,
     review,
-    preferences: async () =>
-      (await memory.load()).entries
+    preferences: async (chat) =>
+      (await memory.visible(chat)).entries
         .filter(
           (entry) =>
             entry.area === 'preferences' &&
@@ -1510,6 +1514,31 @@ async function initializeApplication(
     signal: closing.signal,
     run: (work) => analytics.withSystemWork(ownerId, 'bot_themes', work),
   });
+  const isolatedBot = async (id: string) =>
+    (
+      await pool.query<WorkspaceBot>(
+        'SELECT id,uid,isolated FROM bots WHERE id::text=$1 AND owner_id=$2 AND isolated',
+        [id, ownerId],
+      )
+    ).rows[0];
+  const turnFiles = async (turn: { threadId: string; turnId: string }) => {
+    const { chat, task } = (
+      await pool.query<{ chat: string | null; task: string | null }>(
+        'SELECT bot_id AS chat,task_id AS task FROM turns WHERE id=$1 AND owner_id=$2',
+        [turn.turnId, ownerId],
+      )
+    ).rows[0] ?? { chat: null, task: null };
+    const bot = chat ? await isolatedBot(chat) : undefined;
+    const home = workspaceHome(turn.threadId, bot);
+    return {
+      chat,
+      task,
+      bot,
+      home,
+      read: (path: string, maxBytes: number, purpose?: 'attachment' | 'publication') =>
+        workspace.readArtifact(home.id, path, maxBytes, purpose, bot),
+    };
+  };
   const bots = createBots({
     pool,
     ownerId,
@@ -1526,6 +1555,21 @@ async function initializeApplication(
         [ownerId],
       );
       if (thread.rows[0]) await workspace.retireBot?.(thread.rows[0].id, bot);
+    },
+    isolate: async (client, threadId, bot) => {
+      if (bot.isolated) await learnedSkills.assign(client, ownerId, bot.id);
+      if (!workspace.isolateBot) return;
+      await mkdir(join(dataRoot, 'workspaces', threadId), { recursive: true });
+      const { rows } = await client.query<{ id: string }>(
+        `SELECT DISTINCT file->>'id' AS id FROM messages m CROSS JOIN LATERAL jsonb_array_elements(m.attachments) file
+         WHERE m.owner_id=$1 AND m.bot_id=$2 AND file->>'id' IS NOT NULL`,
+        [ownerId, bot.id],
+      );
+      await workspace.isolateBot(
+        threadId,
+        bot,
+        rows.map((row) => row.id),
+      );
     },
     ...(adapters.models
       ? { validateModel: (choice: ModelSelection) => adapters.models!.validateChoice(choice) }
@@ -1710,28 +1754,15 @@ async function initializeApplication(
     ownerId,
     provider: adapters.integrations,
     readWorkspaceFile: async (turn, path, maxBytes) => {
+      const files = await turnFiles(turn);
       if (!path || path.includes('\0') || path.includes('\\'))
-        return workspace.readArtifact(turn.threadId, path, maxBytes, 'attachment');
-      const root = `/workspace/${turn.threadId}`;
-      let base = turn.workspaceDir;
-      if (!base && !posix.isAbsolute(path)) {
-        const meta = (
-          await pool.query<{ bot_id: string | null; task_id: string | null }>(
-            'SELECT bot_id, task_id FROM turns WHERE id=$1 AND owner_id=$2',
-            [turn.turnId, ownerId],
-          )
-        ).rows[0];
-        base = turnWorkspaceDir(turn.threadId, meta?.bot_id, meta?.task_id);
-      }
+        return files.read(path, maxBytes, 'attachment');
+      const root = `/workspace/${files.home.id}`;
+      const base = turn.workspaceDir ?? turnWorkspaceDir(files.home.id, files.chat, files.task);
       const full = posix.resolve(base ?? root, path);
       if (!full.startsWith(root + '/'))
         throw new Error(`Files must stay within the task workspace (${root}).`);
-      return workspace.readArtifact(
-        turn.threadId,
-        posix.relative(root, full),
-        maxBytes,
-        'attachment',
-      );
+      return files.read(posix.relative(root, full), maxBytes, 'attachment');
     },
     resumeConnection: resumeAfterConnection,
     writingStyle: {
@@ -1853,11 +1884,7 @@ async function initializeApplication(
               {
                 selector: String(command.selector),
                 name: basename(String(command.path)),
-                bytes: await workspace.readArtifact(
-                  provenance.threadId,
-                  String(command.path),
-                  fileBytes,
-                ),
+                bytes: await (await turnFiles(provenance)).read(String(command.path), fileBytes),
                 expectOrigin,
                 expectUrl: String(args.page),
                 ...(args.target ? { expectTarget: String(args.target) } : {}),
@@ -1964,6 +1991,7 @@ async function initializeApplication(
       const result = await (action === 'NOD_bot_delete'
         ? cancellationTransaction(async (client) => {
             const id = botDelete.parse(args).id;
+            assertReach(await chatScope(client, ownerId, await turnChat(provenance.turnId)), id);
             const bot = await bots.get(client, id).catch(() => undefined);
             if (!bot)
               throw Object.assign(new Error('This bot was already removed.'), { notRun: true });
@@ -2004,7 +2032,11 @@ async function initializeApplication(
                     }
                     const id = z.uuid().parse(args.id);
                     const { id: _id, ...change } = args;
-                    await bots.update(locked, id, botChange.parse(change));
+                    assertReach(
+                      await chatScope(locked, ownerId, await turnChat(provenance.turnId)),
+                      id,
+                    );
+                    await bots.update(locked, id, botAction.omit({ id: true }).parse(change));
                     afterCommit(locked, refresh);
                     const { avatar: _avatar, ...updated } = await bots.get(locked, id);
                     return updated;
@@ -2108,13 +2140,16 @@ async function initializeApplication(
                               return privateEmailResult(
                                 (
                                   await saveIntegrationFiles(result, async (file) => {
-                                    const name = `${randomUUID()}-${basename(file.name)}`;
+                                    const { home, bot } = await turnFiles(provenance);
+                                    const name = `${home.inbox}${randomUUID()}-${basename(file.name)}`;
                                     await workspace.writeArtifact(
-                                      provenance.threadId,
+                                      home.id,
                                       name,
                                       file.bytes,
+                                      undefined,
+                                      bot,
                                     );
-                                    return `/workspace/${provenance.threadId}/${name}`;
+                                    return `/workspace/${home.id}/${name}`;
                                   })
                                 ).value,
                                 mailCheck,
@@ -2267,7 +2302,7 @@ async function initializeApplication(
     mailCheck,
     connectable: async () => (await integrations.catalog()).map((service) => service.slug),
     answers: async () =>
-      (await memory.load()).entries
+      (await memory.visible(null)).entries
         .filter((entry) => entry.origin === 'stated' && entry.slug === 'onboarding')
         .map((entry) => entry.text),
     signal: closing.signal,
@@ -2531,6 +2566,7 @@ async function initializeApplication(
     refresh,
   });
   const activityLog = createActivityLog({
+    scope: (chat) => chatScope(pool, ownerId, chat),
     bounds: ledger.bounds,
     within: ledger.within,
     chunk: ledger.chunk,
@@ -2663,9 +2699,11 @@ async function initializeApplication(
       },
       consumers,
       artifacts,
-      writeArtifact: workspace.writeArtifact.bind(workspace),
+      writeArtifact: async (id, path, bytes, signal) =>
+        workspace.writeArtifact(id, path, bytes, signal, await isolatedBot(id)),
       workspaceAvailable: () => workspace.available?.() !== false,
-      readArtifact: workspace.readArtifact.bind(workspace),
+      readArtifact: async (id, path, maxBytes, purpose) =>
+        workspace.readArtifact(id, path, maxBytes, purpose, await isolatedBot(id)),
       cardImage: previews?.image ? (url, signal) => previews.image!(url, signal) : undefined,
       mapTile: previews?.mapTile
         ? (zoom, x, y, signal) => previews.mapTile!(zoom, x, y, signal)
@@ -2942,21 +2980,33 @@ async function initializeApplication(
           learning,
           getChannels: () => channels,
           activityLog,
+          scope: (chat) => chatScope(pool, ownerId, chat),
         });
         return async (turn, action, args, input) => {
           const { admit, signal, ...provenance } = input;
+          const scope = await chatScope(pool, ownerId, turn.chat ?? null);
+          if (scope.isolated && ['prepared_list', 'prepared_update'].includes(action))
+            throw new Error(
+              'Prepared work belongs to Nod. You are isolated, so you cannot read it.',
+            );
+          if (scope.isolated && action === 'bot_create')
+            throw new Error('You are isolated, so you cannot create bots. Ask in Nod’s chat.');
+          if (action === 'bot_update' || action === 'bot_delete')
+            assertReach(scope, z.uuid().parse(args.id));
           if (action === 'bot_list') {
             const view = adapters.models?.view();
             const team = {
               bots: await (async () => {
                 const [owned, live] = await Promise.all([bots.work(), activity.current()]);
-                return (await bots.list()).map(
+                return (await bots.list()).flatMap<Record<string, unknown>>(
                   ({ avatar: _avatar, latestReply: _latest, lastMessage: _last, ...bot }) => {
+                    if (!sees(scope, bot.id))
+                      return scope.isolated ? [] : [{ id: bot.id, name: bot.name, isolated: true }];
                     const now = live.find((item) => item.botId === bot.id && !item.background);
                     return {
                       ...bot,
                       now: now?.step ?? now?.title ?? null,
-                      note: `team/${bot.id}.md`,
+                      ...(bot.isolated ? {} : { note: `team/${bot.id}.md` }),
                       ...owned(bot.id),
                     };
                   },
