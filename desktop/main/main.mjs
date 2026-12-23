@@ -4153,8 +4153,13 @@ else {
           }
         }
       }
-      if (app.isPackaged && !testInstall && ['darwin', 'win32'].includes(process.platform)) {
-        const { nodBuild } = JSON.parse(await readFile(join(desktopRoot, 'package.json'), 'utf8'));
+      const { nodBuild } = JSON.parse(await readFile(join(desktopRoot, 'package.json'), 'utf8'));
+      if (
+        app.isPackaged &&
+        !testInstall &&
+        nodBuild?.updates !== false &&
+        ['darwin', 'win32'].includes(process.platform)
+      ) {
         const windows = process.platform === 'win32';
         if (windows)
           await clearInstalledWindowsUpdates(windowsUpdates, app.getVersion()).catch(() => {});

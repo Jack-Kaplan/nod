@@ -17,6 +17,7 @@ test('desktop release metadata keeps the trace token and release flag together',
     desktopBuildOptions({ NOD_TRACES_TOKEN: tracesToken, NOD_RELEASE_BUILD: 'true' }),
     { tracesToken, release: true },
   );
+  assert.deepEqual(desktopBuildOptions({ NOD_DESKTOP_UPDATES: 'off' }), { updates: false });
   assert.throws(() => desktopBuildOptions({ NOD_TRACES_TOKEN: 'invalid token' }), /URL-safe/);
 });
 

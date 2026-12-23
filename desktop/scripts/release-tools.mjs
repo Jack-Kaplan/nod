@@ -94,6 +94,7 @@ export function desktopBuildOptions(env = process.env) {
   return {
     ...(tracesToken ? { tracesToken } : {}),
     ...(env.NOD_RELEASE_BUILD === 'true' ? { release: true } : {}),
+    ...(env.NOD_DESKTOP_UPDATES === 'off' ? { updates: false } : {}),
   };
 }
 
