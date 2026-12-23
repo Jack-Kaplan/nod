@@ -377,17 +377,18 @@ export function createCommandWorkspace(options: {
     const shared = `/workspace/${thread}`;
     const alone = `/workspace/${bot.id}`;
     const folder = `bots/${bot.id}`;
-    const note = `team/${bot.id}.md`;
+    const note = `${shared}/team/${bot.id}.md`;
     const root = bot.isolated ? alone : shared;
     const path = `${root}/${folder}`;
-    const own = bot.isolated ? [folder, 'bots/.tmp'] : [folder, note];
+    const own = bot.isolated ? [folder, 'bots/.tmp'] : [folder];
     const user = { bot: { id: bot.id, uid: bot.uid } };
     const move = bot.isolated
-      ? `if [ -O ${shared}/${folder} ] && [ ! -e ${path} ]; then rm -f ${shared}/${folder}/team && mv ${shared}/${folder} ${path}; fi && if [ -O ${shared}/${note} ]; then mv ${shared}/${note} ${path}/team-note.md; fi && for p in /workspace/*/${folder} /workspace/*/${note}; do if [ -O "$p" ]; then chmod go= "$p" || exit 1; fi; done`
-      : `if [ -O ${alone}/${folder} ] && [ ! -e ${path} ]; then rm -rf ${alone}/bots/.tmp && mv ${alone}/${folder} ${path} && if [ -f ${path}/team-note.md ]; then mv ${path}/team-note.md ${shared}/${note}; fi && for p in /workspace/*/${folder} /workspace/*/${note}; do if [ -O "$p" ]; then chmod go=rX "$p" || exit 1; fi; done; fi`;
+      ? `if [ -O ${shared}/${folder} ] && [ ! -e ${path} ]; then rm -f ${shared}/${folder}/team && mv ${shared}/${folder} ${path}; fi`
+      : `if [ -O ${alone}/${folder} ] && [ ! -e ${path} ]; then rm -rf ${alone}/bots/.tmp && mv ${alone}/${folder} ${path} && for p in /workspace/*/${folder}; do if [ -O "$p" ]; then chmod go=rX "$p" || exit 1; fi; done; fi`;
+    const keep = `if [ -O ${note} ] && [ ! -L ${note} ] && [ ! -e ${path}/team-note.md ]; then cp ${note} ${path}/team-note.md; fi`;
     const finish = bot.isolated
-      ? `mkdir -p ${path}/.home ${root}/bots/.tmp && chmod 700 ${path} ${root}/bots/.tmp`
-      : `mkdir -p ${path}/.home && [ "$(stat -c %u ${path})" = "$(id -u)" ] && ln -sfn ../../team ${path}/team`;
+      ? `mkdir -p ${path}/.home ${root}/bots/.tmp && ${keep} && for p in /workspace/*/${folder} /workspace/*/team/${bot.id}.md; do if [ -O "$p" ]; then chmod go= "$p" || exit 1; fi; done && chmod 700 ${path} ${root}/bots/.tmp`
+      : `mkdir -p ${path}/.home && ${keep} && [ "$(stat -c %u ${path})" = "$(id -u)" ] && touch ${path}/team-note.md && chmod go=r ${path}/team-note.md && ln -sfn ../../team ${path}/team`;
     const settle = async () =>
       (
         await step(
@@ -402,8 +403,8 @@ export function createCommandWorkspace(options: {
     await step(
       thread,
       bot.isolated
-        ? `mkdir -p ${root}/bots && chmod 755 ${root} && chmod 1777 ${root}/bots`
-        : `chmod 705 ${root} && mkdir -p ${root}/team ${root}/bots && chmod 1777 ${root}/team ${root}/bots`,
+        ? `mkdir -p ${root}/bots && chmod 755 ${root} && if [ ! -d ${path} ] || [ ! -d ${root}/bots/.tmp ]; then chmod 1777 ${root}/bots; fi`
+        : `chmod 705 ${root} && mkdir -p ${root}/team ${root}/bots && chmod 755 ${root}/team && chmod 1777 ${root}/bots && if [ -d ${alone}/bots ]; then chmod 1777 ${alone}/bots; fi`,
       {},
       signal,
     );
@@ -411,13 +412,21 @@ export function createCommandWorkspace(options: {
     if (taken.length) {
       await step(
         thread,
-        `cd ${root} && for p in ${taken.join(' ')}; do mv -- "$p" "$(dirname "$p")/.taken-$(date +%s%N)-$(basename "$p")"; done`,
+        `cd ${root} && chmod 1777 bots && for p in ${taken.join(' ')}; do mv -- "$p" "$(dirname "$p")/.taken-$(date +%s%N)-$(basename "$p")"; done`,
         {},
         signal,
       );
       if ((await settle()).length)
         throw new Error('The bot folders could not be prepared: another user holds them.');
     }
+    await step(
+      thread,
+      bot.isolated
+        ? `chmod 755 ${root}/bots && rm -f ${note}`
+        : `cd ${root}/team && for p in nod.md ${bot.id}.md; do if [ -d "$p" ] || { [ "$p" = nod.md ] && [ -e "$p" ] && [ ! -O "$p" ]; }; then mv -- "$p" ".taken-$(date +%s%N)-$p" || exit 1; fi; done && ln -sfn ../${folder}/team-note.md ${bot.id}.md`,
+      {},
+      signal,
+    );
     if (!bot.isolated) return;
     await step(
       thread,

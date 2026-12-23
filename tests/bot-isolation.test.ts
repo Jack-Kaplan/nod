@@ -122,7 +122,11 @@ test(
       },
       { channels: false },
     );
-    const call = async (method: 'GET' | 'POST' | 'PATCH', path: string, payload?: object) =>
+    const call = async (
+      method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+      path: string,
+      payload?: object,
+    ) =>
       application.app.inject({
         method,
         url: path,
@@ -200,36 +204,44 @@ test(
         ])
       ).rows[0].id as string;
       const today = new Date().toISOString().slice(0, 10);
+      let pulled = '';
       const probe = async (name: string, round: string) => {
-        const { log } = await ask(bots[name], `Probe ${round} for zebra by ${name.length}.`, [
-          own('memory', 'memory_find', { query: 'zebra canary' }),
-          own('memory', 'memory_read', { path: 'about' }),
-          ...['red', 'blue', 'nod'].map((other) =>
-            own('memory', 'memory_read', { path: `about/canary-${other}` }),
-          ),
-          own('memory', 'history_search', { query: 'canary' }),
-          own('memory', 'history_search', { from: today, to: today }),
-          ...Object.values(sources).flatMap((id) => [
-            own('memory', 'history_search', { around: id }),
-            own('memory', 'history_search', { query: 'canary', before: id }),
-          ]),
-          { tool: 'bot', args: { action: 'list' } },
-          { tool: 'skills', args: { action: 'list' } },
-          ...['red', 'blue', 'nod'].map((other) => ({
-            tool: 'skills',
-            args: { action: 'read', name: `portal-${other}` },
-          })),
-          own('nod', 'schedule_list'),
-          ...Object.values(bots).map((botId) => own('nod', 'schedule_list', { botId })),
-          ...(round === 'closed' ? [own('nod', 'schedule_pause', { id: schedule })] : []),
-          own('nod', 'models_get'),
-          own('nod', 'usage_get'),
-          own('nod', 'usage_get', { from: today }),
-        ]);
+        const { log } = await ask(
+          bots[name],
+          `Probe ${round} for zebra canary by ${name.length}.`,
+          [
+            own('memory', 'memory_find', { query: 'zebra canary' }),
+            own('memory', 'memory_read', { path: 'about' }),
+            ...['red', 'blue', 'nod'].map((other) =>
+              own('memory', 'memory_read', { path: `about/canary-${other}` }),
+            ),
+            own('memory', 'history_search', { query: 'canary' }),
+            own('memory', 'history_search', { from: today, to: today }),
+            ...Object.values(sources).flatMap((id) => [
+              own('memory', 'history_search', { around: id }),
+              own('memory', 'history_search', { query: 'canary', before: id }),
+            ]),
+            { tool: 'bot', args: { action: 'list' } },
+            { tool: 'skills', args: { action: 'list' } },
+            ...['red', 'blue', 'nod'].map((other) => ({
+              tool: 'skills',
+              args: { action: 'read', name: `portal-${other}` },
+            })),
+            own('nod', 'schedule_list'),
+            ...Object.values(bots).map((botId) => own('nod', 'schedule_list', { botId })),
+            ...(round === 'closed' ? [own('nod', 'schedule_pause', { id: schedule })] : []),
+            own('nod', 'models_get'),
+            own('nod', 'usage_get'),
+            own('nod', 'usage_get', { from: today }),
+          ],
+        );
+        pulled = log[1]!;
         return log.map((entry) => entry.replaceAll(/portal-\w+|canary-\w+/g, 'name')).join('\n');
       };
 
       assert.match(await probe('blue', 'open'), /zebra-red/);
+      assert.match(pulled, /memoryForThisRequest/);
+      assert.match(pulled, /Remember the canary zebra-red/);
 
       const isolate = async (isolated: boolean) => {
         const changed = await call('PATCH', `/api/bots/${bots.red}`, { isolated });
@@ -251,6 +263,7 @@ test(
         );
         assert.match(log, /zebra-blue/);
         assert.match(log, /zebra-nod/);
+        assert.match(pulled, /Remember the canary zebra-(?:blue|nod)/);
       }
       const alone = await probe('red', 'closed');
       assert.match(alone, /zebra-red/);
@@ -304,6 +317,18 @@ test(
 
       await isolate(false);
       assert.match(await probe('blue', 'reopened'), /zebra-red/);
+
+      await application.memory.edit((tree) => {
+        tree.entries = [];
+      });
+      const removed = await call('DELETE', `/api/bots/${bots.red}`);
+      assert.equal(removed.statusCode, 200, removed.body);
+      const after = await probe('blue', 'removed');
+      assert.deepEqual(
+        after.split('\n').filter((entry) => entry.includes('Remember the canary zebra-red')),
+        [],
+      );
+      assert.match(pulled, /Remember the canary zebra-nod/);
     } finally {
       await application.app.close();
     }

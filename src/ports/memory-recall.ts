@@ -18,6 +18,7 @@ export interface MemoryBrief {
     updateCheck?: boolean;
     shortened: boolean;
     chat?: string;
+    botId?: string;
   }>;
   searches: Array<{
     query: string;

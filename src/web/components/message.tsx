@@ -75,7 +75,7 @@ import { Tooltip, TooltipGroup, TooltipTrigger } from '../ui/tooltip';
 import type { ImagePreview } from './attachment-images';
 import { CardPickContext, type CardPick } from './card-pick-context';
 import { formatFullDateTime, formatTime, useDateFormat } from '../lib/date-format';
-import { copyContent, selectedText } from '../lib/clipboard';
+import { copyContent, noteCopy, selectedText } from '../lib/clipboard';
 import './message-actions.css';
 import './message.css';
 
@@ -1092,8 +1092,10 @@ export const MessageBubble = memo(function MessageBubble({
         visual?.success && presentations
           ? `${content}\n\n${presentations.presentationText(visual.data)}`
           : content;
-      if (markdown) await navigator.clipboard.writeText(text);
-      else
+      if (markdown) {
+        noteCopy(text);
+        await navigator.clipboard.writeText(text);
+      } else
         await copyContent(
           text,
           visual?.success

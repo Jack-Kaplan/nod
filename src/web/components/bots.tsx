@@ -72,10 +72,11 @@ export function Toasts() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const show = (event: Event) => {
-      setText((event as CustomEvent<string>).detail);
+      const { detail } = event as CustomEvent<string>;
+      setText(detail);
       setOpen(true);
       clearTimeout(timer);
-      timer = setTimeout(() => setOpen(false), 2400);
+      timer = setTimeout(() => setOpen(false), Math.max(2400, detail.length * 70));
     };
     window.addEventListener('nod:toast', show);
     return () => {

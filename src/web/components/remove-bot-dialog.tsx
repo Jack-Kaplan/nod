@@ -28,7 +28,9 @@ export function RemoveBotDialog({ bot, onClose }: { bot: Bot; onClose(): void })
       <DialogContent className="delete-plan-dialog">
         <DialogTitle>Remove {bot.name}?</DialogTitle>
         <DialogDescription>
-          Stops its chat and work, and deletes its schedules. Its files and the notes it saved stay.
+          Stops its chat and work, and deletes its schedules. Nod and your other bots can no longer
+          search its chat or open its files, so save any file you need first. The notes it saved
+          stay.
         </DialogDescription>
         {error && <Notice kind="error">{error}</Notice>}
         <div className="delete-plan-actions">

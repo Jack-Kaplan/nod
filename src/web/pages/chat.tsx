@@ -53,7 +53,8 @@ import { classifyVerificationReply, securityCodeIn } from '../../shared/verifica
 import { ChatTools } from '../components/chat-tools';
 import { ServiceLogo } from '../components/service-logo';
 import { Composer, type ComposerHandle, type ComposerSendResult } from '../components/composer';
-import type { Bot } from '../lib/bots';
+import { toast, type Bot } from '../lib/bots';
+import { isolatedPaste, noteCopy, setCopySource } from '../lib/clipboard';
 import { usePanel } from '../components/bots';
 import { AnswerChoices, MessageBubble, type MessageWork } from '../components/message';
 import { conversationFiles, reuseFile } from '../components/attachment-files';
@@ -841,6 +842,24 @@ export function Chat({
   const audioPreviews = useRef(new Map<string, string>());
   const [stopping, setStopping] = useState(false);
   const composer = useRef<ComposerHandle>(null);
+  useEffect(() => {
+    if (!visible) return;
+    setCopySource(chat);
+    const copy = () => noteCopy(window.getSelection()?.toString() ?? '');
+    const paste = (event: ClipboardEvent) => {
+      const warning = isolatedPaste(event.clipboardData?.getData('text/plain') ?? '', chat);
+      if (warning) toast(warning);
+    };
+    document.addEventListener('copy', copy, true);
+    document.addEventListener('cut', copy, true);
+    document.addEventListener('paste', paste, true);
+    return () => {
+      setCopySource(undefined);
+      document.removeEventListener('copy', copy, true);
+      document.removeEventListener('cut', copy, true);
+      document.removeEventListener('paste', paste, true);
+    };
+  }, [chat, visible]);
   const emptyChat = Boolean(chat) && state.messages.length === 0;
   useEffect(() => {
     if (emptyChat) requestAnimationFrame(() => composer.current?.focus());

@@ -37,6 +37,7 @@ export interface HistoryMessage {
   created_at: Date;
   match?: boolean;
   chat?: string;
+  botId?: string | null;
 }
 
 export function createHistorySearch({
@@ -70,7 +71,7 @@ export function createHistorySearch({
            UNION ALL (SELECT m.* FROM messages m,hit WHERE m.owner_id=$1 AND m.hidden_at IS NULL AND ${activeThreadSql('m')} AND m.bot_id IS NOT DISTINCT FROM hit.bot_id AND (m.created_at,m.id)>(hit.created_at,hit.id) ORDER BY m.created_at,m.id LIMIT 5))
          SELECT id,role,CASE WHEN id=(SELECT id FROM hit) THEN text ELSE left(text,6000) END AS text,
            id<>(SELECT id FROM hit) AND length(text)>6000 AS shortened,turn_id,created_at,
-           COALESCE((SELECT b.name FROM bots b WHERE b.id=nearby.bot_id AND b.owner_id=$1),'Nod') AS chat
+           COALESCE((SELECT b.name FROM bots b WHERE b.id=nearby.bot_id AND b.owner_id=$1),'Nod') AS chat,bot_id AS "botId"
          FROM nearby ORDER BY created_at,id`,
         [ownerId, around],
       );
@@ -186,7 +187,7 @@ export function createHistorySearch({
            SELECT s.id,s.role,CASE WHEN length(s.text)<=1200 THEN s.text
              ELSE ts_headline('english',s.text,terms.q,'StartSel="",StopSel="",MaxWords=60,MinWords=20,MaxFragments=3,FragmentDelimiter=" … "') END AS text,
              length(s.text)>1200 AS shortened,s.turn_id,s.created_at,
-             split_part(COALESCE(u.channel,'web'),':',1) AS channel,s.match,COALESCE(b.name,'Nod') AS chat
+             split_part(COALESCE(u.channel,'web'),':',1) AS channel,s.match,COALESCE(b.name,'Nod') AS chat,s.bot_id AS "botId"
            FROM shown s CROSS JOIN terms LEFT JOIN turns u ON u.id=s.turn_id AND u.owner_id=$1
            LEFT JOIN bots b ON b.id=s.bot_id AND b.owner_id=$1
            WHERE TRUE${kept('s')} ORDER BY s.place,s.created_at,s.id`,
