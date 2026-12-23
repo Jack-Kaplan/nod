@@ -65,6 +65,8 @@ Only you can turn isolation on or off, and only while the bot has no work in pro
 
 Some things stay shared: connected apps, saved logins, skills you added, your rules and settings, and on the desktop app your computer's files, apps and Chrome. A bot that can post to an app can leave a message there for another bot to read.
 
+When you copy text from an isolated bot's chat and paste it into a chat that isn't isolated, Nod reminds you that your other bots can read it there.
+
 Turning isolation on hides what the bot already has, but it can't take back what others already read, copied or saved. For a clean start, turn it on before you first write to a new bot. Turning it off shares everything again.
 
 ## Change a bot
@@ -73,7 +75,7 @@ Select the name at the top of a bot's chat to open its panel. Change its avatar 
 
 ## Remove a bot
 
-Right-click it in the sidebar and select **Remove**, or select **Remove** at the bottom of its **Settings** tab, then confirm. You can also ask Nod or any bot in chat — deleting a bot always asks you to confirm first. Removing stops its chat, tasks and commands, closes its browser window, and deletes its schedules, browser downloads and team note. Its files stay in the workspace, and the notes it saved stay in your [memory](/use/memory/) — you can remove them in **Settings > Memory** or ask Nod or another bot to forget them. If part of the clean-up fails, Nod retries it.
+Right-click it in the sidebar and select **Remove**, or select **Remove** at the bottom of its **Settings** tab, then confirm. You can also ask Nod or any bot in chat — deleting a bot always asks you to confirm first. Removing stops its chat, tasks and commands, closes its browser window, and deletes its schedules, browser downloads and team note. Nod and your other bots can no longer search its chat or open its files, so save any file you need before you remove it. The notes it saved stay in your [memory](/use/memory/) — you can remove them in **Settings > Memory** or ask Nod or another bot to forget them. If part of the clean-up fails, Nod retries it.
 
 ## What stays with Nod
 

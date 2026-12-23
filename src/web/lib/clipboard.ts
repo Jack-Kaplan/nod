@@ -12,6 +12,24 @@ export function selectedText(element: HTMLElement | null) {
     : '';
 }
 
+type CopySource = { id: string; name: string; isolated: boolean };
+let openChat: CopySource | undefined;
+let copied: { text: string; from: CopySource } | undefined;
+const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+export function setCopySource(chat: CopySource | undefined) {
+  openChat = chat;
+}
+
+export function noteCopy(text: string) {
+  copied = openChat?.isolated && flat(text) ? { text: flat(text), from: openChat } : undefined;
+}
+
+export function isolatedPaste(text: string, chat: CopySource | undefined) {
+  if (!copied || chat?.isolated || flat(text) !== copied.text) return undefined;
+  return `This came from ${copied.from.name}, which is isolated. If you send it here, Nod and your other bots can read it.`;
+}
+
 export async function copyContent(text: string, element?: HTMLElement | null) {
   const table = element?.matches('table') ? element : null;
   if (table)
@@ -22,6 +40,7 @@ export async function copyContent(text: string, element?: HTMLElement | null) {
           .join('\t'),
       )
       .join('\n');
+  noteCopy(text);
   if (element && typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
     const clone = element.cloneNode(true) as HTMLElement;
     clone

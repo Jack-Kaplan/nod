@@ -508,6 +508,7 @@ export function createMemoryRecall(options: {
             ...(isUpdateCheck ? { updateCheck: true } : {}),
             shortened: message.shortened || message.text.length > 1200,
             ...(message.chat ? { chat: message.chat } : {}),
+            ...(message.botId ? { botId: message.botId } : {}),
           },
         });
       });

@@ -52,7 +52,7 @@ flowchart TD
 
 ### Earlier conversation
 
-Notes hold what lasts. For everything else, Pi searches the conversation itself with `history_search`, which reads every message of the active thread, the owner's and Nod's.
+Notes hold what lasts. For everything else, Pi searches the conversation itself with `history_search`, which reads every message of the active thread, the owner's and Nod's. Chats of removed bots are left out, and each result carries the bot's ID as well as its name.
 
 - A query matches any of its words, in any word form ("properties" finds "property"), and the best matches come first, each with its date and the message before and after it.
 - `from` and `to` set the start and end of a search. Use calendar dates in the owner's time zone or ISO timestamps with a UTC offset. Both limits are inclusive. Without a query, Nod lists the messages in that period.

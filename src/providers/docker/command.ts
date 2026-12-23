@@ -697,6 +697,21 @@ export async function retireWorkspaceBot(options: {
     throw new Error(
       `The bot's team note could not be removed: ${removed.stderr.toString().trim() || `exit code ${removed.exitCode}`}.`,
     );
+  if (bot.isolated) return;
+  const closed = await runSupervisedCommand({
+    args: [
+      '/bin/sh',
+      '-c',
+      `for p in /workspace/*/bots/${bot.id}; do if [ -O "$p" ]; then chmod go= "$p" || exit 1; fi; done`,
+    ],
+    timeoutMs: 30_000,
+    maxBytes: 4096,
+    launch: launcher(options)('/var/tmp'),
+  });
+  if (closed.exitCode)
+    throw new Error(
+      `The bot's folder could not be closed: ${closed.stderr.toString().trim() || `exit code ${closed.exitCode}`}.`,
+    );
 }
 
 function runSupervisedCommand(options: {

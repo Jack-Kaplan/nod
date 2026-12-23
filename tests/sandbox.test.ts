@@ -427,13 +427,16 @@ test('a bot session runs every command as its own user in its own folder', async
   await session.exec('echo two');
   assert.deepEqual(
     calls.map((call) => call.bot),
-    [undefined, bot.id, bot.id, bot.id],
+    [undefined, bot.id, undefined, bot.id, bot.id],
   );
-  assert.match(calls[0]!.script, /chmod 1777 \/workspace\/thread\/team \/workspace\/thread\/bots$/);
+  assert.match(
+    calls[0]!.script,
+    /chmod 755 \/workspace\/thread\/team && chmod 1777 \/workspace\/thread\/bots /,
+  );
   assert.match(calls[1]!.script, /stat -c %u "\$p"\)" = "\$\(id -u\)" \] \|\| echo "\$p"/);
-  assert.match(calls[1]!.script, /\[ "\$\(stat -c %u [^)]+\)" = "\$\(id -u\)" \] && ln/);
+  assert.match(calls[1]!.script, /\[ "\$\(stat -c %u [^)]+\)" = "\$\(id -u\)" \] && touch/);
   assert.match(calls[1]!.script, new RegExp(`mkdir -p /workspace/thread/bots/${bot.id}/\\.home`));
-  const note = `team/${bot.id}.md`;
+  const folder = `bots/${bot.id}`;
   for (const held of [1, 2]) {
     const steps: Array<{ bot?: string; script: string }> = [];
     let checks = 0;
@@ -445,7 +448,7 @@ test('a bot session runs every command as its own user in its own folder', async
         steps.push({ bot: input.bot?.id, script });
         const foreign = script.includes('echo "$p"') && ++checks <= held;
         return {
-          stdout: Buffer.from(foreign ? `${note}\n` : ''),
+          stdout: Buffer.from(foreign ? `${folder}\n` : ''),
           stderr: Buffer.alloc(0),
           exitCode: 0,
         };
@@ -463,9 +466,9 @@ test('a bot session runs every command as its own user in its own folder', async
     else await run;
     assert.deepEqual(
       steps.map((step) => step.bot),
-      [undefined, bot.id, undefined, bot.id, ...(held === 1 ? [bot.id] : [])],
+      [undefined, bot.id, undefined, bot.id, ...(held === 1 ? [undefined, bot.id] : [])],
     );
-    assert.match(steps[2]!.script, new RegExp(`for p in ${note}; do mv -- "\\$p"`));
+    assert.match(steps[2]!.script, new RegExp(`for p in ${folder}; do mv -- "\\$p"`));
   }
   const launches: string[][] = [];
   await runWorkspaceCommand({
@@ -539,6 +542,31 @@ test(
       'echo CANARY-NOD >report.txt; echo CANARY-NOD >team/nod.md; echo CANARY-NOD >/home/node/notes; echo CANARY-NOD >/tmp/scratch',
     );
     const search = 'grep -rIs CANARY /workspace /home/node /tmp /var/tmp || true';
+    for (const name of ['nod', green.id, 'loose'])
+      assert.notEqual((await sh(`echo fake >team/${name}.md`, blue)).exitCode, 0, name);
+    await docker(
+      'exec',
+      '--user',
+      'node',
+      container,
+      'chmod',
+      '1777',
+      `/workspace/${threadId}/team`,
+    );
+    const legacy = `/workspace/${threadId}/team/${green.id}.md`;
+    await docker(
+      'exec',
+      '--user',
+      `${green.uid}:1003`,
+      container,
+      'sh',
+      '-c',
+      `echo OLD >${legacy}`,
+    );
+    assert.equal((await sh('cat team/$(basename $PWD).md', green)).output, 'OLD\n');
+    assert.match((await sh(`readlink ${legacy}`)).output, /team-note\.md/);
+    assert.equal((await sh('echo NEW >team/$(basename $PWD).md', green)).exitCode, 0);
+    assert.equal((await sh(`cat ${legacy}`, blue)).output, 'NEW\n');
     assert.match((await sh(search, blue)).output, /CANARY-RED/);
 
     await workspace.isolateBot!(threadId, closed, [upload]);
@@ -555,6 +583,16 @@ test(
       '/tmp/scratch',
     ])
       assert.notEqual((await sh(`cat ${path}`, closed)).exitCode, 0, path);
+    for (const [bot, group] of [
+      [blue, 1003],
+      [green, 1004],
+    ] as const)
+      await assert.rejects(
+        docker(
+          ...['exec', '--user', `${bot.uid}:${group}`, container],
+          ...['touch', `/workspace/${red.id}/bots/planted`],
+        ),
+      );
     await sh('echo CANARY-TEMP >"$(mktemp)"; echo CANARY-LATER >later.txt', closed);
     await workspace.isolateBot!(threadId, { ...green, isolated: true }, []);
     for (const bot of [undefined, blue, { ...green, isolated: true }]) {
@@ -587,8 +625,13 @@ test(
     await workspace.isolateBot!(threadId, red, []);
     const reopened = (await sh(search, blue)).output;
     assert.match(reopened, /CANARY-RED/);
-    assert.match(reopened, new RegExp(`team/${red.id}.md:CANARY-NOTE`));
+    assert.match((await sh(`cat team/${red.id}.md`, blue)).output, /CANARY-NOTE/);
     assert.match((await sh('cat later.txt', red)).output, /CANARY-LATER/);
+
+    await workspace.retireBot!(threadId, red);
+    for (const bot of [undefined, blue])
+      assert.doesNotMatch((await sh(search, bot)).output, /RED|NOTE|LATER/);
+    assert.notEqual((await sh(`ls team/${red.id}.md`)).exitCode, 0);
   },
 );
 

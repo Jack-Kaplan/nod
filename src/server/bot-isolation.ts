@@ -29,8 +29,8 @@ export const sees = (scope: ChatScope, bot: string | null | undefined) =>
 export function visibleChatSql(alias: string, scope: ChatScope) {
   const id = (value: string | null) => `'${z.uuid().parse(value)}'::uuid`;
   if (scope.isolated) return `${alias}.bot_id=${id(scope.chat)}`;
-  if (!scope.hidden.size) return 'TRUE';
-  return `(${alias}.bot_id IS NULL OR ${alias}.bot_id NOT IN (${[...scope.hidden].map(id).join(',')}))`;
+  const hidden = scope.hidden.size ? ` OR gone.id IN (${[...scope.hidden].map(id).join(',')})` : '';
+  return `NOT EXISTS (SELECT 1 FROM bots gone WHERE gone.id=${alias}.bot_id AND gone.owner_id=${alias}.owner_id AND (gone.archived_at IS NOT NULL${hidden}))`;
 }
 
 export function assertReach(scope: ChatScope, bot: string | null) {

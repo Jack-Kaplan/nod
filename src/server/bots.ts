@@ -392,7 +392,7 @@ export function createBots(options: {
 
   async function retire() {
     const { rows } = await pool.query<WorkspaceBot>(
-      'SELECT id,uid,isolated FROM bots WHERE owner_id=$1 AND archived_at IS NOT NULL AND retired_at IS NULL',
+      'SELECT id,uid,isolated FROM bots WHERE owner_id=$1 AND archived_at IS NOT NULL AND (retired_at IS NULL OR NOT files_closed)',
       [ownerId],
     );
     for (const bot of rows)
@@ -404,10 +404,10 @@ export function createBots(options: {
         for (const schedule of schedules.rows) await options.removeSchedule?.(schedule.id);
         await options.retireWorkspace?.(bot);
         await options.clearBrowser?.(bot.id);
-        await pool.query('UPDATE bots SET retired_at=now() WHERE id=$1 AND owner_id=$2', [
-          bot.id,
-          ownerId,
-        ]);
+        await pool.query(
+          'UPDATE bots SET retired_at=now(),files_closed=true WHERE id=$1 AND owner_id=$2',
+          [bot.id, ownerId],
+        );
       } catch (error) {
         logFailure('bot_retire_failed', error);
       }
