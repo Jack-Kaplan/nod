@@ -153,6 +153,19 @@ export const nativeAudioModel: Model<'openai-completions'> = {
   compat: { supportsStrictMode: false },
 };
 
+const newClaudeModels = [
+  { id: 'claude-opus-5-6', name: 'Claude Opus 5.6', like: 'claude-opus-5-5' },
+  { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6', like: 'claude-sonnet-5-5' },
+];
+
+export function withNewClaudeModels(models: Model<Api>[]): Model<Api>[] {
+  return models.flatMap((model) => {
+    const added = newClaudeModels.find(({ like }) => like === model.id);
+    if (!added || models.some(({ id }) => id === added.id)) return [model];
+    return [model, { ...model, id: added.id, name: added.name }];
+  });
+}
+
 export const antLingModel: Model<'openai-completions'> = {
   id: 'Ling-3.1-flash',
   name: 'Ling 3.1 Flash',

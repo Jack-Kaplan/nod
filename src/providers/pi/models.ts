@@ -64,6 +64,7 @@ import {
   antLingModel,
   nativeAudioModel,
   openAIModels,
+  withNewClaudeModels,
   assistantModelId,
   assistantModels,
   cloudflareCredential,
@@ -1006,6 +1007,7 @@ export function createPiModelBackend(options: { fetch?: typeof fetch } = {}): Mo
       let local = assistantModels(
         provider === 'ant-ling' ? [antLingModel] : (await runtime()).getModels(provider),
       );
+      if (provider === 'anthropic') local = withNewClaudeModels(local);
       if (provider === 'openai') {
         const own = openAIModels(credential?.type === 'api_key' ? credential.region : undefined);
         local = [...local.filter((m) => !own.some(({ id }) => id === m.id)), ...own];
